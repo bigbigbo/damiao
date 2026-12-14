@@ -92,7 +92,7 @@ pnpm dev:web
 
 ## 致谢
 
-- **特别致谢 Muse 老师**：感谢 Muse 老师一路上的启发、点拨与深度讨论，大喵背后许多关键想法都源自这些交流。
+- **特别致谢 Muse**：感谢一路上的启发、点拨与深度讨论，大喵背后许多关键想法都源自这些交流。
 - 感谢支撑起这个项目的优秀开源基石，尤其是 [Pi](https://github.com/earendil-works/pi) 与 [Herdr](https://github.com/herdrdev/herdr)（上游许可副本保留在 [`packages/daemon/assets/herdr/LICENSE`](packages/daemon/assets/herdr/LICENSE)）。
 
 ## 开源协议

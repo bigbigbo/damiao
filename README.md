@@ -2,9 +2,11 @@
 
 <img src="packages/web/public/damiao-scenes/idle.gif" alt="Damiao desk companion" width="220" />
 
-# Damiao (大喵)
+# Damiao
 
 **A local-first personal AI companion for macOS — built to protect your attention, stay proactive, and grow with you.**
+
+*Pronounced **"dah-meow"** — Chinese for "big meow".*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-18181b.svg)](LICENSE)
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-18181b.svg)](#quick-start)
@@ -92,7 +94,7 @@ All personal state, memory, and settings live locally in **`~/.damiao/`** (never
 
 ## Acknowledgements
 
-- **Special thanks to Muse (Muse 老师)** — for the constant inspiration, sharp thinking, and guidance that shaped so many of the ideas behind Damiao.
+- **Special thanks to Muse** — for the constant inspiration, sharp thinking, and guidance that shaped so many of the ideas behind Damiao.
 - Built on the shoulders of great open-source projects, especially [Pi](https://github.com/earendil-works/pi) and [Herdr](https://github.com/herdrdev/herdr) (whose upstream license is preserved in [`packages/daemon/assets/herdr/LICENSE`](packages/daemon/assets/herdr/LICENSE)).
 
 ## License
