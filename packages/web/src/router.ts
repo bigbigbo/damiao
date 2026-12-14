@@ -1,0 +1,70 @@
+import {
+  createBrowserHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  redirect,
+  type RouteComponent,
+  type RouterHistory,
+  type RouterState,
+} from '@tanstack/react-router'
+
+const threadPath = '/threads/$threadId'
+const focusPath = '/focus'
+const libraryPath = '/library'
+const appPath = '/apps/$appId'
+
+type WorkspaceCanvas =
+  | { readonly layout: 'mainOnly' | 'focusView' }
+  | { readonly layout: 'focusedThread'; readonly threadId: string }
+  | { readonly layout: 'libraryView'; readonly assetId: string | null }
+  | { readonly layout: 'miniAppFull' | 'mainWithMiniApp'; readonly appId: string }
+
+export type WorkspaceLayoutState = WorkspaceCanvas['layout']
+
+export function getWorkspaceCanvas(state: RouterState): WorkspaceCanvas {
+  const match = state.matches.at(-1)
+  switch (match?.routeId) {
+    case threadPath:
+      return { layout: 'focusedThread', threadId: match.params.threadId }
+    case focusPath:
+      return { layout: 'focusView' }
+    case libraryPath:
+      return { layout: 'libraryView', assetId: match.search.assetId ?? null }
+    case appPath:
+      return { layout: match.search.split === 1 ? 'mainWithMiniApp' : 'miniAppFull', appId: match.params.appId }
+    default:
+      return { layout: 'mainOnly' }
+  }
+}
+
+export function createWorkspaceRouter(component: RouteComponent, history: RouterHistory = createBrowserHistory()) {
+  const root = createRootRoute({ component })
+  const main = createRoute({ getParentRoute: () => root, path: '/' })
+  const thread = createRoute({ getParentRoute: () => root, path: threadPath })
+  const focus = createRoute({ getParentRoute: () => root, path: focusPath })
+  const library = createRoute({
+    getParentRoute: () => root,
+    path: libraryPath,
+    validateSearch: (search: Record<string, unknown>): { assetId?: string } =>
+      typeof search.assetId === 'string' && search.assetId.trim() ? { assetId: search.assetId.trim() } : {},
+  })
+  const app = createRoute({
+    getParentRoute: () => root,
+    path: appPath,
+    validateSearch: (search: Record<string, unknown>): { split?: 1 } => search.split === 1 ? { split: 1 } : {},
+  })
+  const fallback = createRoute({
+    getParentRoute: () => root,
+    path: '$',
+    beforeLoad: () => { throw redirect({ to: '/', replace: true }) },
+  })
+
+  return createRouter({ history, routeTree: root.addChildren([main, thread, focus, library, app, fallback]) })
+}
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: ReturnType<typeof createWorkspaceRouter>
+  }
+}

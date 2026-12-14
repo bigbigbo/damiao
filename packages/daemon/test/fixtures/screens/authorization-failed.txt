@@ -1,0 +1,4 @@
+Remote workspace handshake
+[ok] Service reachable
+[failed] Account authorization denied
+Cannot continue. Worker exited.

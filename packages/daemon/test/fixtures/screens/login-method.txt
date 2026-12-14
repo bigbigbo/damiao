@@ -1,0 +1,5 @@
+Welcome to the demo shell
+Select how to connect your account
+  1. Open a browser
+  2. Use a key
+  3. Exit

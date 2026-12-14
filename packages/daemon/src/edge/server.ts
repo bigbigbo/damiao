@@ -1,0 +1,112 @@
+import { once } from 'node:events'
+import { createAdaptorServer } from '@hono/node-server'
+import { Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
+import { AssetsService } from '../contexts/assets/index.js'
+import { AttentionService, startAttentionTicker, type AttentionOptions } from '../contexts/attention/infra.js'
+import { CapabilitySettings } from '../contexts/brain/capabilities.js'
+import { HerdrObserver } from '../contexts/brain/herdr-observer.js'
+import { BrainInference, BrainService } from '../contexts/brain/domain.js'
+import { HerdrOrchestrationService } from '../contexts/brain/herdr-dispatch.js'
+import { brainLayer } from '../contexts/brain/infra.js'
+import { initializeSoul } from '../contexts/brain/soul.js'
+import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
+import { makeAmbientContextLayer, type AmbientConnectorsOptions } from '../contexts/connectors/index.js'
+import { ConversationSqlite } from '../contexts/conversation/infra.js'
+import {
+  collectMiniAppBriefing, GithubReadPluginLayer, HerdrReadPluginLayer, makeMiniAppLayer, MiniAppHost, type MiniAppHostOptions,
+} from '../contexts/mini-app/index.js'
+import { makeSchedules, Schedules } from '../contexts/schedules/infra.js'
+import { CommandRunner } from '../platform/command-runner.js'
+import { DaemonConfig } from '../platform/config.js'
+import { HerdrGateway } from '../platform/herdr-gateway.js'
+import { EventPubSub } from '../platform/event-pubsub.js'
+import { PluginHost } from '../platform/plugin-host.js'
+import { SqliteStore } from '../platform/sqlite-store.js'
+import { createGateway } from './gateway.js'
+
+export const hostname = '127.0.0.1'
+export const defaultPort = 17471
+
+const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(DaemonConfig.layer, EventPubSub.layer)))
+const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
+
+export async function startDaemon({ port = defaultPort, inference, herdrPollIntervalMs, herdrGateway, commandRunner, miniApp, connectors, scheduleClock, attention, attentionTickMs }: {
+  port?: number
+  /** Without an inference layer the daemon serves storage and APIs only; user messages get no reply. */
+  inference?: Layer.Layer<BrainInference>
+  herdrPollIntervalMs?: number
+  herdrGateway?: Layer.Layer<HerdrGateway>
+  commandRunner?: Layer.Layer<CommandRunner>
+  miniApp?: MiniAppHostOptions
+  connectors?: AmbientConnectorsOptions
+  scheduleClock?: Parameters<typeof makeSchedules>[1]
+  /** Test seams for the attention engine: a fixed self identity and fake probe IO. */
+  attention?: AttentionOptions
+  /** Interval of the attention ticker; omitted means the engine only runs when called. */
+  attentionTickMs?: number
+} = {}) {
+  const runner = commandRunner ?? CommandRunner.live
+  const cliProbes = CodingCliProbe.layer.pipe(Layer.provide(runner))
+  const base = Layer.mergeAll(runner, cliProbes, herdrGateway ?? HerdrGateway.runtimeLayer.pipe(Layer.provide(runner))).pipe(
+    Layer.provideMerge(conversationAndPlugins),
+  )
+  const core = Layer.mergeAll(
+    makeMiniAppLayer(miniApp).pipe(Layer.provide(Layer.merge(GithubReadPluginLayer, HerdrReadPluginLayer))),
+    makeAmbientContextLayer(connectors),
+    Schedules.layer(scheduleClock),
+    AssetsService.layer,
+    HerdrOrchestrationService.layer,
+  ).pipe(Layer.provideMerge(base))
+  const withAttention = AttentionService.layer(attention).pipe(Layer.provideMerge(core))
+  const daemonLayer = inference
+    ? brainLayer({ herdrPollIntervalMs }).pipe(Layer.provide(inference), Layer.provideMerge(withAttention))
+    : withAttention
+  const runtime = ManagedRuntime.make(daemonLayer)
+  try {
+    const server = await runtime.runPromise(Effect.gen(function* () {
+      const { directory, token } = yield* DaemonConfig
+      yield* Effect.promise(() => initializeSoul(directory))
+      const attentionService = yield* AttentionService
+      yield* attentionService.initialize()
+      const herdr = yield* HerdrGateway
+      const codingClis = yield* CodingCliProbe
+      const herdrOrchestration = yield* HerdrOrchestrationService
+      yield* Effect.promise(() => herdrOrchestration.reconcileAtStartup())
+      if (!inference) {
+        const store = yield* SqliteStore
+        const capabilities = new CapabilitySettings(directory)
+        const observer = new HerdrObserver(store, herdr, () => {
+          try { return capabilities.herdrEnabled() } catch { return false }
+        }, undefined, herdrPollIntervalMs)
+        yield* Effect.acquireRelease(Effect.sync(() => observer.start()), () => Effect.promise(() => observer.stop()))
+      }
+      yield* collectMiniAppBriefing(yield* MiniAppHost, yield* SqliteStore).pipe(Effect.ignore)
+      if (attentionTickMs !== undefined) yield* startAttentionTicker(attentionTickMs)
+      const schedules = yield* Schedules
+      yield* Effect.acquireRelease(Effect.sync(() => schedules), (service) => Effect.promise(() => service.stop()))
+      yield* Effect.promise(() => schedules.start())
+      const assets = yield* AssetsService
+      yield* Effect.try(() => assets.start()).pipe(Effect.catch((error) => Effect.logWarning('Asset index sync failed', error)))
+      const brain = Option.getOrUndefined(yield* Effect.serviceOption(BrainService))
+      const app = createGateway(runtime, token, brain, { directory, schedules, assets, herdr, codingClis, herdrOrchestration, attention: attentionService })
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() => createAdaptorServer({ fetch: app.fetch })),
+        (server) => Effect.promise(() => new Promise<void>((resolve, reject) => {
+          if (!server.listening) return resolve()
+          server.close((error) => error ? reject(error) : resolve())
+          if ('closeAllConnections' in server) server.closeAllConnections()
+        })),
+      )
+      yield* Effect.promise(() => {
+        const listening = once(server, 'listening')
+        server.listen(port, hostname)
+        return listening
+      })
+      return server
+    }).pipe(Scope.provide(runtime.scope)))
+    return { server, runtime, stop: () => runtime.dispose() }
+  } catch (error) {
+    await runtime.dispose()
+    throw error
+  }
+}

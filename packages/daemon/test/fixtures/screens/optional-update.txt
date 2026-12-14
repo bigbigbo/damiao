@@ -1,0 +1,4 @@
+Demo shell   An optional update is ready.
+> 1. Install and relaunch
+  2. Skip for today
+Type a number or use arrows and Enter.

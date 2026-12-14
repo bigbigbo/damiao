@@ -1,0 +1,230 @@
+import {
+  defaultAssistantName,
+  type Decision,
+  type JsonValue,
+  type MessageReadReceipt,
+  type ThreadId,
+} from '@damiao/contracts'
+import { Archive, ChevronUp } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
+import { precedingShareQuestion } from '../lib/share-card.js'
+import type { ComposerSession } from '../machines/composerSessions.js'
+import type { StreamingDraft } from '../queries/keys.js'
+import {
+  useChatAssets,
+  useReadReceipts,
+  useReplyThread,
+  useThreadMessages,
+} from '../queries/hooks.js'
+import { mergeReadReceiptRecords } from '../queries/sync.js'
+import type { ApiClient } from '../services/api.js'
+import { mapAssetsToReplies } from '../services/assets.js'
+import { BrainStreamingCard } from './BrainStreamingCard.js'
+import { Composer, type ComposerSubmission } from './Composer.js'
+import { DecisionCard } from './DecisionCard.js'
+import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
+import { Button } from './ui/button.js'
+
+export interface ThreadPanelProps {
+  readonly assistantName?: string
+  readonly api: ApiClient
+  readonly threadId: ThreadId
+  readonly archived?: boolean
+  readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
+  readonly pendingDecisions: ReadonlyArray<Decision>
+  readonly streamingDrafts: ReadonlyArray<StreamingDraft>
+  readonly activeBrainMessages?: ReadonlyArray<string>
+  readonly isStoppingBrain?: boolean
+  readonly onStopBrain?: () => void
+  readonly onOpenThread: (threadId: ThreadId) => void
+  readonly onOpenAsset?: (assetId: string) => void
+  readonly bookmarks?: MessageItemProps['bookmarks']
+  readonly composerSession?: ComposerSession
+  readonly onAnswerDecision: (params: {
+    readonly decision: Decision
+    readonly status: 'approved' | 'rejected'
+    readonly answer?: JsonValue
+  }) => Promise<void>
+  readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
+}
+
+export function ThreadPanel({
+  assistantName = defaultAssistantName,
+  api,
+  threadId,
+  archived = false,
+  readReceipts,
+  pendingDecisions,
+  streamingDrafts,
+  activeBrainMessages = [],
+  isStoppingBrain = false,
+  onStopBrain,
+  onOpenThread,
+  onOpenAsset,
+  bookmarks,
+  composerSession,
+  onAnswerDecision,
+  onLoadAppPreview,
+}: ThreadPanelProps) {
+  const threadQuery = useThreadMessages(api, threadId)
+  const threadAssets = useChatAssets(api, Boolean(onOpenAsset), threadId)
+  const globalReadReceiptsQuery = useReadReceipts()
+  const replyMutation = useReplyThread(api, threadId)
+  const session = useResolvedComposerSession(composerSession, threadId)
+  const mergedReadReceipts = mergeReadReceiptRecords(
+    { ...(globalReadReceiptsQuery.data ?? {}), ...(readReceipts ?? {}) },
+    Object.values(threadQuery.readReceipts),
+  )
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const lastSeqRef = useRef<number>(0)
+  const shareId = useRef(0)
+  const [share, setShare] = useState<ShareCardSelection | null>(null)
+
+  useEffect(() => setShare(null), [threadId])
+
+  const latestSeq = threadQuery.messages.at(-1)?.seq ?? 0
+  useEffect(() => {
+    if (latestSeq > lastSeqRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: lastSeqRef.current === 0 ? 'auto' : 'smooth' })
+    }
+    lastSeqRef.current = latestSeq
+  }, [latestSeq, streamingDrafts.length])
+
+  const thread = threadQuery.thread
+  const isArchived = archived || thread?.status === 'closed'
+  const pendingSource = threadQuery.messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
+  const threadDecisions = pendingDecisions.filter((decision) => decision.threadId === threadId)
+  async function handleReply(payload: ComposerSubmission) {
+    if (!thread || thread.status === 'closed') {
+      throw new Error('该旁聊已归档，无法发送消息。')
+    }
+    const result = await replyMutation.mutateAsync({
+      content: payload.content,
+      expectedVersion: thread.version,
+      refs: payload.quote ? [payload.quote] : [],
+    })
+    return result.message.id
+  }
+
+  const hasContent = threadQuery.messages.length > 0 || threadDecisions.length > 0
+  const assetsByReply = mapAssetsToReplies(threadQuery.messages, threadAssets)
+
+  return (
+    <section
+      data-testid="thread-panel"
+      data-conversation-lane={`thread:${threadId}`}
+      className="milo-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--milo-bg-canvas)]"
+    >
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6">
+        <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
+          {threadQuery.isLoading && !thread ? (
+            <div className="py-12 text-center text-xs text-[var(--milo-text-muted)]">正在加载话题上下文...</div>
+          ) : null}
+
+          {threadQuery.hasNextPage ? (
+            <div className="flex justify-center pb-2">
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={threadQuery.isFetchingNextPage}
+                onClick={() => void threadQuery.fetchNextPage()}
+              >
+                <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>{threadQuery.isFetchingNextPage ? '加载中...' : '加载更早回复'}</span>
+              </Button>
+            </div>
+          ) : null}
+
+          {!hasContent && !threadQuery.isLoading ? (
+            <div className="py-8 text-center text-xs text-[var(--milo-text-muted)]">
+              {isArchived
+                ? '该归档旁聊暂无历史消息。'
+                : '独立旁聊已就绪，此处的讨论与主对话严格隔离，写下第一句即可开始。'}
+            </div>
+          ) : null}
+
+          {threadQuery.messages.map((message) => (
+            <MessageItem
+              key={message.id}
+              message={message}
+              assistantName={assistantName}
+              readReceipt={mergedReadReceipts[message.id]}
+              assets={assetsByReply.get(message.id)}
+              bookmarks={bookmarks}
+              onOpenAsset={onOpenAsset}
+              onOpenThreadById={onOpenThread}
+              onReply={thread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
+              onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(threadQuery.messages, message.id) })}
+            />
+          ))}
+
+          {streamingDrafts.length > 0 ? (
+            streamingDrafts.map((draft) => (
+              <BrainStreamingCard
+                key={draft.id}
+                assistantName={assistantName}
+                draft={draft}
+                isStopping={isStoppingBrain}
+                onStop={onStopBrain}
+              />
+            ))
+          ) : (replyMutation.isPending || pendingSource) ? (
+            <BrainStreamingCard
+              assistantName={assistantName}
+              isStopping={isStoppingBrain}
+              onStop={onStopBrain}
+            />
+          ) : null}
+
+          {threadDecisions.map((decision) => (
+            <DecisionCard
+              key={decision.id}
+              decision={decision}
+              onAnswer={onAnswerDecision}
+              onLoadAppPreview={onLoadAppPreview}
+            />
+          ))}
+
+          <div ref={bottomRef} />
+        </div>
+      </div>
+
+      <div className="milo-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--milo-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
+        <div className="mx-auto w-full max-w-3xl">
+          {isArchived ? (
+            <div
+              data-testid="thread-readonly-banner"
+              className="mb-3 flex items-center justify-center gap-2 rounded-2xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-recessed)]/75 px-4 py-2.5 text-xs text-[var(--milo-text-muted)]"
+            >
+              <Archive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span>该旁聊已归档，仅支持只读查看</span>
+            </div>
+          ) : (
+            <Composer
+              key={threadId}
+              placeholder="在当前话题中回复..."
+              disabled={!thread}
+              isRunning={
+                streamingDrafts.length > 0
+                || replyMutation.isPending
+                || Boolean(pendingSource)
+              }
+              isStopping={isStoppingBrain}
+              onStop={onStopBrain}
+              testId="thread-composer"
+              assistantName={assistantName}
+              session={session}
+              uploadImage={api.uploadImage}
+              onSubmit={handleReply}
+            />
+          )}
+        </div>
+      </div>
+      {share?.message.threadId === threadId ? (
+        <ShareCardDialog key={share.id} selection={share} onClosed={() => setShare((current) => current === share ? null : current)} />
+      ) : null}
+    </section>
+  )
+}

@@ -1,0 +1,231 @@
+import {
+  defaultAssistantName,
+  type AssetRecord,
+  type Decision,
+  type JsonValue,
+  type Message,
+  type MessageReadReceipt,
+  type Thread,
+  type ThreadId,
+} from '@damiao/contracts'
+import { ChevronUp } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
+import { precedingShareQuestion } from '../lib/share-card.js'
+import type { ComposerSession } from '../machines/composerSessions.js'
+import type { StreamingDraft } from '../queries/keys.js'
+import { mapAssetsToReplies } from '../services/assets.js'
+import { extractMessageMeta } from '../services/payloads.js'
+import { BrainStreamingCard } from './BrainStreamingCard.js'
+import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
+import { DecisionCard } from './DecisionCard.js'
+import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
+import { Button } from './ui/button.js'
+
+export interface MainTimelineProps {
+  readonly assistantName?: string
+  readonly messages: ReadonlyArray<Message>
+  readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
+  readonly brainFailures?: Readonly<Record<string, string>>
+  readonly threads?: ReadonlyArray<Thread>
+  readonly pendingDecisions: ReadonlyArray<Decision>
+  readonly composerSession?: ComposerSession
+  readonly composerPrefill?: ComposerProps['prefill']
+  readonly onComposerPrefillHandled?: () => void
+  readonly streamingDrafts: ReadonlyArray<StreamingDraft>
+  readonly isBrainRunning?: boolean
+  readonly isStoppingBrain?: boolean
+  readonly onStopBrain?: () => void
+  readonly hasOlderMessages: boolean
+  readonly isFetchingOlder: boolean
+  readonly isLoading: boolean
+  readonly onLoadOlder: () => void
+  readonly onOpenThreadById: (threadId: ThreadId) => void
+  readonly assets?: ReadonlyArray<AssetRecord>
+  readonly bookmarks?: MessageItemProps['bookmarks']
+  readonly onOpenAsset?: (assetId: string) => void
+  readonly onSendMessage: (payload: ComposerSubmission) => Promise<string | void>
+  readonly uploadImage?: ComposerProps['uploadImage']
+  readonly onAnswerDecision: (params: {
+    readonly decision: Decision
+    readonly status: 'approved' | 'rejected'
+    readonly answer?: JsonValue
+  }) => Promise<void>
+  readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
+  readonly attention?: MessageItemProps['attention']
+}
+
+export function MainTimeline({
+  assistantName = defaultAssistantName,
+  messages,
+  readReceipts = {},
+  brainFailures = {},
+  threads = [],
+  pendingDecisions,
+  composerSession,
+  composerPrefill,
+  onComposerPrefillHandled,
+  streamingDrafts,
+  isBrainRunning = false,
+  isStoppingBrain = false,
+  onStopBrain,
+  hasOlderMessages,
+  isFetchingOlder,
+  isLoading,
+  onLoadOlder,
+  onOpenThreadById,
+  assets = [],
+  bookmarks,
+  onOpenAsset,
+  onSendMessage,
+  uploadImage,
+  onAnswerDecision,
+  onLoadAppPreview,
+  attention,
+}: MainTimelineProps) {
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const lastSeqRef = useRef<number>(0)
+  const shareId = useRef(0)
+  const [share, setShare] = useState<ShareCardSelection | null>(null)
+  const session = useResolvedComposerSession(composerSession)
+
+  const latestSeq = messages.at(-1)?.seq ?? 0
+  useEffect(() => {
+    if (latestSeq > lastSeqRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: lastSeqRef.current === 0 ? 'auto' : 'smooth' })
+    }
+    lastSeqRef.current = latestSeq
+  }, [latestSeq, streamingDrafts.length])
+
+  const assetsByReply = mapAssetsToReplies(messages, assets)
+  const decisionById = new Map(pendingDecisions.map((decision) => [decision.id, decision]))
+  const attachedDecisionIds = new Set<string>()
+  const renderedRows = messages.map((message) => {
+    const meta = extractMessageMeta(message)
+    const linkedDecision = meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined
+    const linkedThreadId = meta.linkedThreadId ?? linkedDecision?.threadId ?? undefined
+    if (linkedDecision) attachedDecisionIds.add(linkedDecision.id)
+    return { message, linkedThreadId, linkedDecision }
+  })
+
+  const standaloneMainDecisions = pendingDecisions.filter((decision) => !attachedDecisionIds.has(decision.id))
+
+  return (
+    <div data-conversation-lane="main" className="milo-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--milo-bg-canvas)]">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6">
+        <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
+          {hasOlderMessages ? (
+            <div className="flex justify-center pb-2">
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={isFetchingOlder}
+                onClick={onLoadOlder}
+              >
+                <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>{isFetchingOlder ? '加载中...' : '加载更早消息'}</span>
+              </Button>
+            </div>
+          ) : null}
+
+          {isLoading && messages.length === 0 ? (
+            <div className="py-16 text-center text-xs text-[var(--milo-text-muted)]">
+              正在铺开桌案与近期记录...
+            </div>
+          ) : null}
+
+          {!isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
+            <div className="mx-auto my-8 flex w-full max-w-xl flex-col items-center rounded-3xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]/65 px-6 py-12 text-center shadow-[var(--milo-shadow-card)]">
+              <span className="mb-3 grid size-16 place-items-center rounded-full bg-[radial-gradient(ellipse_at_50%_70%,#f5af3247,transparent_72%)]">
+                <img src="/favicon-192x192.png" alt="" draggable={false} className="size-12 rounded-2xl object-cover shadow-sm" />
+              </span>
+              <p className="text-base font-semibold tracking-tight">{assistantName} 在桌边待命</p>
+              <p className="mt-2 max-w-sm text-[13px] leading-[1.65] text-[var(--milo-text-secondary)]">
+                交代一件心头事或技术调研吧。我会安静翻阅本机上下文，陪你把事情推进下去。
+              </p>
+            </div>
+          ) : null}
+
+          {renderedRows.map(({ message, linkedThreadId, linkedDecision }) => (
+            <MessageItem
+              key={message.id}
+              message={message}
+              assistantName={assistantName}
+              readReceipt={readReceipts[message.id]}
+              brainFailure={brainFailures[message.id]}
+              linkedThreadId={linkedThreadId}
+              linkedThreadTitle={linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined}
+              linkedDecision={linkedDecision}
+              assets={assetsByReply.get(message.id)}
+              bookmarks={bookmarks}
+              onOpenAsset={onOpenAsset}
+              onOpenThreadById={onOpenThreadById}
+              onReply={(quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote })}
+              onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
+              onAnswerDecision={onAnswerDecision}
+              onLoadAppPreview={onLoadAppPreview}
+              attention={attention}
+            />
+          ))}
+
+          {streamingDrafts.length > 0 ? (
+            streamingDrafts.map((draft) => (
+              <BrainStreamingCard
+                key={draft.id}
+                assistantName={assistantName}
+                draft={draft}
+                isStopping={isStoppingBrain}
+                onStop={onStopBrain}
+              />
+            ))
+          ) : isBrainRunning ? (
+            <BrainStreamingCard
+              assistantName={assistantName}
+              isStopping={isStoppingBrain}
+              onStop={onStopBrain}
+            />
+          ) : null}
+
+          {standaloneMainDecisions.length > 0 ? (
+            <div className="space-y-2 pt-2">
+              {standaloneMainDecisions.map((decision) => (
+                <DecisionCard
+                  key={decision.id}
+                  decision={decision}
+                  onAnswer={onAnswerDecision}
+                  onOpenThread={onOpenThreadById}
+                  onLoadAppPreview={onLoadAppPreview}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          <div ref={bottomRef} />
+        </div>
+      </div>
+
+      <div className="milo-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--milo-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
+        <div className="mx-auto w-full max-w-3xl">
+          <Composer
+            placeholder="交代任务、追问进展，或随手记下一件事..."
+            ariaLabel={`给 ${assistantName} 发消息...`}
+            isRunning={isBrainRunning}
+            isStopping={isStoppingBrain}
+            onStop={onStopBrain}
+            testId="main-composer"
+            assistantName={assistantName}
+            session={session}
+            prefill={composerPrefill}
+            onPrefillHandled={onComposerPrefillHandled}
+            uploadImage={uploadImage}
+            onSubmit={onSendMessage}
+          />
+        </div>
+      </div>
+      {share ? (
+        <ShareCardDialog key={share.id} selection={share} onClosed={() => setShare((current) => current === share ? null : current)} />
+      ) : null}
+    </div>
+  )
+}

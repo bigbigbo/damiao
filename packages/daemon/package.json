@@ -1,0 +1,39 @@
+{
+  "name": "@damiao/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "author": "bigbigbo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bigbigbo/damiao.git",
+    "directory": "packages/daemon"
+  },
+  "homepage": "https://github.com/bigbigbo/damiao#readme",
+  "bugs": {
+    "url": "https://github.com/bigbigbo/damiao/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/edge/main.ts",
+    "test": "node --import tsx --test",
+    "typecheck": "tsc --noEmit",
+    "verify": "node --import tsx --test --test-concurrency=3 test/*.test.ts",
+    "launchd:plist": "tsx src/platform/launchd.ts"
+  },
+  "dependencies": {
+    "@composio/core": "^0.33.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
+    "@hono/node-server": "^1.19.19",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@damiao/contracts": "workspace:*",
+    "better-sqlite3": "^12.11.1",
+    "effect": "^4.1.5",
+    "hono": "^4.13.19",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.19.2"
+  }
+}

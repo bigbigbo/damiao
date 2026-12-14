@@ -1,0 +1,3 @@
+Demo shell   No active profile
+Sign in to continue.
+[Enter] Start device sign-in   [Esc] Quit

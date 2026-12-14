@@ -1,0 +1,997 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
+import {
+  ClientRequestId, EventSeq, MessageId, ThreadId, defaultAssistantName,
+  type Bootstrap, type Message, type MessageResult,
+} from '@damiao/contracts'
+import { Effect, Schema } from 'effect'
+import {
+  BrainInference, BrainModelConfigStore, DEFAULT_TAIL_CHAR_BUDGET, PiInference,
+  appendSpokenProactiveToPiSession, buildUserPrompt, describePiToolStep, openPiSession, proactiveSpeakingRules,
+  sideChatSystemPrompt, systemPrompt, tailWithinBudget,
+  type ActiveBrainSessionControls, type BrainActivityStep, type BrainTool, type InferenceRequest, type TurnContext,
+} from '../src/contexts/brain/index.js'
+import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
+import { AmbientContextService } from '../src/contexts/connectors/domain.js'
+import { DaemonConfig } from '../src/platform/config.js'
+import { scheduledQueryInstructions } from '../src/contexts/schedules/query.js'
+import { readSoul } from '../src/contexts/brain/soul.js'
+
+const nativeTools = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'tool_search']
+const mainSessionId = '00000000-0000-4000-8000-000000000001'
+
+function message(seq: number, role: Message['role'], content: string, threadId: string | null = null): Message {
+  return {
+    id: MessageId.make(`message-${seq}`), seq: EventSeq.make(seq), threadId: threadId === null ? null : ThreadId.make(threadId),
+    role, content, refs: [], version: 1, createdAt: new Date(seq * 1000).toISOString(),
+  }
+}
+
+function turnRequest(context: TurnContext, fields: Partial<InferenceRequest> = {}): InferenceRequest {
+  return { cwd: tmpdir(), instructions: 'Standing instructions', context, tools: [], onDelta() {}, ...fields }
+}
+
+async function writeSkill(root: string, name: string) {
+  await mkdir(join(root, name), { recursive: true })
+  await writeFile(join(root, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Fixture skill ${name}\n---\n\n# ${name}\n`)
+}
+
+/** Points the home directory and Pi at a temporary tree so no session reads the developer's own configuration. */
+async function fixture(context: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'damiao-pi-session-'))
+  const home = join(root, 'home')
+  const stateDir = join(root, 'state')
+  await mkdir(stateDir, { recursive: true })
+  const previous = { HOME: process.env.HOME, PI_OFFLINE: process.env.PI_OFFLINE, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR }
+  Object.assign(process.env, { HOME: home, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: join(home, '.pi', 'agent') })
+  let stopDaemon: (() => Promise<void>) | undefined
+  context.after(async () => {
+    await stopDaemon?.()
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await rm(root, { recursive: true, force: true })
+  })
+  return { root, home, stateDir, stopBeforeCleanup(stop: () => Promise<void>) { stopDaemon = stop } }
+}
+
+type ModelReply = (send: (delta: object, finishReason?: string) => void, response: ServerResponse) => void
+
+const textReply = (content: string): ModelReply => (send, response) => {
+  send({ role: 'assistant', content })
+  send({}, 'stop')
+  response.end('data: [DONE]\n\n')
+}
+
+const errorReply = (message: string, partialText?: string): ModelReply => (send, response) => {
+  if (partialText) send({ role: 'assistant', content: partialText })
+  response.end(`data: ${JSON.stringify({ error: { message } })}\n\n`)
+}
+
+const toolCallReply = (name: string, args: object, text?: string): ModelReply => (send, response) => {
+  if (text) send({ role: 'assistant', content: text })
+  send({ role: 'assistant', tool_calls: [{ index: 0, id: `call-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+  send({}, 'tool_calls')
+  response.end('data: [DONE]\n\n')
+}
+
+/** A loopback OpenAI-compatible endpoint that plays the scripted replies in order and records every request. */
+async function loopbackModel(context: TestContext, root: string, replies: ModelReply[], contextWindow = 128_000) {
+  const requests: {
+    messages: { role: string; content: string | { type: string; text?: string }[] | null }[]
+    tools?: { function: { name: string } }[]
+  }[] = []
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    const send = (delta: object, finishReason: string | null = null) => response.write(`data: ${JSON.stringify({
+      id: 'stub', object: 'chat.completion.chunk', created: 1, model: 'test',
+      choices: [{ index: 0, delta, finish_reason: finishReason }],
+    })}\n\n`)
+    const reply = replies[requests.length - 1]
+    assert.ok(reply, `Unexpected model request #${requests.length}`)
+    reply(send, response)
+  })
+  context.after(() => { server.closeAllConnections(); server.close() })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const provider = {
+    api: 'openai-completions' as const, apiKey: 'offline', baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    models: [{
+      id: 'test', name: 'Test', reasoning: false, input: ['text' as const], contextWindow, maxTokens: 512,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    }],
+  }
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(root, 'pi-auth.json'), modelsPath: null, modelsStorePath: join(root, 'pi-cache.json'),
+    refreshOnCreate: false,
+  })
+  modelRuntime.registerProvider('offline-test', provider)
+  const model = modelRuntime.getModel('offline-test', 'test')
+  assert.ok(model)
+  const wireText = (index: number, role: string) => requests[index]?.messages.filter((entry) => entry.role === role).map(({ content }) =>
+    typeof content === 'string' ? content : (content ?? []).map((part) => part.text ?? '').join('')) ?? []
+  return { modelRuntime, model, provider, requests, wireText }
+}
+
+async function configureLoopback({ home, stateDir }: Awaited<ReturnType<typeof fixture>>, provider: Awaited<ReturnType<typeof loopbackModel>>['provider']) {
+  await mkdir(join(home, '.pi', 'agent'), { recursive: true })
+  await writeFile(join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { loopback: provider } }))
+  await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
+  return (request: InferenceRequest) => Effect.runPromise(BrainInference.use((engine) => engine.infer(request)).pipe(
+    Effect.provide(PiInference), Effect.provideService(DaemonConfig, { directory: stateDir, token: '' }),
+  ))
+}
+
+function reopenMainSession(stateDir: string) {
+  const sessionsDir = join(stateDir, 'sessions')
+  const path = SessionManager.findById(stateDir, mainSessionId, sessionsDir)
+  assert.ok(path)
+  return SessionManager.open(path, sessionsDir, stateDir)
+}
+
+function seedOversizedSession(stateDir: string, model: Awaited<ReturnType<typeof loopbackModel>>['model'], input: number, oldReply?: string) {
+  const saved = SessionManager.create(stateDir, join(stateDir, 'sessions'), { id: mainSessionId })
+  const savedReply = {
+    role: 'assistant', stopReason: 'stop', api: model.api, provider: 'loopback', model: model.id,
+    usage: { input, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: input + 5, cost: { ...model.cost, total: 0 } },
+  } as const
+  if (oldReply) {
+    saved.appendMessage({ role: 'user', content: [{ type: 'text', text: 'Old discussion: what happened?' }], timestamp: 1 })
+    saved.appendMessage({ ...savedReply, content: [{ type: 'text', text: oldReply }], timestamp: 2 })
+  }
+  saved.appendMessage({ role: 'user', content: [{ type: 'text', text: 'Recent question' }], timestamp: 3 })
+  saved.appendMessage({ ...savedReply, content: [{ type: 'text', text: 'Recent answer' }], timestamp: 4 })
+}
+
+test('Pi caps automatic compaction for large windows and retains defaults for smaller or unknown windows', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model } = await loopbackModel(context, root, [])
+  const request = turnRequest({ message: message(1, 'user', 'Check compaction'), history: [] }, { cwd: stateDir, disableAllTools: true })
+  for (const contextWindow of [983_040, 1_000_000, 210_000, 200_000, 128_000, 0, NaN]) {
+    const session = await openPiSession(request, { stateDir, modelRuntime, model: { ...model, contextWindow } })
+    try {
+      const settings = session.settingsManager.getCompactionSettings(session.model)
+      assert.equal(settings.enabled, true)
+      if (contextWindow === 983_040 || contextWindow === 1_000_000) {
+        assert.equal(contextWindow - settings.reserveTokens, 200_000)
+        assert.equal(shouldCompact(200_000, contextWindow, settings), false)
+        assert.equal(shouldCompact(200_001, contextWindow, settings), true)
+      } else {
+        assert.equal(settings.reserveTokens, DEFAULT_COMPACTION_SETTINGS.reserveTokens)
+      }
+    } finally { await session.dispose() }
+  }
+  const ephemeral = await openPiSession({ ...request, sessionMode: 'ephemeral' }, { stateDir, modelRuntime, model: { ...model, contextWindow: 983_040 } })
+  try {
+    assert.equal(ephemeral.autoCompactionEnabled, false)
+    assert.equal(ephemeral.settingsManager.getCompactionSettings().reserveTokens, DEFAULT_COMPACTION_SETTINGS.reserveTokens)
+  } finally { await ephemeral.dispose() }
+})
+
+async function verifyPrePromptCompaction(context: TestContext, contextWindow: number, input: number) {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  const { model, provider, requests, wireText } = await loopbackModel(context, root, [
+    errorReply('fixture compaction error'), textReply('Summary of the old discussion'), textReply('\n'), textReply('Recovered reply'),
+  ], contextWindow)
+  const infer = await configureLoopback(dirs, provider)
+  seedOversizedSession(stateDir, model, input, 'older words '.repeat(9_000))
+  const request = (seq: number, content: string) => turnRequest({ message: message(seq, 'user', content), history: [] }, { cwd: stateDir, disableAllTools: true })
+
+  await assert.rejects(infer({ ...request(5, 'Stop before compaction'), onSessionReady(controls) {
+    void controls.abort()
+    return () => {}
+  } }), { _tag: 'InferenceError', message: 'INFERENCE_ABORTED_BY_USER' })
+  assert.equal(requests.length, 0)
+  await assert.rejects(infer(request(5, 'Compaction failure prompt')), /fixture compaction error/)
+  assert.equal(requests.length, 1)
+  assert.doesNotMatch(wireText(0, 'user').join('\n'), /Compaction failure prompt/)
+  await assert.rejects(infer(request(6, 'First attempt')), { _tag: 'InferenceError', message: 'Inference returned an empty response.' })
+  assert.equal(await infer(request(7, 'Retry question')), 'Recovered reply')
+  assert.equal(requests.length, 4)
+  assert.match(wireText(0, 'user').join('\n'), /Old discussion:/)
+  assert.doesNotMatch(wireText(1, 'user').join('\n'), /Compaction failure prompt|First attempt/)
+  assert.match(wireText(2, 'user').join('\n'), /Summary of the old discussion[\s\S]*First attempt/)
+  assert.doesNotMatch(wireText(2, 'user').join('\n'), /Old discussion:/)
+  assert.match(wireText(3, 'user').join('\n'), /Summary of the old discussion[\s\S]*Retry question/)
+  assert.doesNotMatch(wireText(3, 'user').join('\n'), /First attempt/)
+}
+
+test('Pi compacts a reopened 983040 window before prompting and retains the summary after an empty reply', { timeout: 15_000 },
+  (context) => verifyPrePromptCompaction(context, 983_040, 830_000))
+
+test('Pi applies its default threshold to pre-prompt compaction in a 210000 window', { timeout: 15_000 },
+  (context) => verifyPrePromptCompaction(context, 210_000, 195_000))
+
+test('Pi can still answer when a short saved branch reports oversized token usage and has no compaction cut', async (context) => {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  const { model, provider, requests, wireText } = await loopbackModel(context, root, [textReply('Continued normally')], 983_040)
+  const infer = await configureLoopback(dirs, provider)
+  seedOversizedSession(stateDir, model, 240_000)
+  const steps: BrainActivityStep[] = []
+  const reply = await infer(turnRequest({ message: message(5, 'user', 'Continue this chat'), history: [] }, {
+    cwd: stateDir, disableAllTools: true,
+    onActivity({ step }) { if (step) steps.push(step) },
+  }))
+  assert.equal(reply, 'Continued normally')
+  assert.equal(requests.length, 1)
+  assert.deepEqual(wireText(0, 'user'), ['Recent question', 'Continue this chat'])
+  assert.ok(steps.every(({ status }) => status !== 'error'))
+  assert.equal(steps.at(-1)?.label, '已跳过上下文压缩')
+})
+
+test('Pi reopens the previous branch after empty replies and inference errors, including a failed first turn', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  const { provider, wireText } = await loopbackModel(context, root, [
+    textReply(''), textReply('First valid reply'), textReply('\n'),
+    errorReply('fixture provider error', 'Visible but failed'), textReply('Second valid reply'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  const streamed: string[] = []
+  const request = (seq: number, content: string) => turnRequest({ message: message(seq, 'user', content), history: [] }, {
+    cwd: stateDir, disableAllTools: true, onDelta(text) { streamed.push(text) },
+  })
+  const reopen = () => reopenMainSession(stateDir)
+  const emptyError = { _tag: 'InferenceError', message: 'Inference returned an empty response.' }
+
+  await assert.rejects(infer(request(1, 'Failed first prompt')), emptyError)
+  const empty = reopen()
+  assert.equal(empty.getLeafEntry()?.type, 'custom')
+  assert.ok(empty.getBranch().every((entry) => entry.type !== 'message'))
+  assert.deepEqual(empty.buildSessionContext().messages, [])
+
+  assert.equal(await infer(request(2, 'First valid prompt')), 'First valid reply')
+  const afterSuccess = reopen()
+  assert.equal(afterSuccess.getLeafEntry()?.type, 'message')
+  const successLeafId = afterSuccess.getLeafId()
+  assert.deepEqual(wireText(1, 'user'), ['First valid prompt'])
+
+  await assert.rejects(infer(request(3, 'Whitespace prompt')), emptyError)
+  const afterWhitespace = reopen()
+  assert.equal(afterWhitespace.getLeafEntry()?.parentId, successLeafId)
+  streamed.length = 0
+  await assert.rejects(infer(request(4, 'Provider error prompt')), /Model error:.*fixture provider error/)
+  assert.equal(streamed.join(''), 'Visible but failed')
+  const restored = reopen()
+  assert.equal(restored.getLeafEntry()?.parentId, afterWhitespace.getLeafId())
+  assert.deepEqual(restored.buildSessionContext().messages, afterSuccess.buildSessionContext().messages)
+  assert.deepEqual(wireText(3, 'user'), ['First valid prompt', 'Provider error prompt'])
+
+  assert.equal(await appendSpokenProactiveToPiSession({ stateDir, cwd: stateDir, threadId: null, content: 'Proactive update', sentAt: '2026-01-01T00:00:00Z' }), true)
+  const question = {
+    stateDir, cwd: stateDir, threadId: null, content: '请选择方案。\n\n> A. `整数分`',
+    sentAt: '2026-01-01T00:00:00Z', messageId: MessageId.make('herdr-question-fixture'), source: 'herdr-question',
+  } as const
+  assert.equal(await appendSpokenProactiveToPiSession(question), true)
+  assert.equal(await appendSpokenProactiveToPiSession(question), true)
+  const questions = reopen().getEntries().filter((entry) => entry.type === 'custom_message' && entry.customType === `herdr-question:${question.messageId}`)
+  assert.equal(questions.length, 1)
+  assert.ok(questions[0]?.type === 'custom_message' && String(questions[0].content).endsWith(question.content))
+  const delivery = { ...question, content: 'Herdr final delivery', messageId: MessageId.make('herdr-delivery-fixture'),
+    source: 'herdr-delivery' as const }
+  assert.equal(await appendSpokenProactiveToPiSession(delivery), true)
+  assert.equal(await appendSpokenProactiveToPiSession(delivery), true)
+  const deliveries = reopen().getEntries().filter((entry) => entry.type === 'custom_message' && entry.customType === `herdr-delivery:${delivery.messageId}`)
+  assert.equal(deliveries.length, 1)
+  assert.ok(deliveries[0]?.type === 'custom_message' && String(deliveries[0].content).endsWith(delivery.content))
+  assert.equal(await infer(request(5, 'Second valid prompt')), 'Second valid reply')
+  assert.match(wireText(4, 'user').join('\n'), /First valid prompt[\s\S]*Proactive update[\s\S]*Second valid prompt/)
+  assert.doesNotMatch(wireText(4, 'user').join('\n'), /Failed first prompt|Whitespace prompt|Provider error prompt/)
+  assert.deepEqual(wireText(4, 'assistant'), ['First valid reply'])
+  const leaf = reopen().getLeafEntry()
+  assert.ok(leaf?.type === 'message' && leaf.message.role === 'assistant')
+  assert.deepEqual(leaf.message.content, [{ type: 'text', text: 'Second valid reply' }])
+})
+
+test('Pi discards failed tool continuations even after streaming text and completing a tool call', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  const call = toolCallReply('lookup', {}, 'Let me check.')
+  const budgetCall: ModelReply = (send, response) => {
+    response.write('data: {"choices":[],"usage":{"prompt_tokens":25,"completion_tokens":12,"total_tokens":37}}\n\n')
+    call(send, response)
+  }
+  const { provider, wireText } = await loopbackModel(context, root, [
+    textReply('Earlier reply'), call, textReply('\n'), call, errorReply('continuation error'),
+    call, textReply('Over the output limit '.repeat(5)), budgetCall, textReply('Retry succeeded'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  let calls = 0
+  const streamed: string[] = []
+  const request = (seq: number, content: string) => turnRequest({ message: message(seq, 'user', content), history: [] }, {
+    cwd: stateDir, customToolsOnly: true, onDelta(text) { streamed.push(text) },
+    tools: [{ name: 'lookup', description: 'Look up fixture data', parameters: Schema.Struct({}), async execute() {
+      calls++
+      return { value: 42 }
+    } }],
+  })
+  assert.equal(await infer(request(1, 'Earlier question')), 'Earlier reply')
+  const before = reopenMainSession(stateDir).buildSessionContext().messages
+  await assert.rejects(infer(request(2, 'Empty continuation')), /empty response/)
+  assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)
+  await assert.rejects(infer(request(3, 'Broken continuation')), /Model error:.*continuation error/)
+  assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)
+  await assert.rejects(infer({ ...request(4, 'Capped continuation'), maxOutputTokens: 35 }), /INFERENCE_TOKEN_BUDGET_EXHAUSTED/)
+  assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)
+  await assert.rejects(infer({ ...request(5, 'Out of tokens'), tokenBudget: 35 }), /INFERENCE_TOKEN_BUDGET_EXHAUSTED/)
+  assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)
+  assert.equal(calls, 4)
+  assert.equal(streamed.filter((text) => text === 'Let me check.').length, 4)
+  assert.equal(await infer(request(6, 'Retry question')), 'Retry succeeded')
+  assert.deepEqual(wireText(8, 'user'), ['Earlier question', 'Retry question'])
+  assert.deepEqual(wireText(8, 'assistant'), ['Earlier reply'])
+  assert.deepEqual(wireText(8, 'tool'), [])
+})
+
+test('the main system prompt is environment-neutral and the side chat prompt keeps only scoped guidance', () => {
+  assert.doesNotMatch(systemPrompt, /herdr|agy|codex/i)
+  for (const omitted of [proactiveSpeakingRules, 'loop_capture', 'update_focus_snooze', 'register_recheck', 'create_side_chat', 'journal/YYYY-MM-DD']) {
+    assert.ok(!sideChatSystemPrompt.includes(omitted), omitted)
+  }
+  for (const required of [
+    'schedule', 'Safety Boundary', 'Agent Home Directory', '请用户到主对话继续',
+    '旁聊里对「手上还有什么事」「现在在做什么」「还有什么待办」这类未指明范围的提问，一律只按本旁聊的话题和 `[旁聊背景摘要]` 回答（空白旁聊直接说明本会话暂无事项），不要去读 `memory/FOCUS.md` 或列全局定时任务。',
+    '仅当用户明确点名要查主对话、主线进度、全局待办或某件主线事项时，才按需 `read` 相关文件后回答，答完回到本旁聊的话题。',
+  ]) {
+    assert.ok(sideChatSystemPrompt.includes(required), required)
+  }
+})
+
+test('openPiSession keeps the native Pi tools next to the turn tools, loads only enabled skills and composes the system prompt', async (context) => {
+  const { root, home, stateDir } = await fixture(context)
+  await writeSkill(join(stateDir, 'skills'), 'custom-sop')
+  await writeSkill(join(home, '.agents', 'skills'), 'herdr')
+  await writeSkill(join(home, '.agents', 'skills'), 'arkcli-noise')
+  const { modelRuntime, model } = await loopbackModel(context, root, [])
+  const sideChatTool: BrainTool = {
+    name: 'create_side_chat', description: 'Open a side chat', parameters: Schema.Struct({ title: Schema.String }),
+    execute: async () => ({ kind: 'thread' }),
+  }
+  const request = turnRequest({ message: message(1, 'user', 'Check the native Pi session'), history: [] }, {
+    cwd: stateDir, instructions: '## USER.md\n- Prefer Carbon high.', tools: [sideChatTool],
+    soul: { name: '黑豆', personality: '说话简洁。' },
+  })
+
+  const session = await openPiSession(request, { stateDir, modelRuntime, model })
+  context.after(() => session.dispose())
+  assert.equal(session.sessionManager.isPersisted(), true)
+  assert.equal(session.sessionManager.getSessionId(), mainSessionId)
+  assert.equal((await stat(join(stateDir, 'sessions'))).mode & 0o777, 0o700)
+  const activeTools = session.getActiveToolNames()
+  assert.deepEqual([...nativeTools, 'create_side_chat'].filter((name) => !activeTools.includes(name)), [])
+  assert.deepEqual(session.resourceLoader.getSkills().skills.map(({ name }) => name).sort(), ['custom-sop'])
+  assert.equal(
+    session.resourceLoader.getSystemPrompt(),
+    `${systemPrompt}\n\n## Assistant Persona (SOUL.md)\n- Name: 黑豆\n说话简洁。\n\n## USER.md\n- Prefer Carbon high.`,
+  )
+  assert.match(systemPrompt, /only when the current user directly asks/)
+  const ready = await openPiSession({
+    ...request, sessionMode: 'ephemeral',
+    herdrEnvironment: { state: 'ready', skillEnabled: true, orchestration: '## Review rule' },
+  }, { stateDir, modelRuntime, model })
+  context.after(() => ready.dispose())
+  assert.deepEqual(ready.resourceLoader.getSkills().skills.map(({ name }) => name).sort(), ['custom-sop', 'herdr'])
+  assert.match(ready.resourceLoader.getSystemPrompt() ?? '', /## ORCHESTRATION.md\n## Review rule/)
+
+  await writeFile(join(stateDir, 'skills.json'), '{broken')
+  const corrupt = await openPiSession({ ...request, sessionMode: 'ephemeral' }, { stateDir, modelRuntime, model })
+  context.after(() => corrupt.dispose())
+  assert.deepEqual(corrupt.resourceLoader.getSkills().skills, [])
+  assert.ok(corrupt.getActiveToolNames().includes('bash'))
+  await rm(join(stateDir, 'skills.json'))
+
+  const anonymous = await openPiSession({ ...request, soul: undefined, tools: [] }, { modelRuntime, model })
+  context.after(() => anonymous.dispose())
+  assert.equal(anonymous.sessionManager.isPersisted(), false)
+  assert.equal(anonymous.getActiveToolNames().includes('create_side_chat'), false)
+  assert.match(anonymous.resourceLoader.getSystemPrompt() ?? '', new RegExp(`## Assistant Persona \\(SOUL\\.md\\)\\n- Name: ${defaultAssistantName}\\n`))
+
+  const sideChat = await openPiSession(turnRequest({
+    message: message(2, 'user', 'Check a new side chat', 'blank-side-chat'), history: [],
+  }, { cwd: stateDir }), { stateDir, modelRuntime, model })
+  context.after(() => sideChat.dispose())
+  assert.ok(sideChat.resourceLoader.getSystemPrompt()?.startsWith(`${sideChatSystemPrompt}\n\n## Assistant Persona`))
+
+  const restricted = await openPiSession({ ...request, customToolsOnly: true, sessionMode: 'ephemeral', coordinationPrompt: { prompt: 'Coordinate only' } }, { stateDir, modelRuntime, model })
+  context.after(() => restricted.dispose())
+  assert.deepEqual(restricted.getActiveToolNames(), ['create_side_chat'])
+  assert.deepEqual(restricted.resourceLoader.getSkills().skills, [])
+  assert.equal(restricted.sessionManager.isPersisted(), false)
+})
+
+test('a scheduled Pi session runs a native tool with skills and the bash guard, without persisting or mounting schedule', { timeout: 10_000 }, async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const file = join(stateDir, 'handoff.txt')
+  await writeFile(file, 'fixture Handoff evidence')
+  await writeSkill(join(stateDir, 'skills'), 'handoff-fixture')
+  await writeSkill(join(stateDir, 'skills'), 'herdr')
+  const { modelRuntime, model, requests, wireText } = await loopbackModel(context, root, [
+    toolCallReply('read', { path: file }), textReply('已核对 Handoff'),
+  ])
+  const user = message(1, 'user', '汇总 PM/BE 与 CI/CD 的 Handoff')
+  const instructions = scheduledQueryInstructions('on_change')
+  const session = await openPiSession(turnRequest({ message: user, history: [] }, {
+    cwd: stateDir, sessionMode: 'ephemeral', scheduledQuery: { instructions },
+  }), { stateDir, modelRuntime, model })
+  context.after(() => session.dispose())
+  assert.equal(session.sessionManager.isPersisted(), false)
+  assert.deepEqual(session.resourceLoader.getSkills().skills.map(({ name }) => name), ['handoff-fixture'])
+  const guard = await session.extensionRunner.emitToolCall({
+    type: 'tool_call', toolName: 'bash', toolCallId: randomUUID(), input: { command: 'git push --force origin main' },
+  })
+  assert.equal(guard?.block, true)
+  assert.match(guard?.reason ?? '', /git push --force/)
+  await session.prompt(user.content)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(requests[0]?.tools?.map(({ function: tool }) => tool.name).sort(), [...nativeTools].sort())
+  assert.ok(wireText(0, 'system').join('\n').includes(instructions))
+  assert.match(wireText(1, 'tool').join('\n'), /fixture Handoff evidence/)
+  assert.equal(session.getLastAssistantText(), '已核对 Handoff')
+})
+
+test('a Pi coordination turn uses the name from SOUL.md in its model-facing prompt', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  await writeFile(join(stateDir, 'SOUL.md'), '---\nname: Nova\n---\n\nBe concise.\n')
+  const { modelRuntime, model, wireText } = await loopbackModel(context, root, [textReply('Done')])
+  const session = await openPiSession(turnRequest({ message: message(1, 'user', 'Check the review'), history: [] }, {
+    cwd: stateDir, soul: await readSoul(stateDir), sessionMode: 'ephemeral', coordinationPrompt: { prompt: 'Review complete' }, customToolsOnly: true,
+    instructions: '## USER.md\nUse the preferred backup reviewer.',
+  }), { stateDir, modelRuntime, model })
+  context.after(() => session.dispose())
+  await session.prompt('Review complete')
+  const instructions = wireText(0, 'system').join('\n')
+  assert.match(instructions, /Name: Nova/u)
+  assert.match(instructions, /## USER.md\nUse the preferred backup reviewer\./u)
+  assert.doesNotMatch(instructions, /\bMilo\b/u)
+})
+
+/** Asks the session's extensions whether a tool call may run; nothing is executed. */
+async function toolCallGuard(context: TestContext) {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model } = await loopbackModel(context, root, [])
+  const session = await openPiSession(
+    turnRequest({ message: message(1, 'user', 'Guard check'), history: [] }, { cwd: stateDir }),
+    { stateDir, modelRuntime, model },
+  )
+  context.after(() => session.dispose())
+  return (toolName: string, command: string) => session.extensionRunner.emitToolCall({
+    type: 'tool_call', toolName, toolCallId: randomUUID(), input: { command },
+  })
+}
+
+test('the catastrophic bash guard blocks recursive deletes of / or $HOME, forced pushes and disk formatting before they run', async (context) => {
+  const check = await toolCallGuard(context)
+  const blocked: [string, RegExp][] = [
+    ['rm -rf /', /recursive delete/],
+    ['cd /tmp && rm -rf ~', /recursive delete/],
+    ['ls; rm -Rrf $HOME ', /recursive delete/],
+    ['git push --force origin main', /git push --force/],
+    ['git push origin main -f', /git push --force/],
+    ['mkfs.ext4 /dev/disk2', /disk formatting/],
+    ['diskutil eraseDisk JHFS+ Blank /dev/disk2', /disk formatting/],
+  ]
+  for (const [command, reason] of blocked) {
+    const result = await check('bash', command)
+    assert.equal(result?.block, true, command)
+    assert.match(result?.reason ?? '', reason, command)
+    assert.match(result?.reason ?? '', /Ask the user explicitly first\.$/, command)
+  }
+  for (const command of [
+    'rm -rf ./build', 'rm -rf /tmp/build', 'ls -la ~', 'git push origin main', 'git push --force-with-lease origin main',
+    'git status', 'diskutil list',
+  ]) {
+    assert.equal(await check('bash', command), undefined, command)
+  }
+  assert.equal(await check('read', 'rm -rf /'), undefined)
+})
+
+test('the catastrophic bash guard also blocks sudo, reordered flags and path variants of the same deletes', async (context) => {
+  const check = await toolCallGuard(context)
+  for (const command of [
+    'sudo rm -rf /', 'rm -fr /', 'rm -r -f ~', 'rm -rf ~/', 'rm -rf /*', 'rm -rf "$HOME"', 'rm --recursive ${HOME}/',
+    'if true; then rm -rf /; fi',
+  ]) {
+    assert.equal((await check('bash', command))?.block, true, command)
+  }
+  for (const command of ['rm -rf ~/Downloads/tmp', 'sudo rm -rf /var/tmp/build', 'rm -f /', 'rm -rf "$HOME/.cache/milo"']) {
+    assert.equal(await check('bash', command), undefined, command)
+  }
+})
+
+test('each conversation keeps its own persistent Pi session, seeded once with the side chat summary and the history tail', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model, requests, wireText } = await loopbackModel(context, root, [
+    textReply('先确认回滚窗口。'), textReply('再确认灰度比例。'),
+  ])
+  const threadId = randomUUID().toUpperCase()
+  const history = [
+    message(1, 'user', '很早之前的一句话', threadId), message(2, 'assistant', '较新的回复', threadId), message(3, 'user', '最新的追问', threadId),
+  ]
+  const summary = '已确认需要对比两个失效策略，目标是选出易于回滚的一种。'
+  const sideTurn = turnRequest(
+    { message: message(4, 'user', '先看回滚条件', threadId), threadSummary: ` ${summary}\n`, history },
+    { cwd: stateDir },
+  )
+  const open = (request: InferenceRequest) => openPiSession(request, { stateDir, modelRuntime, model, tailCharBudget: 10 })
+  const seeds = (session: Awaited<ReturnType<typeof open>>) => session.sessionManager.getEntries().flatMap((entry) =>
+    entry.type === 'custom_message' ? [[entry.customType, entry.content]] : [])
+
+  // Seed a side chat under the shared prompt used before scope isolation.
+  const first = await open({ ...sideTurn, scheduledQuery: { instructions: systemPrompt } })
+  assert.equal(first.sessionManager.getSessionId(), threadId.toLowerCase())
+  assert.deepEqual(seeds(first), [
+    ['sidechat-seed', `[旁聊背景摘要]\n${summary}`],
+    ['daemon-history', `Conversation history:\n${JSON.stringify([
+      { role: 'assistant', content: '较新的回复' }, { role: 'user', content: '最新的追问' },
+    ])}`],
+  ])
+  await first.prompt(buildUserPrompt(sideTurn.context))
+  assert.equal(first.getLastAssistantText(), '先确认回滚窗口。')
+  assert.ok(wireText(0, 'system')[0]?.startsWith(systemPrompt))
+  const sessionPath = first.sessionManager.getSessionFile()
+  assert.ok(sessionPath)
+  await first.dispose()
+
+  const second = await open(turnRequest(
+    { message: message(6, 'user', '灰度比例呢', threadId), threadSummary: '不同的摘要', history: [message(5, 'assistant', '不会再次注入的历史', threadId)] },
+    { cwd: stateDir },
+  ))
+  assert.equal(second.sessionManager.getSessionId(), threadId.toLowerCase())
+  assert.equal(second.sessionManager.getSessionFile(), sessionPath)
+  assert.deepEqual(seeds(second), seeds(first))
+  await second.prompt('灰度比例呢')
+  assert.equal(second.getLastAssistantText(), '再确认灰度比例。')
+  assert.ok(wireText(1, 'system')[0]?.startsWith(`${sideChatSystemPrompt}\n\n## Assistant Persona`))
+  await second.dispose()
+  const resumedWire = JSON.stringify(requests[1]?.messages)
+  for (const expected of [summary, '最新的追问', '先看回滚条件', '先确认回滚窗口。', '灰度比例呢']) assert.ok(resumedWire.includes(expected), expected)
+  assert.doesNotMatch(resumedWire, /很早之前的一句话|不同的摘要|不会再次注入的历史/)
+
+  const main = await open(turnRequest({ message: message(7, 'user', '主对话'), history: [] }, { cwd: stateDir }))
+  assert.equal(main.sessionManager.getSessionId(), mainSessionId)
+  assert.deepEqual(seeds(main), [])
+  await main.dispose()
+  const named = (id: string) => open(turnRequest({ message: message(8, 'user', '旁聊', id), history: [] }, { cwd: stateDir }))
+  const sessions = [await named('thread-1'), await named('thread-1'), await named('thread-2')]
+  const ids = sessions.map((session) => session.sessionManager.getSessionId())
+  for (const session of sessions) await session.dispose()
+  assert.match(ids[0]!, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.deepEqual([ids[0] === ids[1], ids[0] === ids[2]], [true, false])
+  assert.ok((await readdir(join(stateDir, 'sessions'), { recursive: true })).some((name) => name.endsWith('.jsonl')))
+})
+
+test('Pi receives the silent opening as assistant history along with one side chat summary on first turn and resume', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model, requests, wireText } = await loopbackModel(context, root, [
+    textReply('先看清理策略。'), textReply('我们接着确认恢复窗口。'),
+  ])
+  const threadId = randomUUID()
+  const opening = { ...message(1, 'assistant', '这里继续聊缓存回滚。你想先核对哪项条件？', threadId), silent: true } as const
+  const threadSummary = '主对话已选定两种待比较的失效策略。'
+  const firstMessage = message(2, 'user', '先聊清理策略', threadId)
+  const firstReply = message(3, 'assistant', '先看清理策略。', threadId)
+  const turns = [
+    { message: firstMessage, history: [opening], threadSummary },
+    { message: message(4, 'user', '恢复窗口呢', threadId), history: [opening, firstMessage, firstReply], threadSummary },
+  ]
+  for (const turn of turns) {
+    const session = await openPiSession(turnRequest(turn, { cwd: stateDir }), { stateDir, modelRuntime, model })
+    try {
+      await session.prompt(buildUserPrompt(turn))
+    } finally {
+      await session.dispose()
+    }
+  }
+  assert.equal(requests.length, 2)
+  for (const [index] of requests.entries()) {
+    const wire = wireText(index, 'user').join('\n')
+    assert.equal(wire.split('[旁聊背景摘要]').length, 2)
+    assert.equal(wire.split(threadSummary).length, 2)
+    assert.equal(wire.split(opening.content).length, 2)
+    assert.ok(wire.includes(`Conversation history:\n${JSON.stringify([{ role: 'assistant', content: opening.content }])}`))
+  }
+  assert.ok(wireText(1, 'assistant').includes(firstReply.content))
+  assert.ok(wireText(1, 'user').includes(turns[1]!.message.content))
+})
+
+test('a resumed Pi session declares this turn’s custom tools after the transcript previously removed them', { timeout: 10_000 }, async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const sideChat = { kind: 'thread', threadId: 'productization-thread' }
+  const calls: unknown[] = []
+  const allTools = ['herdr_status', 'schedule', 'update_focus_snooze', 'create_side_chat'].map((name): BrainTool => ({
+    name, description: `Fixture ${name}`, parameters: Schema.Struct({ title: Schema.String }),
+    async execute(input) { calls.push(input); return sideChat },
+  }))
+  const { modelRuntime, model, requests, wireText } = await loopbackModel(context, root, [
+    textReply('Earlier reply'), textReply('Turn 1 reply'),
+    toolCallReply('create_side_chat', { title: '产品化' }), textReply('旁聊已创建'),
+    textReply('Turn 3 reply'),
+  ])
+
+  async function runTurn(seq: number, content: string, tools: BrainTool[]) {
+    const session = await openPiSession(turnRequest({ message: message(seq, 'user', content), history: [] }, {
+      cwd: stateDir, tools,
+    }), { stateDir, modelRuntime, model })
+    try {
+      assert.equal(session.sessionManager.getSessionId(), mainSessionId)
+      const file = session.sessionManager.getSessionFile()
+      assert.ok(file)
+      const active = session.getActiveToolNames().sort()
+      const registered = session.getAllTools().map(({ name }) => name)
+      await session.prompt(content)
+      return { file, active, registered }
+    } finally { await session.dispose() }
+  }
+
+  // An earlier turn introduced these tools, so Turn 1 records their removal on disk.
+  const earlier = await runTurn(1, 'Earlier request', allTools)
+  const first = await runTurn(2, 'Turn 1 request', allTools.slice(0, 1))
+  assert.equal(first.file, earlier.file)
+  const entries = parseSessionEntries(await readFile(first.file, 'utf8'))
+  const removed = entries.flatMap((entry) => entry.type === 'message' && entry.message.role === 'system'
+    ? (entry.message.toolsRemoved ?? []).map(({ name }) => name)
+    : [])
+  assert.deepEqual(removed.sort(), ['create_side_chat', 'schedule', 'update_focus_snooze'])
+
+  const second = await runTurn(3, '可以，你开个旁聊专门聊这件事吧，聊如何产品化的事', allTools)
+  const third = await runTurn(4, 'Turn 3 request', allTools.slice(0, 2))
+  assert.equal(second.file, first.file)
+  assert.equal(third.file, first.file)
+  assert.ok(wireText(2, 'assistant').includes('Turn 1 reply'))
+  assert.ok(wireText(4, 'assistant').includes('旁聊已创建'))
+  assert.equal(requests.length, 5)
+
+  const expected = (...names: string[]) => [...nativeTools, ...names].sort()
+  const onWire = (index: number) => requests[index]?.tools?.map(({ function: { name } }) => name).sort()
+  const allNames = expected(...allTools.map(({ name }) => name))
+  assert.deepEqual(earlier.active, allNames)
+  assert.deepEqual(onWire(0), allNames)
+  assert.deepEqual(first.active, expected('herdr_status'))
+  assert.deepEqual(onWire(1), first.active)
+  assert.deepEqual({ active: second.active, wire: onWire(2), calls, toolResult: wireText(3, 'tool') }, {
+    active: allNames, wire: allNames, calls: [{ title: '产品化' }], toolResult: [JSON.stringify(sideChat)],
+  })
+  assert.deepEqual(onWire(3), second.active)
+  assert.deepEqual(third.active, expected('herdr_status', 'schedule'))
+  assert.deepEqual(onWire(4), third.active)
+  assert.equal(third.registered.includes('create_side_chat'), false)
+})
+
+test('a real Pi turn sends the persona, standing instructions, quoted message and untruncated history, and a tool that opens a decision ends the turn', { timeout: 10_000 }, async (context) => {
+  const { root } = await fixture(context)
+  const longReply = `${'Earlier analysis section. '.repeat(260)}Option A (ALPHA_DIRECT_SYNC_901) or option B (BETA_OUTBOX_IDEMPOTENT_902)`
+  assert.ok(longReply.length > 6_000)
+  const turn: TurnContext = {
+    message: message(3, 'user', 'Make a plan'),
+    quotedMessage: { role: 'assistant', content: `${'Earlier proposal '.repeat(35)}with exact rollout criteria` },
+    history: [message(1, 'user', 'Compare both designs'), message(2, 'assistant', longReply)],
+  }
+  const proposal = { status: 'pending_decision', decisionId: 'test-decision' } as const
+  let calls = 0
+  const { modelRuntime, model, requests, wireText } = await loopbackModel(context, root, [
+    toolCallReply('propose_mini_app', { content: 'Create a draft' }),
+  ])
+  const session = await openPiSession(turnRequest(turn, {
+    cwd: root, instructions: '## AGENTS.md\nAct decisively.', soul: { name: '黑豆', personality: '说话简洁。' },
+    tools: [{
+      name: 'propose_mini_app', parameters: Schema.Struct({ content: Schema.String }), description: 'Create a pending proposal',
+      async execute(input) {
+        assert.deepEqual(input, { content: 'Create a draft' })
+        calls += 1
+        return proposal
+      },
+    }],
+  }), { modelRuntime, model })
+  context.after(() => session.dispose())
+
+  await session.prompt(buildUserPrompt(turn))
+  assert.equal(calls, 1, JSON.stringify(session.messages))
+  assert.equal(requests.length, 1)
+  assert.ok(wireText(0, 'system').join('\n').includes(
+    `${systemPrompt}\n\n## Assistant Persona (SOUL.md)\n- Name: 黑豆\n说话简洁。\n\n## AGENTS.md\nAct decisively.`,
+  ))
+  const userTexts = wireText(0, 'user')
+  assert.match(userTexts.at(-1) ?? '', /^Quoted earlier message \(context only, not a new request\):\n[\s\S]*with exact rollout criteria[\s\S]*Current user message:\nMake a plan$/)
+  assert.equal(
+    userTexts.find((text) => text.includes('Conversation history:'))?.includes(JSON.stringify(longReply).slice(1, -1)),
+    true,
+  )
+  const toolNames = requests[0]?.tools?.map(({ function: { name } }) => name) ?? []
+  assert.deepEqual([...nativeTools, 'propose_mini_app'].filter((name) => !toolNames.includes(name)), [])
+})
+
+test('PiInference runs the configured model in the persistent session, streaming deltas and tool steps, and reports a user abort', { timeout: 15_000 }, async (context) => {
+  const { root, home, stateDir } = await fixture(context)
+  const toolName = 'composio_gmail_work__gmail_fetch_emails'
+  const stepLabel = '调用连接器工具: Gmail · work'
+  let stalled: ServerResponse | undefined
+  const { provider, requests } = await loopbackModel(context, root, [
+    toolCallReply(toolName, { query: 'documented value' }),
+    (send, response) => {
+      send({ role: 'assistant', content: '查到了：' })
+      send({ content: '42。' })
+      send({}, 'stop')
+      response.end('data: [DONE]\n\n')
+    },
+    (send, response) => {
+      send({ role: 'assistant', content: '已完成前半部分' })
+      stalled = response
+    },
+  ])
+  await mkdir(join(home, '.pi', 'agent'), { recursive: true })
+  await writeFile(join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { loopback: provider } }))
+  await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
+
+  const infer = (request: InferenceRequest) => Effect.runPromise(BrainInference.use((engine) => engine.infer(request)).pipe(
+    Effect.provide(PiInference), Effect.provideService(DaemonConfig, { directory: stateDir, token: '' }),
+  ))
+  const deltas: string[] = []
+  const steps: BrainActivityStep[] = []
+  const phases = new Set<string>()
+  let controls: ActiveBrainSessionControls | undefined
+  let released = 0
+  const lookups: unknown[] = []
+  const request = (content: string, seq: number): InferenceRequest => turnRequest({ message: message(seq, 'user', content), history: [] }, {
+    cwd: stateDir,
+    tools: [{
+      name: toolName, stepLabel, description: '[Gmail · work] Find email', parameters: Schema.Struct({ query: Schema.String }),
+      async execute(input) {
+        lookups.push(input)
+        return { value: 42 }
+      },
+    }],
+    onDelta: (text) => { deltas.push(text) },
+    onActivity({ phase, step }) {
+      if (phase) phases.add(phase)
+      if (step) steps.push(step)
+    },
+    onSessionReady(ready) {
+      controls = ready
+      return () => { released += 1 }
+    },
+  })
+
+  assert.equal(await infer(request('文档里的数值是多少？', 1)), '查到了：42。')
+  assert.equal(deltas.join(''), '查到了：42。')
+  assert.deepEqual(lookups, [{ query: 'documented value' }])
+  assert.deepEqual(steps.map(({ kind, toolName, label, status }) => [kind, toolName, label, status]), [
+    ['tool', toolName, stepLabel, 'running'], ['tool', toolName, stepLabel, 'done'],
+  ])
+  assert.equal(steps[0]?.id, steps[1]?.id)
+  assert.deepEqual([...phases].sort(), ['thinking', 'tool'])
+  assert.equal(released, 1)
+  assert.equal(requests.length, 2)
+  assert.equal(await controls?.steer('太晚的插话'), false)
+
+  deltas.length = 0
+  const aborted = infer(request('再来一轮长推理', 2))
+  const failure = assert.rejects(aborted, { _tag: 'InferenceError', message: 'INFERENCE_ABORTED_BY_USER' })
+  for (let attempt = 0; attempt < 200 && deltas.length === 0; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(deltas, ['已完成前半部分'])
+  await controls?.abort()
+  await failure
+  stalled?.end()
+  assert.equal(released, 2)
+  assert.ok(JSON.stringify(requests[2]?.messages).includes('查到了：42。'), 'The second turn continues the same persistent session')
+})
+
+test('foreground Pi preserves legacy MCP tools and spawns a V2-owned server only once; schedules omit native MCP', { timeout: 15_000 }, async (context) => {
+  const { root, home, stateDir, stopBeforeCleanup } = await fixture(context)
+  const { provider, modelRuntime, model, requests } = await loopbackModel(context, root, [textReply('连接可用。')])
+  const log = join(root, 'mcp-starts.log')
+  const script = join(root, 'mcp-wrapper.mjs')
+  await writeFile(script, `
+    import { appendFileSync } from 'node:fs'
+    appendFileSync(${JSON.stringify(log)}, process.argv[2] + '\\n')
+    await import(${JSON.stringify(new URL('./fixtures/mcp-stdio-fixture.mjs', import.meta.url).href)})
+  `)
+  const server = (name: string, exposure: 'direct' | 'deferred') => ({
+    type: 'stdio', command: process.execPath, args: [script, name], enabled: true, exposure,
+  })
+  await writeFile(join(stateDir, 'mcp.json'), JSON.stringify({ mcpServers: {
+    legacy: server('legacy', 'direct'),
+    'V2 Owned': server('owned', 'direct'),
+  } }))
+  await mkdir(join(home, '.pi', 'agent'), { recursive: true })
+  await writeFile(join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { loopback: provider } }))
+  await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
+
+  const previous = process.env.DAMIAO_DIR
+  process.env.DAMIAO_DIR = stateDir
+  const daemon = await startDaemon({ port: 0, inference: PiInference, connectors: { autoPoll: false } }).finally(() => {
+    if (previous === undefined) delete process.env.DAMIAO_DIR
+    else process.env.DAMIAO_DIR = previous
+  })
+  stopBeforeCleanup(daemon.stop)
+  const { connectorRegistry } = await daemon.runtime.runPromise(AmbientContextService)
+  assert.equal(await connectorRegistry.isEnabled('mcp:legacy'), false)
+  await connectorRegistry.updateConfig('mcp:v2-owned', { enabled: true })
+  const { token } = await daemon.runtime.runPromise(DaemonConfig)
+  const address = daemon.server.address()
+  assert.ok(address && typeof address === 'object')
+  const response = await fetch(`http://127.0.0.1:${address.port}/v1/messages`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientRequestId: ClientRequestId.make(randomUUID()), expectedVersion: 0, content: '检查连接' }),
+    signal: AbortSignal.timeout(3_000),
+  })
+  assert.equal(response.status, 201)
+  await response.json()
+  for (let attempt = 0; attempt < 250 && requests.length === 0; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  const names = requests[0]?.tools?.map(({ function: tool }) => tool.name) ?? []
+  assert.ok(names.includes('mcp__legacy__mutate_state'), JSON.stringify(names))
+  assert.ok(names.includes('tool_search'))
+  assert.ok(names.includes('mcp_v2-owned__list_signals'))
+  assert.ok(!names.includes('mcp_v2-owned__mutate_state'))
+  const starts = async () => (await readFile(log, 'utf8')).trim().split('\n').sort()
+  assert.deepEqual(await starts(), ['legacy', 'owned'])
+
+  const scheduled = await openPiSession(turnRequest({ message: message(2, 'user', '定时查询'), history: [] }, {
+    cwd: stateDir, sessionMode: 'ephemeral', scheduledQuery: { instructions: 'Read-only fixture.' },
+  }), { stateDir, modelRuntime, model })
+  try {
+    assert.ok(scheduled.getAllTools().every(({ name }) => !name.startsWith('mcp__')))
+  } finally {
+    await scheduled.dispose()
+  }
+  assert.deepEqual(await starts(), ['legacy', 'owned'])
+})
+
+async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, provider: Awaited<ReturnType<typeof loopbackModel>>['provider']) {
+  const { stateDir, stopBeforeCleanup } = dirs
+  await configureLoopback(dirs, provider)
+  const previous = process.env.DAMIAO_DIR
+  process.env.DAMIAO_DIR = stateDir
+  const daemon = await startDaemon({ port: 0, inference: PiInference, connectors: { autoPoll: false } }).finally(() => {
+    if (previous === undefined) delete process.env.DAMIAO_DIR
+    else process.env.DAMIAO_DIR = previous
+  })
+  stopBeforeCleanup(daemon.stop)
+  const { token } = await daemon.runtime.runPromise(DaemonConfig)
+  const address = daemon.server.address()
+  assert.ok(address && typeof address === 'object')
+  const url = `http://127.0.0.1:${address.port}/v1`
+  async function json<Result>(route: string, body?: object) {
+    const response = await fetch(url + route, {
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(3000),
+      ...(body && { method: 'POST', body: JSON.stringify(body) }),
+    })
+    return await response.json() as Result
+  }
+  const chat = (content: string) => json<MessageResult>('/messages', {
+    clientRequestId: ClientRequestId.make(randomUUID()), expectedVersion: 0, content,
+  })
+  const settled = async (ready: (snapshot: Bootstrap) => boolean) => {
+    for (let attempt = 0; attempt < 250; attempt += 1) {
+      const snapshot = await json<Bootstrap>('/bootstrap')
+      if (snapshot.activeBrainMessages?.length === 0 && ready(snapshot)) return snapshot
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    assert.fail('Timed out waiting for the turn to settle')
+  }
+  return { chat, json, settled }
+}
+
+test('a manual stop acknowledges a turn with no text and preserves an earlier tool step with visible text', {
+  timeout: 15_000,
+}, async (context) => {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  const file = join(root, 'fixture.txt')
+  await writeFile(file, 'Tool result before the user stopped generation')
+  const { provider, requests, wireText } = await loopbackModel(context, root, [
+    textReply('第一轮的完整回复。'), () => {},
+    toolCallReply('read', { path: file }, '我先读一下。'), () => {}, textReply('接着聊。'),
+  ])
+  const { chat, json, settled } = await startLoopbackDaemon(dirs, provider)
+
+  await chat('第一问')
+  await settled(({ messages }) => messages.length === 2)
+  const { message } = await chat('第二问')
+  for (let attempt = 0; attempt < 250 && requests.length < 2; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(await json('/brain/abort', { messageId: message.id }), { aborted: true, messageId: message.id })
+  const snapshot = await settled(({ readReceipts }) => readReceipts?.some(({ messageId }) => messageId === message.id) === true)
+  assert.deepEqual(snapshot.messages.map(({ role, content }) => [role, content]), [
+    ['user', '第一问'], ['assistant', '第一轮的完整回复。'], ['user', '第二问'],
+  ])
+  assert.deepEqual(
+    snapshot.readReceipts?.map(({ messageId, mode, note }) => [messageId, mode, note]).at(-1),
+    [message.id, 'acknowledged', '已手动停止当前回合'],
+  )
+
+  const third = await chat('第三问')
+  for (let attempt = 0; attempt < 250 && requests.length < 4; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(requests.length, 4)
+  assert.match(wireText(3, 'tool').join('\n'), /Tool result before the user stopped generation/)
+  assert.deepEqual(await json('/brain/abort', { messageId: third.message.id }), { aborted: true, messageId: third.message.id })
+  const partial = '我先读一下。\n\n*(已手动停止生成)*'
+  await settled(({ messages }) => messages.at(-1)?.content === partial)
+  await chat('第四问')
+  await settled(({ messages }) => messages.at(-1)?.content === '接着聊。')
+  assert.deepEqual(wireText(4, 'user'), ['第一问', '第三问', '第四问'])
+  assert.deepEqual(wireText(4, 'assistant'), ['第一轮的完整回复。', '我先读一下。'])
+})
+
+test('a persisted Pi turn keeps a real Mini-App proposal and a created side chat even without assistant text', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  const proposal = '请确认启用面板。'
+  const { provider, requests, wireText } = await loopbackModel(context, root, [
+    toolCallReply('propose_mini_app', {
+      appId: 'review-panel', version: 'v1', name: 'Review panel', permissions: [],
+      endpoints: [{ method: 'GET', path: '/items', description: 'List items' }],
+      uiHtml: `<main>Review panel</main><script>
+        window.damiao.request({ method: 'GET', path: '/items' })
+        window.damiao.onUpdate(() => {})
+      </script>`,
+      serverMjs: 'export async function handle() { return { status: 200, body: [] } }', content: proposal,
+    }),
+    toolCallReply('create_side_chat', { title: '专项讨论', contextSummary: '从主对话开始。' }), textReply('\n'),
+    textReply('已继续。'),
+  ])
+  const { chat, settled } = await startLoopbackDaemon(dirs, provider)
+
+  await chat('做一个面板')
+  const proposedSnapshot = await settled(({ messages }) => messages.at(-1)?.content === proposal || requests.length > 1)
+  assert.equal(requests.length, 1, wireText(1, 'tool').join('\n'))
+  assert.equal(proposedSnapshot.messages.at(-1)?.content, proposal)
+  const proposed = reopenMainSession(stateDir)
+  assert.equal(proposed.getEntries().some((entry) => entry.type === 'custom' && entry.customType === 'damiao-turn-rollback'), false)
+  assert.ok(proposed.buildSessionContext().messages.some((entry) => entry.role === 'assistant'
+    && entry.content.some((part) => part.type === 'toolCall' && part.name === 'propose_mini_app')))
+
+  await chat('为审核开个旁聊')
+  await settled(({ messages }) => messages.at(-1)?.content === '旁聊已创建。')
+  await chat('继续在这里确认')
+  await settled(({ messages }) => messages.at(-1)?.content === '已继续。')
+  assert.deepEqual(wireText(3, 'user'), ['做一个面板', '为审核开个旁聊', '继续在这里确认'])
+  assert.match(wireText(3, 'tool').join('\n'), /pending_decision[\s\S]*专项讨论/)
+})
+
+test('tailWithinBudget keeps the newest messages that fit, and tool steps and quoted prompts are described for people', () => {
+  const messages = [message(1, 'user', 'a'.repeat(40)), message(2, 'assistant', 'b'.repeat(30)), message(3, 'user', 'c'.repeat(20))]
+  const kept = (budget?: number) => tailWithinBudget(messages, budget).map(({ seq }) => seq)
+  assert.equal(DEFAULT_TAIL_CHAR_BUDGET, 70_000)
+  assert.deepEqual(kept(), [1, 2, 3])
+  assert.deepEqual(kept(90), [1, 2, 3])
+  assert.deepEqual(kept(89), [2, 3])
+  assert.deepEqual(kept(50.9), [2, 3])
+  assert.deepEqual(kept(49), [3])
+  assert.deepEqual(kept(0), [3])
+  assert.deepEqual(tailWithinBudget([], 10), [])
+
+  assert.equal(describePiToolStep('read', { path: '/a/b/c/SettingsDialog.tsx' }), '读取 c/SettingsDialog.tsx')
+  assert.equal(describePiToolStep('edit', {}), '编辑文件')
+  assert.equal(describePiToolStep('write', { path: 'notes.md' }), '写入 notes.md')
+  assert.equal(describePiToolStep('grep', { pattern: 'mcpServers', path: '/repo/packages/daemon' }), '搜索 "mcpServers" (packages/daemon)')
+  assert.equal(describePiToolStep('find', { pattern: '*.ts', path: '/repo/packages/daemon/' }), '查找 *.ts (packages/daemon)')
+  assert.equal(describePiToolStep('ls', null), '浏览目录')
+  assert.equal(describePiToolStep('bash', { command: `pnpm   verify\n${'x'.repeat(80)}` }), `执行: pnpm verify ${'x'.repeat(47)}…`)
+  assert.equal(describePiToolStep('herdr_status', {}), '查看 Herdr 工位进展')
+  assert.equal(describePiToolStep('tool_search', { query: 'jira' }), '查找扩展工具: jira')
+  assert.equal(describePiToolStep('mcp_fixture__lookup', {}), '调用连接器工具')
+  assert.equal(describePiToolStep('propose_mini_app', { appId: 'todo' }), '调用 propose_mini_app')
+
+  const plain: TurnContext = { message: message(4, 'user', '继续上面的方案'), history: [] }
+  assert.equal(buildUserPrompt(plain), '继续上面的方案')
+  assert.equal(
+    buildUserPrompt({ ...plain, quotedMessage: { role: 'assistant', content: '方案 "A"' } }),
+    'Quoted earlier message (context only, not a new request):\n{"role":"assistant","content":"方案 \\"A\\""}\n\nCurrent user message:\n继续上面的方案',
+  )
+})

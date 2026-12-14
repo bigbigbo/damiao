@@ -1,0 +1,6 @@
+Demo notes verification
+[pass] types
+[pass] tests
+[pass] build
+All three checks finished successfully.
+demo>

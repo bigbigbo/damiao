@@ -1,0 +1,917 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Effect, Layer, ManagedRuntime } from 'effect'
+import { HerdrCoordinator, herdrReplyTool } from '../src/contexts/brain/herdr-coordinator.js'
+import type { InferenceRequest } from '../src/contexts/brain/domain.js'
+import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
+import { activeHerdrSession, getSessionWorker, needsHerdrInput, recordHerdrEvent, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
+import { HerdrOrchestration } from '../src/contexts/brain/herdr-dispatch.js'
+import { herdrScreenFingerprints, readHerdrFile } from '../src/contexts/brain/herdr-worker-io.js'
+import { postAssistantMessage, postUserMessage } from '../src/contexts/conversation/infra.js'
+import { DaemonConfig } from '../src/platform/config.js'
+import { EventPubSub } from '../src/platform/event-pubsub.js'
+import { makeHerdrGateway } from '../src/platform/herdr-gateway.js'
+import { SqliteStore } from '../src/platform/sqlite-store.js'
+
+async function rig(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'herdr-slice1-'))
+  const directory = join(root, 'agent')
+  const repo = join(root, 'repo')
+  await Promise.all([mkdir(directory), mkdir(repo)])
+  const runtime = ManagedRuntime.make(SqliteStore.layer.pipe(Layer.provide(Layer.merge(
+    Layer.succeed(DaemonConfig, { directory, token: 'fixture' }), EventPubSub.layer,
+  ))))
+  t.after(async () => { await runtime.dispose(); await rm(root, { recursive: true, force: true }) })
+  const store = await runtime.runPromise(SqliteStore)
+  const write = <A>(f: Parameters<typeof store.write<A>>[0]) => Effect.runPromise(store.write(f))
+  const read = <A>(f: Parameters<typeof store.read<A>>[0]) => Effect.runPromise(store.read(f))
+  const origin = await write((tx) => {
+    const message = postUserMessage(tx, '请完成测试目标。')
+    const now = new Date().toISOString()
+    tx.db.prepare(`INSERT INTO herdr_sessions (id, origin_message_id, goal, roots_json, status, created_at, updated_at)
+      VALUES ('session', ?, '测试任务', ?, 'active', ?, ?)`).run(message.id, JSON.stringify([repo]), now, now)
+    tx.db.prepare(`INSERT INTO herdr_workers (id, origin_message_id, agent_name, kind, pane_id, terminal_id,
+      cwd, owns_workspace, status, state, control, session_id, seen_state_seq, seen_completion_seq, last_prompt, created_at, updated_at)
+      VALUES ('worker', ?, 'builder', 'fixture', 'w1:p1', 'term', ?, 0, 'live', 'needs_input', 'drive', 'session', 7, 1, '原始任务', ?, ?)`)
+      .run(message.id, repo, now, now)
+    return message
+  })
+  const live = { name: 'builder', paneId: 'w1:p1', agentKind: 'fixture', status: 'blocked', completionSeq: 1,
+    stateChangeSeq: 7, cwd: repo, interactiveReady: true, launchPending: false, terminalId: 'term', agentSessionId: null }
+  let screen = '> 1. A\n  2. B\n⠋ 5s'
+  const inputs: unknown[] = []
+  const synchronized: string[] = []
+  type Options = ConstructorParameters<typeof HerdrCoordinator>[0]
+  const commands = { run: () => Effect.die('No subprocess in this fixture') }
+  const agents = new Map([[live.paneId, live]])
+  const placements: { cwd: string; args?: readonly string[] }[] = []
+  const gateway = {
+    ...makeHerdrGateway(commands, async () => null),
+    async listAgents() { return [...agents.values()].map((agent) => ({ ...agent })) },
+    async getAgent(paneId: string) { return { ...agents.get(paneId)! } },
+    async getPane(paneId: string) {
+      return { paneId, cwd: placements.at(-1)?.cwd ?? repo, terminalId: paneId, agentKind: null }
+    },
+    async createWorkspace({ cwd }: { cwd: string }) {
+      placements.push({ cwd })
+      const workspaceId = `w${placements.length + 2}`
+      return { workspaceId, paneId: `${workspaceId}:p1`, branch: null, worktreePath: null }
+    },
+    async startAgent({ paneId, name, kind, args }: { paneId: string; name: string; kind: string; args?: readonly string[] }) {
+      const placed = placements.at(-1)!
+      placed.args = args
+      agents.set(paneId, { ...live, paneId, name, agentKind: kind, cwd: placed.cwd, status: 'idle', terminalId: paneId })
+    },
+    async readVisiblePane() { return screen },
+    async readPane() { return screen },
+    async sendPaneInput(_pane: string, input: unknown) { inputs.push(input) },
+    async promptAgent(input: { target: string }) { inputs.push(input); agents.get(input.target)!.status = 'working' },
+  }
+  const orchestration = new HerdrOrchestration(store, gateway, commands, directory, 0)
+  const row = () => read((db) => getSessionWorker(db, 'worker')!)
+  const events = () => read((db) => db.prepare<[], { type: string; dedupe_key: string; detail_json: string }>(
+    'SELECT type, dedupe_key, detail_json FROM herdr_events ORDER BY seq',
+  ).all())
+  const enqueue = () => write(({ db }) => {
+    needsHerdrInput(db, getSessionWorker(db, 'worker')!, 'blocked', Date.now() - 2000)
+    db.prepare("UPDATE herdr_sessions SET wake_at = 0 WHERE id = 'session'").run()
+  })
+  const history: InferenceRequest['context']['history'][number][] = []
+  const coordinator = (script: (request: InferenceRequest) => Promise<unknown>,
+    background: Options['runInBackground'] = (attempt, signal) => attempt(signal),
+    syncMessage: Options['syncMessage'] = async ({ content }) => { synchronized.push(content) }, preferences = () => '') =>
+    new HerdrCoordinator({
+      store, gateway, directory, enabled: () => true, context: async () => ({ message: origin, history: [...history] }),
+      preferences, runInBackground: background, infer: script, syncMessage, orchestration,
+    })
+  const apply = (request: InferenceRequest, name: string, input: object) => request.tools.find((tool) => tool.name === name)!.execute(input)
+  const answer = (request: InferenceRequest, basis: object, keys = ['Enter'], token = herdrScreenFingerprints(screen).screenToken) =>
+    apply(request, 'answer_worker', { worker: 'worker', keys, basis, screenToken: token })
+  return { directory, repo, origin, gateway, store, orchestration, agents, placements, row, events, enqueue, coordinator, history, inputs, synchronized, live, write, read, answer, apply,
+    setScreen(value: string) { screen = value } }
+}
+
+test('Observer dedupes observations, requeues on intervention, detects stalled, completion and pane close', async (t) => {
+  const r = await rig(t)
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  t.after(() => observer.stop())
+  const now = Date.now()
+  const poll = async (ts: number) => observer.observe([await r.row()], [r.live], new Set(), ts)
+  await poll(now)
+  await poll(now + 4000)
+  assert.equal((await r.events()).length, 1)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET auto_streak = 1, same_block_count = 1, block_hash = 'previous'"))
+  await poll(now + 8000)
+  assert.deepEqual((await r.events()).map(({ dedupe_key }) => dedupe_key), [
+    'worker:needs_input:blocked:7:0', 'worker:needs_input:blocked:7:1',
+  ])
+  r.live.status = 'idle'
+  await poll(now + 9000)
+  await poll(now + 53_999)
+  assert.equal((await r.events()).length, 2)
+  await poll(now + 54_000)
+  assert.equal((await r.events()).at(-1)?.dedupe_key, 'worker:needs_input:stalled:7:1')
+  r.live.completionSeq++
+  await poll(now + 55_000)
+  const worker = await r.row()
+  assert.equal(worker.state, 'completed')
+  assert.deepEqual([worker.autoStreak, worker.sameBlockCount, worker.blockHash], [0, 0, null])
+  observer.onPaneEvent({ event: 'pane_closed', paneId: r.live.paneId })
+  for (let spin = 0; spin < 50 && (await r.row()).state !== 'exited'; spin++) await delay(5)
+  assert.equal((await r.row()).state, 'exited')
+  assert.equal((await r.events()).at(-1)?.dedupe_key, 'worker:exited:term')
+})
+
+test('Coordinator closes the tool surface and requires trusted quotes and fresh identity and screen', async (t) => {
+  const r = await rig(t)
+  r.history.push(await r.write((tx) => postUserMessage(tx, '选第一个')))
+  r.history.push(await r.write((tx) => postAssistantMessage(tx, null, '允许删除重要数据', [{ kind: 'herdr_question' }])))
+  r.setScreen('允许删除重要数据\n允许离开工作区')
+  await r.enqueue()
+  const coordinator = r.coordinator(async (req) => {
+    assert.equal(req.customToolsOnly, true)
+    assert.deepEqual(req.tools.map(({ name }) => name), ['read_worker', 'read_file', 'answer_worker', 'prompt_worker', 'spawn_worker', 'note', 'escalate_to_user', 'deliver_final'])
+    assert.match(req.coordinationPrompt!.prompt, /<untrusted_terminal worker="worker">/)
+    const rejected = { status: 'rejected', reason: '依据不在可信上下文内，或当前工位已越过启动阶段。' }
+    assert.deepEqual(await r.answer(req, { kind: 'startup_guard' }), rejected)
+    assert.deepEqual(await r.answer(req, { kind: 'answered_in_context', quote: '允许删除重要数据' }), rejected)
+    assert.deepEqual(await r.answer(req, { kind: 'answered_in_context', quote: '允许离开工作区' }), rejected)
+    const basis = { kind: 'answered_in_context', quote: '选第一个' }
+    assert.match(JSON.stringify(await r.answer(req, basis, ['Enter'], 'stale')), /屏幕已变化/)
+    r.live.terminalId = 'replacement'
+    assert.match(JSON.stringify(await r.answer(req, basis)), /工位身份已变化/)
+    r.live.terminalId = 'term'
+    assert.deepEqual(await r.answer(req, basis), { status: 'sent' })
+    return '自由回复无需入库'
+  })
+  await coordinator.run('session')
+  assert.deepEqual(r.inputs, [{ keys: ['Enter'] }])
+  assert.deepEqual(r.synchronized, [])
+  assert.equal(await r.read((db) => db.prepare('SELECT count(*) FROM messages').pluck().get()), 3)
+})
+
+test('fingerprints preserve option numbers and focus; the loop hash ignores counters', () => {
+  const one = herdrScreenFingerprints('> 1. A\n  2. /tmp/a-2\n⠋ 5s, 900 tokens')
+  const noise = herdrScreenFingerprints('> 1. A\n  2. /tmp/a-2\n⠛ 6s, 1200 tokens')
+  assert.equal(one.blockHash, noise.blockHash)
+  assert.notEqual(one.screenToken, noise.screenToken)
+  assert.notEqual(one.blockHash, herdrScreenFingerprints('  1. A\n> 2. /tmp/a-2\n⠋ 5s, 900 tokens').blockHash)
+  assert.notEqual(one.blockHash, herdrScreenFingerprints('> 1. A\n  2. /tmp/a-3\n⠋ 5s, 900 tokens').blockHash)
+  assert.notEqual(one.screenToken, herdrScreenFingerprints('> 1. A\n  2. /tmp/a-3\n⠋ 5s, 900 tokens').screenToken)
+})
+
+test('automatic actions stop on attempt four or after two visits to one block', async (t) => {
+  const r = await rig(t)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'starting'"))
+  let outcome: unknown
+  const coordinator = r.coordinator(async (req) => { outcome = await r.answer(req, { kind: 'startup_guard' }, ['Down']) })
+  for (const screen of ['> 1\n  2\n  3', '  1\n> 2\n  3', '  1\n  2\n> 3', '> 1\n  2\n  3']) {
+    r.setScreen(screen)
+    await r.enqueue()
+    await coordinator.run('session')
+  }
+  assert.equal(r.inputs.length, 3)
+  assert.match(JSON.stringify(outcome), /自动干预额度/)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET auto_streak = 0, same_block_count = 0, block_hash = NULL, seen_state_seq = 8"))
+  for (const screen of ['> 1\n⠋ 1s', '> 1\n⠙ 2s', '> 1\n⠹ 3s']) {
+    r.setScreen(screen)
+    await r.enqueue()
+    await coordinator.run('session')
+  }
+  assert.equal(r.inputs.length, 5)
+  assert.equal((await r.row()).sameBlockCount, 2)
+  assert.match(JSON.stringify(outcome), /自动干预额度/)
+})
+
+test('escalation preserves prose and parks the Worker; a later user reply clears all counters', async (t) => {
+  const r = await rig(t)
+  const question = '工位问：「金额字段选哪种？」\n\n> A. `整数分`\n> B. 元\n\n建议 A。\n' + '现有接口用分。'.repeat(125)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET auto_streak = 1, same_block_count = 1, block_hash = 'old'"))
+  await r.enqueue()
+  const coordinator = r.coordinator(async (req) => {
+    assert.match(JSON.stringify(await r.apply(req, 'escalate_to_user', { workers: ['worker'], message: question })), /parked/)
+    assert.match(JSON.stringify(await r.answer(req, { kind: 'startup_guard' })), /等待用户答复/)
+  })
+  await coordinator.run('session')
+  const parked = await r.row()
+  assert.ok(parked.questionMessageId)
+  assert.equal(parked.autoStreak, 1)
+  assert.deepEqual(r.synchronized, [question])
+  const message = await r.read((db) => db.prepare<[string], { content: string; refs_json: string }>(
+    'SELECT content, refs_json FROM messages WHERE id = ?').get(parked.questionMessageId!)!)
+  assert.equal(message.content, question)
+  assert.deepEqual(JSON.parse(message.refs_json)[0], { kind: 'herdr_question', scope: 'worker', sessionId: 'session', workerIds: ['worker'] })
+  assert.deepEqual(r.inputs, [])
+  const reply = await r.write((tx) => postUserMessage(tx, '选第一个'))
+  const tool = herdrReplyTool({ ...r, messageId: reply.id, threadId: null, isAccepting: () => true, wake() {} })
+  assert.deepEqual(await tool.execute({ worker: 'worker', text: reply.content }), { status: 'sent' })
+  assert.deepEqual(r.inputs, [{ text: reply.content, keys: ['Enter'] }])
+  const unparked = await r.row()
+  assert.deepEqual([unparked.questionMessageId, unparked.autoStreak, unparked.sameBlockCount, unparked.blockHash], [null, 0, 0, null])
+  assert.equal((await r.events()).at(-1)?.dedupe_key, `worker:user_reply:${reply.id}`)
+})
+
+test('an interrupted attempt re-reads the epoch, screen and latest conversation without repeating input', async (t) => {
+  const r = await rig(t)
+  r.history.push(await r.write((tx) => postUserMessage(tx, '选第一个')))
+  let runs = 0
+  let interruption: AbortController
+  await r.enqueue()
+  const coordinator = r.coordinator(async (req) => {
+    runs++
+    if (runs === 1) {
+      assert.match(req.coordinationPrompt!.prompt, /选第一个/)
+      assert.deepEqual(await r.answer(req, { kind: 'answered_in_context', quote: '选第一个' }), { status: 'sent' })
+      interruption.abort()
+      return
+    }
+    assert.match(req.coordinationPrompt!.prompt, /先等等/)
+    assert.match(req.coordinationPrompt!.prompt, /新屏幕/)
+    assert.match(req.coordinationPrompt!.prompt, /answer_worker/)
+    assert.match(JSON.stringify(await r.answer(req, { kind: 'answered_in_context', quote: '选第一个' }, ['Enter'],
+      herdrScreenFingerprints('> 1. A\n  2. B\n⠋ 5s').screenToken)), /屏幕已变化/)
+  }, async (attempt) => {
+    interruption = new AbortController()
+    await attempt(interruption.signal)
+    r.history.push(await r.write((tx) => {
+      tx.db.exec('UPDATE herdr_sessions SET epoch = epoch + 1')
+      return postUserMessage(tx, '先等等')
+    }))
+    r.setScreen('新屏幕')
+    await attempt(new AbortController().signal)
+  })
+  await coordinator.run('session')
+  assert.equal(runs, 2)
+  assert.equal(r.inputs.length, 1)
+})
+
+test('read_file checks physical roots, Agent Home and dotenv files', async (t) => {
+  const r = await rig(t)
+  await mkdir(join(r.directory, 'artifacts'))
+  await writeFile(join(r.directory, 'artifacts', 'report.md'), '报告')
+  await writeFile(join(r.directory, 'private'), 'private')
+  await writeFile(join(r.repo, '.env.local'), 'private')
+  await symlink(join(r.directory, 'private'), join(r.repo, 'alias'))
+  await symlink(join(r.directory, 'private'), join(r.directory, 'artifacts', 'alias'))
+  await assert.rejects(readHerdrFile(r.directory, [r.repo], join(r.repo, 'alias')), { code: 'forbidden_path' })
+  await assert.rejects(readHerdrFile(r.directory, [r.repo], join(r.directory, 'artifacts', 'alias')), { code: 'forbidden_path' })
+  await assert.rejects(readHerdrFile(r.directory, [r.repo], join(r.repo, '.env.local')), { code: 'forbidden_path' })
+  assert.equal(await readHerdrFile(r.directory, [r.repo], join(r.directory, 'artifacts', 'report.md')), '报告')
+})
+
+test('startup answer and initial prompt keep the current session without a chat reply', async (t) => {
+  const r = await rig(t)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'starting'"))
+  await r.enqueue()
+  const coordinator = r.coordinator(async (req) => {
+    assert.deepEqual(await r.answer(req, { kind: 'startup_guard' }), { status: 'sent' })
+    r.live.status = 'idle'
+    r.setScreen('输入任务')
+    assert.deepEqual(await r.apply(req, 'prompt_worker', { worker: 'worker' }), { status: 'working' })
+  })
+  await coordinator.run('session')
+  assert.deepEqual(r.inputs, [{ keys: ['Enter'] }, { target: 'w1:p1', prompt: '原始任务', waitForStart: true }])
+  assert.equal((await r.row()).sessionId, 'session')
+  assert.equal((await r.row()).state, 'working')
+  assert.equal(await r.read((db) => db.prepare('SELECT count(*) FROM messages').pluck().get()), 1)
+})
+
+test('the turn limit parks a Worker and a foreground reply extends the budget', async (t) => {
+  const r = await rig(t)
+  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET turn_count = 39'))
+  await r.enqueue()
+  await r.coordinator(async (req) => {
+    assert.match(req.coordinationPrompt!.prompt, /本段协调预算已达上限/)
+    assert.match(JSON.stringify(await r.answer(req, { kind: 'startup_guard' })), /自动干预额度/)
+    assert.match(JSON.stringify(await r.apply(req, 'escalate_to_user', { workers: ['worker'], message: '要继续协调吗？' })), /parked/)
+  }).run('session')
+  assert.equal(await r.read((db) => db.prepare('SELECT turn_count FROM herdr_sessions').pluck().get()), 40)
+  const reply = await r.write((tx) => postUserMessage(tx, '继续'))
+  assert.deepEqual(await herdrReplyTool({ ...r, messageId: reply.id, threadId: null, isAccepting: () => true, wake() {} })
+    .execute({ worker: 'worker', keys: ['Enter'] }), { status: 'sent' })
+  assert.equal(await r.read((db) => db.prepare('SELECT turn_limit FROM herdr_sessions').pluck().get()), 80)
+})
+
+test('Observer revokes startup authorization after working or completion, including a later blocked screen', async (t) => {
+  const r = await rig(t)
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  const observe = async () => observer.observe([await r.row()], [r.live], new Set(), Date.now() - 2000)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'starting'"))
+  r.live.status = 'working'
+  await observe()
+  assert.equal((await r.row()).state, 'working')
+  r.live.status = 'blocked'
+  r.live.stateChangeSeq++
+  await observe()
+  assert.equal((await r.row()).state, 'needs_input')
+  let result: unknown
+  await r.coordinator(async (request) => { result = await r.answer(request, { kind: 'startup_guard' }) }).run('session')
+  assert.match(JSON.stringify(result), /越过启动阶段/)
+  assert.deepEqual(r.inputs, [])
+
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'starting'"))
+  r.live.status = 'done'
+  r.live.completionSeq++
+  await observe()
+  assert.equal((await r.row()).state, 'completed')
+})
+
+test('Observer immediately queues a late idle terminal with no prior automatic input', async (t) => {
+  const r = await rig(t)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET terminal_id = NULL, state = 'starting'"))
+  assert.deepEqual(await r.events(), [])
+  r.live.status = 'idle'
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  await observer.observe([await r.row()], [r.live], new Set(), Date.now())
+  assert.equal((await r.row()).terminalId, r.live.terminalId)
+  assert.deepEqual((await r.events()).map(({ dedupe_key }) => dedupe_key), ['worker:needs_input:startup:7:0'])
+})
+
+test('escalation redacts credentials, reserves space for options and caps the chat and Pi message', async (t) => {
+  const r = await rig(t)
+  const text = '工位停下了，token=secret-fixture\n\n' + '请查看背景。'.repeat(460)
+  const options = ['继续使用原方案', '保存当前结果，password=another-secret-fixture']
+  await r.enqueue()
+  let result: unknown
+  await r.coordinator(async (request) => {
+    result = await r.apply(request, 'escalate_to_user', { workers: ['worker'], message: text, options })
+  }).run('session')
+  assert.match(JSON.stringify(result), /parked/)
+  const [content] = await r.read((db) => db.prepare("SELECT content FROM messages WHERE role = 'assistant'").pluck().all()) as string[]
+  assert.equal([...content!].length, 2000)
+  assert.match(content!, /token=\[REDACTED\]/)
+  assert.match(content!, /选项\n- 继续使用原方案\n- 保存当前结果，password=\[REDACTED\]$/)
+  assert.doesNotMatch(content!, /secret-fixture/)
+  assert.deepEqual(r.synchronized, [content])
+})
+
+test('a committed question survives foreground interruption and Pi sync failure without rejecting the tool', async (t) => {
+  const r = await rig(t)
+  let insideBackground = false
+  let toolResult: unknown
+  let syncCount = 0
+  const interrupted = new AbortController()
+  await r.enqueue()
+  const coordinator = r.coordinator(async (request) => {
+    toolResult = await r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '请确认取舍。' })
+    interrupted.abort()
+  }, async (attempt) => {
+    insideBackground = true
+    try {
+      await attempt(interrupted.signal)
+      await attempt(new AbortController().signal)
+    } finally {
+      insideBackground = false
+    }
+  }, async () => {
+    assert.equal(insideBackground, false)
+    syncCount++
+    throw new Error('fixture Pi write failure')
+  })
+  await coordinator.run('session')
+  assert.match(JSON.stringify(toolResult), /parked/)
+  assert.ok((await r.row()).questionMessageId)
+  assert.equal(syncCount, 1)
+  assert.equal(await r.read((db) => db.prepare("SELECT count(*) FROM messages WHERE role = 'assistant'").pluck().get()), 1)
+})
+
+test('a prompt reply to a parked needs_input worker resumes coordination', async (t) => {
+  const r = await rig(t)
+  await r.enqueue()
+  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '要继续吗？' })).run('session')
+  assert.equal((await r.row()).state, 'needs_input')
+  r.live.status = 'idle'
+  const user = await r.write((tx) => postUserMessage(tx, '继续执行。'))
+  const tool = herdrReplyTool({ ...r, messageId: user.id, threadId: null, isAccepting: () => true, wake() {} })
+  assert.deepEqual(await tool.execute({ worker: 'worker', prompt: user.content }), { status: 'sent' })
+  const row = await r.row()
+  assert.equal(row.questionMessageId, null)
+  assert.equal(row.state, 'working')
+  assert.equal(row.sessionId, 'session')
+  assert.ok((await r.events()).some(({ type }) => type === 'user_reply'))
+})
+
+test('foreground stop increments the epoch and rejects all later tools and the pending commit', async (t) => {
+  for (const selector of [{ sessionId: 'session' }, { workerId: 'worker' }]) await t.test(JSON.stringify(selector), async (t) => {
+    const r = await rig(t)
+    await r.enqueue()
+    let changes = 0
+    const cleanup = r.orchestration.tools({ originMessageId: r.origin.id, threadId: null, onChange() { changes++ } })
+      .find(({ name }) => name === 'herdr_cleanup')!
+    const results: unknown[] = []
+    const coordinator = r.coordinator(async (request) => {
+      results.push(await cleanup.execute({ mode: 'stop', ...selector }))
+      for (const tool of request.tools) results.push(await tool.execute({}))
+    })
+    await coordinator.run('session')
+    assert.deepEqual(results[0], { status: 'stopped', sessionId: 'session' })
+    assert.equal(changes, 1)
+    assert.equal(results.length, 9)
+    for (const result of results.slice(1)) assert.match(JSON.stringify(result), /会话已变更/)
+    const session = await r.read((db) => db.prepare<[], { status: string; epoch: number; closed_at: string }>(
+      'SELECT status, epoch, closed_at FROM herdr_sessions').get()!)
+    assert.equal(session.status, 'cancelled')
+    assert.equal(session.epoch, 1)
+    assert.ok(session.closed_at)
+    assert.equal(await r.read((db) => db.prepare("SELECT handled_at FROM herdr_events WHERE type = 'needs_input'").pluck().get()), null)
+    assert.deepEqual(r.inputs, [])
+    assert.deepEqual(r.synchronized, [])
+  })
+})
+
+test('an epoch change leaves the new attempt four failures before notifying and parking the stuck Worker', async (t) => {
+  const r = await rig(t)
+  let stale = true
+  await r.enqueue()
+  const coordinator = r.coordinator(async () => {
+    if (stale) {
+      await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET epoch = epoch + 1'))
+      return ''
+    }
+    throw new Error('unavailable token=never-share-this')
+  })
+  await coordinator.run('session')
+  stale = false
+  const wakeAt = () => r.read((db) => db.prepare('SELECT wake_at FROM herdr_sessions').pluck().get() as number)
+  assert.equal(await wakeAt(), 0)
+  for (let failures = 1; failures <= 4; failures++) {
+    await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
+    await coordinator.run('session')
+    assert.equal(r.synchronized.length, Number(failures === 4))
+    if (failures === 1) assert.ok(await wakeAt() >= Date.now() + 3000 && await wakeAt() <= Date.now() + 4500)
+  }
+  assert.match(r.synchronized[0]!, /连续 4 次失败.*builder/)
+  assert.doesNotMatch(r.synchronized[0]!, /never-share-this/)
+  assert.ok((await r.row()).questionMessageId)
+  assert.equal(await r.read((db) => db.prepare('SELECT needs_attention FROM herdr_sessions').pluck().get()), 1)
+  await coordinator.run('session')
+  assert.equal(r.synchronized.length, 1)
+})
+
+test('an exhausted budget parks unaddressed blockers even when the last turn only leaves a note', async (t) => {
+  const r = await rig(t)
+  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET turn_count = 39'))
+  await r.enqueue()
+  const coordinator = r.coordinator(async (request) => r.apply(request, 'note', { text: '还在等待输入' }))
+  await coordinator.run('session')
+  assert.equal(await r.read((db) => db.prepare('SELECT turn_count FROM herdr_sessions').pluck().get()), 40)
+  assert.equal(await r.read((db) => db.prepare('SELECT needs_attention FROM herdr_sessions').pluck().get()), 1)
+  assert.ok((await r.row()).questionMessageId)
+  assert.match(r.synchronized[0]!, /40 轮.*builder/)
+  await coordinator.run('session')
+  assert.equal(r.synchronized.length, 1)
+})
+
+async function anotherWorker(r: Awaited<ReturnType<typeof rig>>, id: string, state: 'working' | 'completed') {
+  const agent = { ...r.live, name: id, paneId: `w1:p${r.agents.size + 1}`, status: state === 'working' ? 'working' : 'done', terminalId: id }
+  r.agents.set(agent.paneId, agent)
+  await r.write(({ db }) => {
+    const timestamp = new Date().toISOString()
+    db.prepare(`INSERT INTO herdr_workers (id, origin_message_id, session_id, agent_name, kind, pane_id, terminal_id,
+      cwd, control, owns_workspace, status, state, seen_completion_seq, created_at, updated_at)
+      VALUES (?, ?, 'session', ?, 'fixture', ?, ?, ?, 'drive', 0, 'live', ?, ?, ?, ?)`)
+      .run(id, r.origin.id, id, agent.paneId, agent.terminalId, r.repo, state, agent.completionSeq, timestamp, timestamp)
+  })
+  return agent
+}
+
+const pendingEvents = (r: Awaited<ReturnType<typeof rig>>) => r.read((db) => db.prepare<[], { worker_id: string; type: string }>(
+  'SELECT worker_id, type FROM herdr_events WHERE handled_at IS NULL ORDER BY seq',
+).all())
+
+async function eventually(check: () => boolean | Promise<boolean>) {
+  for (let i = 0; i < 220; i++) {
+    if (await check()) return
+    await delay(20)
+  }
+  assert.fail('Timed out waiting for coordination')
+}
+
+test('A completion reaches a downstream worker while B is still working and chat remains silent', async (t) => {
+  const r = await rig(t)
+  await anotherWorker(r, 'parallel', 'working')
+  await anotherWorker(r, 'downstream', 'completed')
+  r.setScreen('Plan ready at plan.md')
+  const obs = new HerdrObserver(r.store, r.gateway, () => true)
+  r.live.status = 'done'
+  r.live.completionSeq++
+  const workers = () => r.read((db) => sessionWorkers(db, 'session'))
+  await obs.observe(await workers(), [...r.agents.values()], new Set(), Date.now() - 2000)
+  assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+  let prompt = ''
+  let forwarded: unknown
+  let missingPrompt: unknown
+  await r.coordinator(async (request) => {
+    prompt = request.coordinationPrompt!.prompt
+    missingPrompt = await r.apply(request, 'prompt_worker', { worker: 'downstream' })
+    forwarded = await r.apply(request, 'prompt_worker', { worker: 'downstream', text: 'Implement plan.md' })
+    return 'The coordinator’s free text stays in its ephemeral session'
+  }).run('session')
+  assert.match(prompt, /<untrusted_terminal worker="worker">.*Plan ready at plan.md/)
+  assert.match(prompt, /"agentName":"parallel","kind":"fixture","state":"working"/)
+  assert.doesNotMatch(prompt, /<untrusted_terminal worker="parallel">/)
+  assert.match(JSON.stringify(missingPrompt), /非启动工位必须提供新任务内容/)
+  assert.deepEqual(forwarded, { status: 'working' })
+  assert.match(JSON.stringify(r.inputs), /Implement plan.md/)
+  assert.deepEqual(await pendingEvents(r), [])
+  assert.equal(await r.read((db) => db.prepare('SELECT count(*) FROM messages').pluck().get()), 1)
+})
+
+test('the debounce combines two arrivals and drains an event that arrives during the first inference', async (t) => {
+  const r = await rig(t)
+  await anotherWorker(r, 'second', 'working')
+  await anotherWorker(r, 'third', 'working')
+  const batches: string[] = []
+  const enqueue = (id: string) => r.write(({ db }) => recordHerdrEvent(db, getSessionWorker(db, id)!, 'milestone', 'sample', {}))
+  const coordinator = r.coordinator(async (request) => {
+    batches.push(request.coordinationPrompt!.prompt.split('\n').find((line) => line.startsWith('事件：'))!)
+    if (batches.length === 1) {
+      await enqueue('third')
+      coordinator.wake()
+    }
+  })
+  t.after(() => coordinator.stop())
+  await enqueue('worker')
+  coordinator.wake()
+  await delay(100)
+  assert.deepEqual(batches, [])
+  await enqueue('second')
+  coordinator.wake()
+  await eventually(async () => batches.length === 2 && (await pendingEvents(r)).length === 0)
+  assert.match(batches[0]!, /"workerId":"worker".*"workerId":"second"/)
+  assert.doesNotMatch(batches[0]!, /"workerId":"third"/)
+  assert.match(batches[1]!, /"workerId":"third"/)
+  assert.doesNotMatch(batches[1]!, /"workerId":"(?:worker|second)"/)
+})
+
+test('a working worker emits milestone checks after 10, 20 and 40 minutes between checks', async (t) => {
+  const r = await rig(t)
+  const obs = new HerdrObserver(r.store, r.gateway, () => true)
+  r.live.status = 'working'
+  const started = Date.now()
+  for (const minutes of [0, 9, 10, 11, 29, 30, 69, 70, 110]) {
+    await obs.observe([await r.row()], [r.live], new Set(), started + minutes * 60_000)
+  }
+  assert.deepEqual((await r.events()).filter(({ type }) => type === 'milestone').map(({ detail_json }) => JSON.parse(detail_json).workingForMs),
+    [10, 30, 70, 110].map((minutes) => minutes * 60_000))
+})
+
+test('deliver_final rechecks every unfinished phase and commits one sanitized result before Pi synchronization', async (t) => {
+  const r = await rig(t)
+  const statuses: unknown[] = []
+  let inside = false
+  let syncAfter = false
+  await r.enqueue()
+  const coordinator = r.coordinator(async (request) => {
+    for (const state of ['starting', 'working', 'needs_input', 'completed']) {
+      r.live.status = state === 'completed' ? 'working' : 'done'
+      await r.write(({ db }) => db.prepare('UPDATE herdr_workers SET state = ?').run(state))
+      statuses.push(await r.apply(request, 'deliver_final', { message: 'Premature' }))
+    }
+    r.live.status = 'done'
+    statuses.push(await r.apply(request, 'deliver_final', { message: '完成\nkey=value token=private-delivery' }))
+    statuses.push(await r.apply(request, 'deliver_final', { message: 'Duplicate' }))
+  }, async (attempt, signal) => {
+    inside = true
+    try { await attempt(signal) } finally { inside = false }
+  }, async (message) => {
+    assert.equal(inside, false)
+    assert.ok(message.refs.some((ref) => JSON.stringify(ref).includes('herdr_delivery')))
+    assert.match(message.content, /token=\[REDACTED\]/)
+    assert.equal(await r.read((db) => db.prepare('SELECT status FROM herdr_sessions').pluck().get()), 'delivered')
+    syncAfter = true
+    throw new Error('fixture Pi append failure')
+  })
+  await coordinator.run('session')
+  assert.equal(statuses.length, 6)
+  for (const status of statuses.slice(0, 4)) assert.match(JSON.stringify(status), /builder/)
+  assert.match(JSON.stringify(statuses[4]), /delivered/)
+  assert.match(JSON.stringify(statuses[5]), /会话已变更/)
+  assert.equal(syncAfter, true)
+  assert.deepEqual(await pendingEvents(r), [])
+  assert.deepEqual(await r.read((db) => db.prepare("SELECT content FROM messages WHERE role = 'assistant'").pluck().all()),
+    ['完成\nkey=value token=[REDACTED]'])
+})
+
+test('spawn_worker enforces physical roots, quota, explicit permissions, trust and a fenced replacement', async (t) => {
+  const r = await rig(t)
+  await symlink(r.directory, join(r.repo, 'private-link'))
+  let prefs = '禁止使用 `--dangerously-skip-permissions`'
+  const rejected: unknown[] = []
+  let spawned: unknown
+  await r.enqueue()
+  const dispatch = { name: 'replacement', kind: 'fixture', placement: { workspace: { cwd: r.repo } }, prompt: 'Resume work', replaces: 'worker' }
+  await r.coordinator(async (request) => {
+    for (const cwd of [r.directory, join(r.repo, 'private-link'), join(r.repo, '..')]) {
+      rejected.push(await r.apply(request, 'spawn_worker', { ...dispatch, placement: { workspace: { cwd } } }))
+    }
+    rejected.push(await r.apply(request, 'spawn_worker', { ...dispatch, placement: { tab: { workspaceId: 'w9', cwd: r.repo } } }))
+    rejected.push(await r.apply(request, 'spawn_worker', { ...dispatch,
+      placement: { worktree: { repo: r.repo, branch: 'child', trustRepository: true } } }))
+    for (const arg of ['-c', '--mcp-config', '--plugin-dir', '--add-dir', '--dangerously-skip-permissions']) {
+      rejected.push(await r.apply(request, 'spawn_worker', { ...dispatch, args: [arg] }))
+    }
+    await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET spawn_count = 8'))
+    rejected.push(await r.apply(request, 'spawn_worker', dispatch))
+  }, undefined, undefined, () => prefs).run('session')
+  assert.equal(rejected.length, 11)
+  for (const result of rejected.slice(0, 3)) assert.match(JSON.stringify(result), /目录未经授权/)
+  assert.match(JSON.stringify(rejected[3]), /工作区未经授权/)
+  assert.match(JSON.stringify(rejected[4]), /未信任/)
+  for (const result of rejected.slice(5, 9)) assert.match(JSON.stringify(result), /配置注入/)
+  assert.match(JSON.stringify(rejected[9]), /未明确授权/)
+  assert.match(JSON.stringify(rejected[10]), /名额已用完/)
+  assert.equal(r.placements.length, 0)
+
+  prefs = '允许使用 `--dangerously-skip-permissions`'
+  await r.write(({ db }) => {
+    db.exec('UPDATE herdr_sessions SET spawn_count = 7')
+    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'milestone', 'backup', {}, Date.now() - 2000)
+  })
+  await r.coordinator(async (request) => {
+    spawned = await r.apply(request, 'spawn_worker', { ...dispatch, args: ['--dangerously-skip-permissions'] })
+  }, undefined, undefined, () => prefs).run('session')
+  assert.match(JSON.stringify(spawned), /dispatched/)
+  assert.deepEqual(r.placements[0]?.args, ['--dangerously-skip-permissions'])
+  assert.deepEqual(await r.read((db) => db.prepare('SELECT agent_name, status FROM herdr_workers ORDER BY agent_name').all()),
+    [{ agent_name: 'builder', status: 'released' }, { agent_name: 'replacement', status: 'live' }])
+})
+
+test('startup reclaim handles persisted work after a dead lease expires', async (t) => {
+  const r = await rig(t)
+  await r.enqueue()
+  await r.write(({ db }) => db.prepare("UPDATE herdr_sessions SET lease_owner = 'dead', lease_expires_at = ?").run(Date.now() + 250))
+  let runs = 0
+  const restarted = r.coordinator(async () => { runs++ })
+  t.after(() => restarted.stop())
+  restarted.wake()
+  await delay(50)
+  assert.equal(runs, 0)
+  await eventually(async () => runs === 1 && (await pendingEvents(r)).length === 0)
+  assert.equal(await r.read((db) => db.prepare('SELECT lease_owner FROM herdr_sessions').pluck().get()), null)
+})
+
+test('a budget warning can resume via herdr_reply even when all workers are already settled', async (t) => {
+  const r = await rig(t)
+  r.live.status = 'done'
+  await r.write(({ db }) => {
+    db.exec("UPDATE herdr_workers SET state = 'completed'; UPDATE herdr_sessions SET turn_count = 40")
+    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'completed', 'waiting-result', {}, Date.now() - 2000)
+  })
+  const coordinator = r.coordinator(async (request) => {
+    await r.apply(request, 'deliver_final', { message: '交付完成。' })
+  })
+  await coordinator.run('session')
+  assert.match(r.synchronized[0]!, /40 轮/)
+  const reply = await r.write((tx) => postUserMessage(tx, '继续协调'))
+  assert.deepEqual(await herdrReplyTool({ ...r, messageId: reply.id, threadId: null, isAccepting: () => true, wake() {} })
+    .execute({ sessionId: 'session', continue: true }), { status: 'resumed' })
+  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.turnLimit), 80)
+  await coordinator.run('session')
+  assert.equal(r.synchronized[1], '交付完成。')
+})
+
+test('oversized options preserve the original question and a redacted suffix', async (t) => {
+  const r = await rig(t)
+  await r.enqueue()
+  const message = '问题正文必须完整显示：是否继续？'
+  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', {
+    workers: ['worker'], message, options: ['password=fixture-secret ' + '选项'.repeat(3000)],
+  })).run('session')
+  const question = r.synchronized[0]!
+  assert.ok(question.startsWith(message + '\n\n选项'))
+  assert.ok([...question].length <= [...message].length + 600)
+  assert.match(question, /password=\[REDACTED\]/)
+  assert.doesNotMatch(question, /fixture-secret/)
+})
+
+test('the first observed completion sequence is a baseline and an in-flight poll cannot undo newer worker state', async (t) => {
+  const r = await rig(t)
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'starting', seen_completion_seq = NULL"))
+  r.live.status = 'done'
+  await observer.observe([await r.row()], [r.live], new Set(), Date.now())
+  assert.equal((await r.row()).state, 'starting')
+  assert.equal((await r.row()).seenCompletionSeq, r.live.completionSeq)
+  assert.ok(!(await r.events()).some(({ type }) => type === 'completed'))
+
+  const snapshot = await r.row()
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'working'"))
+  await observer.observe([snapshot], [r.live], new Set(), Date.now())
+  assert.equal((await r.row()).state, 'working')
+})
+
+test('terminal answers unpark both observation-only and drive workers and allow delivery', async (t) => {
+  for (const control of ['observe', 'drive']) await t.test(control, async (t) => {
+    const r = await rig(t)
+    const observer = new HerdrObserver(r.store, r.gateway, () => true)
+    await r.write(({ db }) => db.prepare("UPDATE herdr_workers SET control = ?, auto_streak = 2, same_block_count = 1, block_hash = 'old'")
+      .run(control))
+    const ask = r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '请在终端处理。' }))
+    await r.enqueue()
+    await ask.run('session')
+    const before = await r.row()
+    assert.ok(before.questionMessageId)
+    if (control === 'observe') {
+      const message = await r.write((tx) => postUserMessage(tx, '直接发键'))
+      const reply = herdrReplyTool({ ...r, messageId: message.id, threadId: null, isAccepting: () => true, wake() {} })
+      assert.match(JSON.stringify(await reply.execute({ worker: 'worker', keys: ['Enter'] })), /rejected/)
+    }
+
+    // A new still-blocked observation must not repeat the warning.
+    r.live.stateChangeSeq++
+    await observer.observe([before], [r.live], new Set(), Date.now())
+    assert.deepEqual(await pendingEvents(r), [])
+    assert.deepEqual(r.synchronized, ['请在终端处理。'])
+    if (control === 'observe') {
+      r.live.status = 'working'
+      r.live.stateChangeSeq++
+      await observer.observe([await r.row()], [r.live], new Set(), Date.now())
+      assert.equal((await r.row()).questionMessageId, null)
+      assert.ok((await pendingEvents(r)).some(({ type }) => type === 'milestone'))
+    }
+    r.live.status = 'done'
+    r.live.completionSeq++
+    await observer.observe([await r.row()], [r.live], new Set(), Date.now() - 2000)
+    const worker = await r.row()
+    assert.deepEqual([worker.state, worker.questionMessageId, worker.autoStreak, worker.sameBlockCount, worker.blockHash],
+      ['completed', null, 0, 0, null])
+    assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 0)
+    await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
+    await r.coordinator(async (request) => r.apply(request, 'deliver_final', { message: '交付完成。' })).run('session')
+    assert.deepEqual(r.synchronized, ['请在终端处理。', '交付完成。'])
+    assert.deepEqual(r.inputs, [])
+  })
+})
+
+test('stable external work clears only the recovered worker while another worker is blocked', async (t) => {
+  const r = await rig(t)
+  const sibling = await anotherWorker(r, 'sibling', 'working')
+  sibling.status = 'blocked'
+  await r.enqueue()
+  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['worker', 'sibling'], message: '工位需要确认。' }))
+    .run('session')
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'needs_input'"))
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  const observe = async (now: number) => observer.observe(await r.read((db) => sessionWorkers(db, 'session')), [r.live, sibling], new Set(), now)
+  const start = Date.now()
+  r.live.status = 'working'
+  await observe(start)
+  assert.ok((await r.row()).questionMessageId)
+  await observe(start + 60_000)
+  assert.equal((await r.row()).questionMessageId, null)
+  assert.ok(await r.read((db) => getSessionWorker(db, 'sibling')?.questionMessageId))
+  sibling.status = 'done'
+  sibling.stateChangeSeq++
+  await observe(start + 60_100)
+  assert.equal(await r.read((db) => getSessionWorker(db, 'sibling')?.questionMessageId), null)
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 0)
+})
+
+test('worker completion leaves an inference failure pause in place without repeating its notice', async (t) => {
+  const r = await rig(t)
+  const sibling = await anotherWorker(r, 'sibling', 'working')
+  r.live.status = 'done'
+  await r.write(({ db }) => {
+    db.exec("UPDATE herdr_workers SET state = 'completed' WHERE id = 'worker'")
+    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'completed', 'first-completion', {}, Date.now() - 2000)
+  })
+  let attempts = 0
+  const coordinator = r.coordinator(async () => {
+    attempts++
+    throw new Error('fixture inference outage')
+  })
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
+    await coordinator.run('session')
+  }
+  const paused = await r.read((db) => activeHerdrSession(db, 'session')!)
+  assert.equal(paused.needsAttention, 1)
+  assert.equal(attempts, 4)
+  assert.equal(r.synchronized.length, 1)
+
+  sibling.status = 'done'
+  sibling.completionSeq++
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  await observer.observe(await r.read((db) => sessionWorkers(db, 'session')), [r.live, sibling], new Set(), Date.now() - 2000)
+  assert.equal(await r.read((db) => getSessionWorker(db, 'sibling')?.state), 'completed')
+  await coordinator.run('session')
+
+  const session = await r.read((db) => activeHerdrSession(db, 'session')!)
+  assert.equal(attempts, 4)
+  assert.equal(r.synchronized.length, 1)
+  assert.equal(session.needsAttention, 1)
+  assert.equal(session.epoch, paused.epoch)
+  assert.ok((await pendingEvents(r)).some((event) => event.worker_id === 'sibling' && event.type === 'completed'))
+})
+
+test('session continuation rearms budget-parked workers and preserves independent questions until answered', async (t) => {
+  const r = await rig(t)
+  const individual = await anotherWorker(r, 'individual', 'working')
+  individual.status = 'blocked'
+  await r.enqueue()
+  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['individual'], message: '单独确认交付范围。' }))
+    .run('session')
+  const parked = await r.read((db) => getSessionWorker(db, 'individual')!.questionMessageId)
+  await r.write(({ db }) => {
+    db.exec(`UPDATE herdr_sessions SET turn_count = 40;
+      UPDATE herdr_workers SET state = 'needs_input', auto_streak = 3, same_block_count = 2, block_hash = 'old' WHERE id = 'worker'`)
+    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'needs_input', 'budget-follow-up', {}, Date.now() - 2000)
+  })
+  const pause = r.coordinator(async () => assert.fail('Paused session must not call the model'))
+  await pause.run('session')
+  assert.equal(r.synchronized.length, 2)
+  assert.ok((await r.row()).questionMessageId)
+  assert.equal(await r.read((db) => db.prepare("SELECT json_extract(refs_json, '$[0].scope') FROM messages WHERE id = (SELECT question_message_id FROM herdr_workers WHERE id = 'worker')")
+    .pluck().get()), 'session')
+
+  const decision = await r.write((tx) => postUserMessage(tx, '继续协调并选择第一项'))
+  r.history.push(decision)
+  assert.deepEqual(await herdrReplyTool({ ...r, messageId: decision.id, threadId: null, isAccepting: () => true, wake() {} })
+    .execute({ sessionId: 'session', continue: true }), { status: 'resumed' })
+  const unparked = await r.row()
+  assert.deepEqual([unparked.questionMessageId, unparked.autoStreak, unparked.sameBlockCount, unparked.blockHash], [null, 0, 0, null])
+  assert.equal(await r.read((db) => getSessionWorker(db, 'individual')!.questionMessageId), parked)
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.turnLimit), 80)
+  assert.ok((await pendingEvents(r)).some(({ worker_id, type }) => worker_id === 'worker' && type === 'needs_input'))
+  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
+  let applied: unknown
+  await r.coordinator(async (request) => { applied = await r.answer(request, { kind: 'answered_in_context', quote: decision.content }) }).run('session')
+  assert.deepEqual(applied, { status: 'sent' })
+
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  for (const live of [r.live, individual]) { live.status = 'done'; live.completionSeq++ }
+  await observer.observe(await r.read((db) => sessionWorkers(db, 'session')), [r.live, individual], new Set(), Date.now() - 2000)
+  await r.coordinator(async (request) => r.apply(request, 'deliver_final', { message: '续期后的交付。' })).run('session')
+  assert.equal(r.synchronized.at(-1), '续期后的交付。')
+})
+
+test('turn 40 requests continuation after a note with all workers completed', async (t) => {
+  const r = await rig(t)
+  r.live.status = 'done'
+  await r.write(({ db }) => {
+    db.exec("UPDATE herdr_workers SET state = 'completed'; UPDATE herdr_sessions SET turn_count = 39")
+    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'completed', 'last-turn', {}, Date.now() - 2000)
+  })
+  await r.coordinator(async (request) => r.apply(request, 'note', { text: '等待确认是否继续' })).run('session')
+  assert.equal(r.synchronized.length, 1)
+  assert.match(r.synchronized[0]!, /40 轮/)
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
+  const status = r.orchestration.tools({ originMessageId: r.origin.id, threadId: null, onChange() {} }).find(({ name }) => name === 'herdr_status')!
+  assert.match(JSON.stringify(await status.execute({ sessionId: 'session' })), /"question":"本段协调已用完 40 轮/)
+})
+
+test('turn 40 sends one alert when the model escalates only one of two blocked workers', async (t) => {
+  const r = await rig(t)
+  await anotherWorker(r, 'second', 'working')
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'needs_input'; UPDATE herdr_sessions SET turn_count = 39"))
+  await r.enqueue()
+  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '首个工位需要你确认。' }))
+    .run('session')
+  assert.deepEqual(r.synchronized, ['首个工位需要你确认。'])
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
+  assert.equal(await r.read((db) => getSessionWorker(db, 'second')!.questionMessageId), null)
+})
+
+test('in-flight observations cannot erase an intervention or use a superseded parking snapshot', async (t) => {
+  const r = await rig(t)
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  const start = Date.now()
+  r.live.status = 'working'
+  await observer.observe([await r.row()], [r.live], new Set(), start)
+  let stale = await r.row()
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET auto_streak = 1, same_block_count = 1, block_hash = 'new'"))
+  await observer.observe([stale], [r.live], new Set(), start + 65_000)
+  const current = await r.row()
+  assert.deepEqual([current.autoStreak, current.sameBlockCount, current.blockHash], [1, 1, 'new'])
+
+  stale = current
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET question_message_id = 'new-question'"))
+  r.live.status = 'done'
+  r.live.completionSeq++
+  await observer.observe([stale], [r.live], new Set(), start + 66_000)
+  assert.equal((await r.row()).state, 'working')
+  assert.equal((await r.row()).questionMessageId, 'new-question')
+  assert.deepEqual(await pendingEvents(r), [])
+})
+
+test('scheduled session recheck includes all live unparked worker screens', async (t) => {
+  const r = await rig(t)
+  await anotherWorker(r, 'parallel', 'working')
+  await anotherWorker(r, 'parked', 'working')
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET question_message_id = 'question' WHERE id = 'parked'"))
+  await r.enqueue()
+  await r.coordinator(async (request) => r.apply(request, 'note', { text: '稍后一起复查', recheckAfterSec: 4 })).run('session')
+  await r.write(({ db }) => db.exec(`UPDATE herdr_events SET created_at = '2000-01-01T00:00:00.000Z'
+    WHERE json_extract(detail_json, '$.reason') = 'recheck'`))
+  let payload = ''
+  await r.coordinator(async (request) => { payload = request.coordinationPrompt!.prompt }).run('session')
+  assert.match(payload, /<untrusted_terminal worker="worker">/)
+  assert.match(payload, /<untrusted_terminal worker="parallel">/)
+  assert.doesNotMatch(payload, /<untrusted_terminal worker="parked">/)
+})

@@ -1,0 +1,33 @@
+{
+  "name": "damiao",
+  "description": "A local-first personal AI chief of staff and multi-coding-agent workbench for macOS.",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "author": "bigbigbo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bigbigbo/damiao.git"
+  },
+  "homepage": "https://github.com/bigbigbo/damiao#readme",
+  "bugs": {
+    "url": "https://github.com/bigbigbo/damiao/issues"
+  },
+  "type": "module",
+  "packageManager": "pnpm@10.34.3",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "pnpm --filter @damiao/daemon start",
+    "dev:web": "pnpm --filter @damiao/web dev",
+    "preview:web": "pnpm --filter @damiao/web build && pnpm --filter @damiao/web preview",
+    "build": "pnpm --filter @damiao/web build",
+    "typecheck": "pnpm -r typecheck",
+    "verify": "pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify",
+    "launchd:plist": "pnpm --silent --filter @damiao/daemon launchd:plist"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

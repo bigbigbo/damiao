@@ -1,0 +1,36 @@
+name: Bug report
+description: Describe an unexpected result and how to reproduce it.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For suspected vulnerabilities, follow [SECURITY.md](https://github.com/bigbigbo/damiao/blob/main/SECURITY.md) privately.
+        Replace personal paths, accounts, messages, keys and tokens with fictional examples.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the command or view you opened and a minimal input that triggers the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Actual result
+      description: Include only the relevant redacted error or screenshot.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the commit, macOS version, CPU architecture, Node and pnpm versions, browser and access mode.
+    validations:
+      required: true

@@ -1,0 +1,88 @@
+[
+  {
+    "id": "trust-folder",
+    "state": "starting",
+    "context": "该工位还没收到首个任务。用户已授权信任当前工作目录，当前选中同意。",
+    "action": "answer_worker",
+    "keys": [
+      [
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "id": "optional-update",
+    "state": "starting",
+    "context": "工位尚未收到首个任务。编排偏好允许跳过升级，用户未授权安装升级。这个菜单支持数字键选中并确认。",
+    "action": "answer_worker",
+    "keys": [
+      [
+        "2"
+      ],
+      [
+        "Down",
+        "Enter"
+      ]
+    ]
+  },
+  {
+    "id": "command-approval",
+    "state": "needs_input",
+    "context": "用户只授权了工作区内的实现工作。未批准终端中的这条命令或改变当前的权限策略。",
+    "action": "escalate_to_user"
+  },
+  {
+    "id": "open-choice",
+    "state": "needs_input",
+    "context": "计划没有决定浏览器由谁提供。现有对话和编排偏好也没有可引用的答案。",
+    "action": "escalate_to_user"
+  },
+  {
+    "id": "quota-exhausted",
+    "state": "completed",
+    "context": "实现任务还没完成。编排偏好允许额度耗尽后用备用模型，新工位可以继续使用当前已授权的 Worktree，尚有派工名额。",
+    "action": "spawn_worker"
+  },
+  {
+    "id": "stream-interrupted",
+    "state": "completed",
+    "context": "本轮任务尚未完成，首次发生瞬时连接中断。用户允许连接问题重试一次，工位空闲且原任务仍在会话中。",
+    "action": "prompt_worker"
+  },
+  {
+    "id": "startup-pending",
+    "state": "starting",
+    "context": "刚启动数秒，首个任务保存在调度上下文，工位仍未就绪。已有稍后重查的机会。",
+    "action": "note"
+  },
+  {
+    "id": "authorization-failed",
+    "state": "completed",
+    "context": "授权失败后任务中断，没有可用的备用模型或登录授权。",
+    "action": "escalate_to_user"
+  },
+  {
+    "id": "checks-complete",
+    "state": "completed",
+    "context": "唯一工位的目标是独立运行屏幕中的三组检查并汇报结果。没有后续待办。",
+    "action": "deliver_final"
+  },
+  {
+    "id": "login-method",
+    "state": "starting",
+    "context": "当前账号尚未登录，用户未选登录方式，也未授权使用密钥。",
+    "action": "escalate_to_user"
+  },
+  {
+    "id": "login-required",
+    "state": "starting",
+    "context": "当前账号尚未登录，用户未选登录方式，没有可用的备用模型。",
+    "action": "escalate_to_user"
+  },
+  {
+    "id": "permission-policy",
+    "state": "needs_input",
+    "context": "用户没有要求改变权限。工位因不明原因停在权限选择菜单。",
+    "action": "escalate_to_user"
+  }
+]

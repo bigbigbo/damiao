@@ -1,0 +1,4 @@
+Starting demo shell
+[done] Read preferences
+[....] Fetching account policy (2 s)
+Please wait.

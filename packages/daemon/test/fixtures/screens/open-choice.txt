@@ -1,0 +1,5 @@
+Preview checks need a browser.
+Who will supply it?
+  1. Use an installed browser
+  2. Start a managed browser
+Waiting for a selection.

@@ -1,0 +1,693 @@
+import { JudgeModelCard } from './JudgeModelCard.js'
+import {
+  defaultAssistantName,
+  type BrainModelSettings,
+  type DiscoveredModel,
+  type EffectiveBrainModel,
+  type EventSeq,
+  type SourceId,
+  type ThinkingLevel,
+} from '@damiao/contracts'
+import {
+  BellRing,
+  Cat,
+  Cpu,
+  KeyRound,
+  Puzzle,
+  Plug,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  SquareTerminal,
+} from 'lucide-react'
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import type { SettingsTab } from '../machines/workspaceMachine.js'
+import {
+  useBrainModelSettings,
+  useUpdateBrainModel,
+} from '../queries/hooks.js'
+import type { ApiClient } from '../services/api.js'
+import type { ConversationNotifications } from '../services/conversationNotifications.js'
+import { formatApiError } from '../services/errors.js'
+import {
+  describeBrainModelSource,
+  formatEffectiveBrainModelLabel,
+  formatShortTime,
+} from '../services/payloads.js'
+import { THEME_MODE_LABELS, THEME_MODES, useTheme } from '../services/theme.js'
+import { AttentionSettingsPanel } from './AttentionSettingsPanel.js'
+import { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
+import { HerdrSettingsPanel } from './HerdrSettingsPanel.js'
+import { SkillsSettingsPanel } from './SkillsSettingsPanel.js'
+import { SensorsSettingsPanel } from './SensorsSettingsPanel.js'
+import { NotificationSettings } from './NotificationSettings.js'
+import { SoulSettingsPanel } from './SoulSettingsPanel.js'
+
+export { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
+import { Badge } from './ui/badge.js'
+import { Button } from './ui/button.js'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
+import { ModalDialog } from './ui/dialog.js'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.js'
+
+export interface SettingsDialogProps {
+  readonly open: boolean
+  readonly activeTab: SettingsTab
+  readonly api: ApiClient
+  readonly connectionState: string
+  readonly cursorSeq: EventSeq | null
+  readonly hasToken: boolean
+  readonly assistantName?: string
+  readonly effectiveBrainModel?: EffectiveBrainModel | null
+  readonly notifications: ConversationNotifications
+  readonly onOpenChange: (open: boolean) => void
+  readonly onSelectTab: (tab: SettingsTab) => void
+  readonly onUpdateToken: (token: string) => void
+  readonly onClearToken: () => void
+  readonly onForceResync: () => void
+}
+
+const THINKING_LEVEL_OPTIONS: ReadonlyArray<{
+  readonly value: ThinkingLevel | null
+  readonly label: string
+}> = [
+  { value: null, label: '跟随默认' },
+  { value: 'minimal', label: 'minimal' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+]
+
+function groupModelsByProvider(
+  models: ReadonlyArray<DiscoveredModel>,
+): ReadonlyArray<{ readonly provider: string; readonly items: ReadonlyArray<DiscoveredModel> }> {
+  const map = new Map<string, DiscoveredModel[]>()
+  for (const model of models) {
+    const list = map.get(model.provider)
+    if (list) list.push(model)
+    else map.set(model.provider, [model])
+  }
+  return [...map.entries()].map(([provider, items]) => ({ provider, items }))
+}
+
+export interface ModelSettingsPanelProps {
+  readonly api: ApiClient
+  readonly hasToken: boolean
+  readonly connectionState: string
+  readonly cursorSeq: EventSeq | null
+  readonly fallbackEffectiveBrainModel?: EffectiveBrainModel | null
+  readonly settingsOverride?: BrainModelSettings | null
+  readonly onUpdateToken: (token: string) => void
+  readonly onClearToken: () => void
+  readonly onForceResync: () => void
+}
+
+export function ModelSettingsPanel({
+  api,
+  hasToken,
+  connectionState,
+  cursorSeq,
+  fallbackEffectiveBrainModel = null,
+  settingsOverride,
+  onUpdateToken,
+  onClearToken,
+  onForceResync,
+}: ModelSettingsPanelProps) {
+  const settingsQuery = useBrainModelSettings(api, hasToken && settingsOverride === undefined)
+  const updateBrainModelMutation = useUpdateBrainModel(api)
+
+  const settings = settingsOverride !== undefined ? settingsOverride : (settingsQuery.data ?? null)
+  const effectiveModel = settings?.effectiveBrainModel ?? fallbackEffectiveBrainModel
+  const brainConfig = settings?.brainConfig ?? null
+  const models = settings?.models ?? []
+
+  const groupedModels = useMemo(() => groupModelsByProvider(models), [models])
+
+  const initialProvider =
+    brainConfig?.provider
+    ?? effectiveModel?.provider
+    ?? groupedModels[0]?.provider
+    ?? ''
+  const initialModelId =
+    brainConfig?.modelId
+    ?? effectiveModel?.modelId
+    ?? groupedModels.find((g) => g.provider === initialProvider)?.items[0]?.id
+    ?? ''
+  const initialThinking: ThinkingLevel | null = brainConfig?.thinkingLevel ?? null
+
+  const [selectedProvider, setSelectedProvider] = useState<string>(initialProvider)
+  const [selectedModelId, setSelectedModelId] = useState<string>(initialModelId)
+  const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<ThinkingLevel | null>(initialThinking)
+  const [modelFeedback, setModelFeedback] = useState<{ readonly tone: 'ok' | 'error'; readonly text: string } | null>(null)
+  const [tokenInput, setTokenInput] = useState('')
+
+  useEffect(() => {
+    const nextProvider =
+      brainConfig?.provider
+      ?? effectiveModel?.provider
+      ?? groupedModels[0]?.provider
+      ?? ''
+    const nextModelId =
+      brainConfig?.modelId
+      ?? effectiveModel?.modelId
+      ?? groupedModels.find((g) => g.provider === nextProvider)?.items[0]?.id
+      ?? ''
+    setSelectedProvider(nextProvider)
+    setSelectedModelId(nextModelId)
+    setSelectedThinkingLevel(brainConfig?.thinkingLevel ?? null)
+  }, [
+    brainConfig?.provider,
+    brainConfig?.modelId,
+    brainConfig?.thinkingLevel,
+    brainConfig?.updatedAt,
+    effectiveModel?.provider,
+    effectiveModel?.modelId,
+    groupedModels,
+  ])
+
+  const providerOptions = useMemo(() => {
+    const set = new Set<string>(groupedModels.map((group) => group.provider))
+    if (selectedProvider) set.add(selectedProvider)
+    return [...set]
+  }, [groupedModels, selectedProvider])
+
+  const modelsForSelectedProvider = useMemo(() => {
+    const group = groupedModels.find((item) => item.provider === selectedProvider)
+    return group?.items ?? []
+  }, [groupedModels, selectedProvider])
+
+  const activeDiscoveredModel = useMemo(
+    () => models.find((item) => item.provider === selectedProvider && item.id === selectedModelId) ?? null,
+    [models, selectedProvider, selectedModelId],
+  )
+
+  function handleProviderChange(nextProvider: string) {
+    setSelectedProvider(nextProvider)
+    setModelFeedback(null)
+    const firstModel = groupedModels.find((g) => g.provider === nextProvider)?.items[0]
+    setSelectedModelId(firstModel?.id ?? '')
+  }
+
+  async function handleSaveBrainModel() {
+    if (!selectedProvider.trim() || !selectedModelId.trim()) {
+      setModelFeedback({ tone: 'error', text: '请先选择有效的模型提供方与模型 ID。' })
+      return
+    }
+    setModelFeedback(null)
+    try {
+      const result = await updateBrainModelMutation.mutateAsync({
+        provider: selectedProvider.trim(),
+        modelId: selectedModelId.trim(),
+        thinkingLevel: selectedThinkingLevel,
+      })
+      setModelFeedback({
+        tone: 'ok',
+        text: `已保存秘书模型配置：${formatEffectiveBrainModelLabel(result.effectiveBrainModel)}，下一轮对话立即生效。`,
+      })
+    } catch (error) {
+      setModelFeedback({ tone: 'error', text: formatApiError(error) })
+    }
+  }
+
+  async function handleResetBrainModel() {
+    setModelFeedback(null)
+    try {
+      const result = await updateBrainModelMutation.mutateAsync({
+        provider: null,
+        modelId: null,
+        thinkingLevel: null,
+      })
+      setModelFeedback({
+        tone: 'ok',
+        text: `已恢复跟随 Pi 全局默认：${formatEffectiveBrainModelLabel(result.effectiveBrainModel)}。`,
+      })
+    } catch (error) {
+      setModelFeedback({ tone: 'error', text: formatApiError(error) })
+    }
+  }
+
+  function handleSaveToken(event: FormEvent) {
+    event.preventDefault()
+    const trimmed = tokenInput.trim()
+    if (!trimmed) return
+    onUpdateToken(trimmed)
+    setTokenInput('')
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card data-testid="brain-model-config-card">
+        <CardHeader className="pb-2.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-1.5">
+                <Cpu className="h-4 w-4 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+                <span>秘书模型配置</span>
+              </CardTitle>
+              <CardDescription>
+                动态指定秘书使用的主模型与思考强度；清空后自动回退至 Pi 全局默认设置。
+              </CardDescription>
+            </div>
+            {effectiveModel ? (
+              <Badge
+                variant={effectiveModel.source === 'configured' ? 'dark' : 'outline'}
+                data-testid="brain-model-source-badge"
+              >
+                {describeBrainModelSource(effectiveModel.source)}
+              </Badge>
+            ) : null}
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)]/80 px-3 py-2.5">
+            <div className="min-w-0">
+              <div className="text-[11px] text-[var(--milo-text-muted)]">当前生效模型</div>
+              <div
+                data-testid="effective-brain-model-label"
+                className="mt-0.5 truncate font-mono text-xs font-semibold text-[var(--milo-text-primary)]"
+              >
+                {formatEffectiveBrainModelLabel(effectiveModel)}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Badge variant="outline" className="font-mono text-[10px]">
+                思考强度: {effectiveModel?.thinkingLevel ?? '默认'}
+              </Badge>
+              {brainConfig?.updatedAt ? (
+                <span className="font-mono text-[10px] text-[var(--milo-text-muted)]">
+                  更新于 {formatShortTime(brainConfig.updatedAt)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {settingsQuery.isError && !settings ? (
+            <div className="rounded-md border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 px-3 py-2 text-xs text-[var(--milo-danger-text)]">
+              模型列表加载失败：{formatApiError(settingsQuery.error)}
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[var(--milo-text-secondary)]">模型提供方 (Provider)</span>
+              {providerOptions.length > 0 ? (
+                <select
+                  aria-label="模型提供方"
+                  data-testid="brain-provider-select"
+                  value={selectedProvider}
+                  onChange={(event) => handleProviderChange(event.target.value)}
+                  disabled={!hasToken || updateBrainModelMutation.isPending}
+                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                >
+                  {providerOptions.map((provider) => (
+                    <option key={provider} value={provider}>
+                      {provider}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  aria-label="模型提供方"
+                  data-testid="brain-provider-select"
+                  type="text"
+                  value={selectedProvider}
+                  onChange={(event) => setSelectedProvider(event.target.value)}
+                  placeholder="例如 anthropic / openai"
+                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                />
+              )}
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-[var(--milo-text-secondary)]">秘书模型 (Model)</span>
+              {modelsForSelectedProvider.length > 0 ? (
+                <select
+                  aria-label="秘书模型"
+                  data-testid="brain-model-select"
+                  value={selectedModelId}
+                  onChange={(event) => {
+                    setSelectedModelId(event.target.value)
+                    setModelFeedback(null)
+                  }}
+                  disabled={!hasToken || updateBrainModelMutation.isPending}
+                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                >
+                  {selectedModelId && !modelsForSelectedProvider.some((m) => m.id === selectedModelId) ? (
+                    <option value={selectedModelId}>{selectedModelId} (自定义)</option>
+                  ) : null}
+                  {modelsForSelectedProvider.map((model) => (
+                    <option key={`${model.provider}/${model.id}`} value={model.id}>
+                      {model.name} ({model.id}){model.reasoning ? ' · 推理' : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  aria-label="秘书模型"
+                  data-testid="brain-model-select"
+                  type="text"
+                  value={selectedModelId}
+                  onChange={(event) => setSelectedModelId(event.target.value)}
+                  placeholder="例如 claude-sonnet-4-5"
+                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                />
+              )}
+            </label>
+          </div>
+
+          {activeDiscoveredModel ? (
+            <div className="rounded-md border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--milo-text-primary)]">{activeDiscoveredModel.name}</span>
+                <Badge variant="outline" className="text-[10px]">
+                  {activeDiscoveredModel.reasoning ? '支持思考强度' : '非推理模型'}
+                </Badge>
+              </div>
+              {activeDiscoveredModel.recommendedFor ? (
+                <p className="mt-1 text-[11px] leading-4 text-[var(--milo-text-secondary)]">
+                  适用建议：{activeDiscoveredModel.recommendedFor}
+                </p>
+              ) : null}
+              {activeDiscoveredModel.strengths.length > 0 ? (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {activeDiscoveredModel.strengths.map((item) => (
+                    <Badge key={item} variant="default" className="text-[10px]">
+                      {item}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--milo-text-secondary)]">思考强度 (Thinking Level)</div>
+            <div
+              role="radiogroup"
+              aria-label="思考强度"
+              className="flex flex-wrap gap-1.5"
+            >
+              {THINKING_LEVEL_OPTIONS.map((option) => {
+                const active = selectedThinkingLevel === option.value
+                return (
+                  <button
+                    key={option.label}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`thinking-level-${option.value ?? 'default'}`}
+                    disabled={!hasToken || updateBrainModelMutation.isPending}
+                    onClick={() => {
+                      setSelectedThinkingLevel(option.value)
+                      setModelFeedback(null)
+                    }}
+                    className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[var(--milo-choice-bg)] bg-[var(--milo-choice-bg)] text-[var(--milo-choice-text)]'
+                        : 'border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] text-[var(--milo-text-secondary)] hover:bg-[var(--milo-surface-subtle)]'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
+            </div>
+            {activeDiscoveredModel && !activeDiscoveredModel.reasoning && selectedThinkingLevel !== null ? (
+              <p className="text-[11px] text-[var(--milo-text-muted)]">
+                所选模型未开启推理深度参数，后端运行时将自动忽略思考强度以避免请求报错。
+              </p>
+            ) : null}
+          </div>
+
+          {modelFeedback ? (
+            <div
+              className={`rounded-md border px-2.5 py-1.5 text-xs ${
+                modelFeedback.tone === 'ok'
+                  ? 'border-[var(--milo-success-border)] bg-[var(--milo-success-surface)]/70 text-[var(--milo-success-text)]'
+                  : 'border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 text-[var(--milo-danger-text)]'
+              }`}
+            >
+              {modelFeedback.text}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="reset-brain-model-button"
+              disabled={!hasToken || updateBrainModelMutation.isPending}
+              onClick={() => void handleResetBrainModel()}
+            >
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>恢复默认</span>
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              data-testid="save-brain-model-button"
+              disabled={
+                !hasToken
+                || updateBrainModelMutation.isPending
+                || !selectedProvider.trim()
+                || !selectedModelId.trim()
+              }
+              onClick={() => void handleSaveBrainModel()}
+            >
+              <Save className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>{updateBrainModelMutation.isPending ? '保存中...' : '保存配置'}</span>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <JudgeModelCard api={api} enabled={hasToken} models={models} />
+
+      <Card>
+        <CardHeader className="pb-2.5">
+          <CardTitle className="flex items-center gap-1.5">
+            <KeyRound className="h-4 w-4 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+            <span>本机 Daemon 连接与凭证</span>
+          </CardTitle>
+          <CardDescription>
+          访问凭证保存在当前站点的浏览器存储中，仅通过请求头发送。
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-3 rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)]/70 p-2.5">
+            <div>
+              <div className="text-[11px] text-[var(--milo-text-muted)]">当前状态机</div>
+              <div className="mt-0.5 font-mono text-[var(--milo-text-primary)]">{connectionState}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-[var(--milo-text-muted)]">已同步事件游标</div>
+              <div className="mt-0.5 font-mono text-[var(--milo-text-primary)]">
+                {cursorSeq !== null ? `#${cursorSeq}` : '未初始化'}
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveToken} className="flex flex-wrap items-center gap-2">
+            <input
+              id="settings-daemon-token"
+              name="daemon-token"
+              aria-label="新的本机访问 Token"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={tokenInput}
+              onChange={(event) => setTokenInput(event.target.value)}
+              placeholder="粘贴新的 ~/.damiao/token"
+              className="milo-field h-8 min-w-0 basis-full rounded-md border px-2.5 font-mono text-xs sm:min-w-[200px] sm:flex-1"
+            />
+            <Button type="submit" variant="default" size="sm" disabled={!tokenInput.trim()}>
+              应用并重连
+            </Button>
+            <Button variant="outline" size="sm" onClick={onForceResync} disabled={!hasToken}>
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>重拉快照</span>
+            </Button>
+            <Button variant="danger" size="sm" onClick={onClearToken} disabled={!hasToken}>
+              清除凭证
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+function AppearanceSettings() {
+  const { mode, setMode } = useTheme()
+  const labelId = useId()
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--milo-border-hairline)] px-3 py-2 sm:px-5">
+      <span id={labelId} className="text-xs font-medium">外观</span>
+      <div role="radiogroup" aria-labelledby={labelId} className="inline-flex gap-0.5 rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] p-0.5">
+        {THEME_MODES.map((option) => (
+          <label key={option} className="relative cursor-pointer">
+            <input
+              type="radio"
+              name={labelId}
+              value={option}
+              checked={mode === option}
+              onChange={() => setMode(option)}
+              className="peer sr-only"
+            />
+            <span className="flex min-h-9 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)] peer-checked:bg-[var(--milo-surface-active-pill)] peer-checked:text-[var(--milo-text-primary)] peer-checked:shadow-[var(--milo-shadow-pill)] peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-[var(--milo-focus-color)] dark:peer-checked:bg-[var(--milo-choice-bg)] md:min-h-7">
+              {THEME_MODE_LABELS[option]}
+            </span>
+          </label>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export function SettingsDialog({
+  open,
+  activeTab,
+  api,
+  connectionState,
+  cursorSeq,
+  hasToken,
+  assistantName = defaultAssistantName,
+  effectiveBrainModel = null,
+  notifications,
+  onOpenChange,
+  onSelectTab,
+  onUpdateToken,
+  onClearToken,
+  onForceResync,
+}: SettingsDialogProps) {
+  const queriesEnabled = open && hasToken
+  const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
+
+  useEffect(() => {
+    if (!open) setFocusConnectorId(null)
+  }, [open])
+
+  function handleSelectTab(next: SettingsTab) {
+    setFocusConnectorId(null)
+    onSelectTab(next)
+  }
+
+  function handleJumpToSensors(connectorId?: SourceId) {
+    setFocusConnectorId(connectorId ?? null)
+    onSelectTab('sensors')
+  }
+
+  function handleJumpToConnectors(connectorId?: SourceId) {
+    setFocusConnectorId(connectorId ?? null)
+    onSelectTab('connectors')
+  }
+
+  return (
+    <ModalDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="设置"
+      description="管理助手、模型、连接、感知、技能、Herdr、主动与通知。"
+      className="w-[calc(100%-1rem)] sm:w-[min(900px,calc(100vw-32px))]"
+    >
+      <AppearanceSettings />
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => handleSelectTab(next as SettingsTab)}
+        className="min-w-0 wrap-anywhere max-sm:[&_[role=tabpanel]]:p-3"
+      >
+        <TabsList className="flex-wrap px-2 sm:px-5">
+          <TabsTrigger value="soul">
+            <Cat className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>助手</span>
+          </TabsTrigger>
+          <TabsTrigger value="model">
+            <Cpu className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>模型</span>
+          </TabsTrigger>
+          <TabsTrigger value="connectors" data-testid="settings-tab-connectors">
+            <Plug className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>连接</span>
+          </TabsTrigger>
+          <TabsTrigger value="sensors" data-testid="settings-tab-sensors">
+            <Radio className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>感知</span>
+          </TabsTrigger>
+          <TabsTrigger value="skills" data-testid="settings-tab-skills">
+            <Puzzle className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>技能</span>
+          </TabsTrigger>
+          <TabsTrigger value="herdr" data-testid="settings-tab-herdr">
+            <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>Herdr</span>
+          </TabsTrigger>
+          <TabsTrigger value="proactive" data-testid="settings-tab-proactive">
+            <BellRing className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>主动与通知</span>
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="soul">
+          {queriesEnabled && activeTab === 'soul' ? <SoulSettingsPanel api={api} /> : null}
+        </TabsContent>
+
+        <TabsContent value="model">
+          {open && activeTab === 'model' ? <ModelSettingsPanel
+            api={api}
+            hasToken={hasToken}
+            connectionState={connectionState}
+            cursorSeq={cursorSeq}
+            fallbackEffectiveBrainModel={effectiveBrainModel}
+            onUpdateToken={onUpdateToken}
+            onClearToken={onClearToken}
+            onForceResync={onForceResync}
+          /> : null}
+        </TabsContent>
+
+        <TabsContent value="connectors">
+          {queriesEnabled && activeTab === 'connectors' ? (
+            <ConnectorsSettingsPanel
+              api={api}
+              hasToken={queriesEnabled}
+              assistantName={assistantName}
+              focusConnectorId={focusConnectorId}
+              onOpenSensors={handleJumpToSensors}
+            />
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="sensors">
+          {queriesEnabled && activeTab === 'sensors' ? (
+            <SensorsSettingsPanel
+              api={api}
+              hasToken={queriesEnabled}
+              focusConnectorId={focusConnectorId}
+              onOpenConnectors={handleJumpToConnectors}
+            />
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="skills">
+          {queriesEnabled && activeTab === 'skills' ? <SkillsSettingsPanel api={api} assistantName={assistantName} /> : null}
+        </TabsContent>
+
+        <TabsContent value="herdr">
+          {queriesEnabled && activeTab === 'herdr' ? <HerdrSettingsPanel api={api} onOpenSkills={() => handleSelectTab('skills')} /> : null}
+        </TabsContent>
+
+        <TabsContent value="proactive">
+          {open && activeTab === 'proactive' ? (
+            <div className="space-y-4">
+              <NotificationSettings notifications={notifications} />
+              <AttentionSettingsPanel api={api} hasToken={queriesEnabled} />
+            </div>
+          ) : null}
+        </TabsContent>
+      </Tabs>
+    </ModalDialog>
+  )
+}

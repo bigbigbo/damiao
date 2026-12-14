@@ -1,0 +1,6 @@
+Worker request   demo-notes
+Proposed command: publish-demo --workspace notes
+This operation sends a copy to an external service.
+  Run once
+  Always allow
+> Cancel

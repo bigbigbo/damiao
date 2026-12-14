@@ -1,0 +1,5 @@
+Session access   Choose a permission level
+> Read only (current)
+  Edit project files
+  Unrestricted
+Enter applies the selection. Esc returns.

@@ -1,0 +1,226 @@
+.milo-sidebar {
+  transition: width 230ms var(--milo-ease-out);
+}
+
+.milo-canvas-glow {
+  background-image: radial-gradient(90% 220px at 50% 0%, #f5af320e, #9b8afb09 48%, transparent 100%);
+}
+
+.dark .milo-canvas-glow {
+  background-image: radial-gradient(90% 240px at 50% 0%, rgba(245, 175, 50, 0.065), rgba(155, 138, 251, 0.055) 48%, transparent 100%);
+}
+
+.milo-composer-shell {
+  position: relative;
+  isolation: isolate;
+  border-radius: 18px;
+  backdrop-filter: blur(16px) saturate(1.15);
+  border: 1px solid var(--milo-border-default);
+  box-shadow: var(--milo-shadow-composer);
+  transition: border-color 200ms var(--milo-ease-out), box-shadow 240ms var(--milo-ease-out);
+}
+
+.milo-composer-shell::before,
+.milo-composer-shell::after {
+  --milo-halo-gradient: conic-gradient(
+    from var(--milo-halo-angle),
+    var(--milo-glow-amber), var(--milo-glow-coral) 68deg,
+    var(--milo-glow-iris) 152deg, var(--milo-glow-cyan) 236deg,
+    var(--milo-glow-cream) 308deg, var(--milo-glow-amber)
+  );
+  content: "";
+  position: absolute;
+  background: var(--milo-halo-gradient);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms var(--milo-ease-out);
+}
+
+.milo-composer-shell::before {
+  inset: -3px;
+  border-radius: 21px;
+  filter: blur(12px);
+  z-index: -2;
+}
+
+.milo-composer-surface {
+  position: relative;
+  border-radius: inherit;
+  background: var(--milo-surface-composer);
+}
+
+.milo-composer-shell:focus-within > .milo-composer-surface,
+.milo-composer-shell:is([data-running="true"], [data-burst="true"]) > .milo-composer-surface {
+  background: var(--milo-surface-composer-focus);
+}
+
+.milo-composer-shell::after {
+  inset: -1px;
+  border-radius: 19px;
+  padding: 1.5px;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  z-index: 2;
+}
+
+.milo-composer-shell:hover:not(:focus-within):not([data-running="true"]):not([data-burst="true"]) {
+  border-color: var(--milo-border-strong);
+}
+
+.milo-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"]) {
+  border-color: transparent;
+  box-shadow: var(--milo-shadow-composer-focus);
+}
+
+.milo-composer-shell:focus-within::before { opacity: 0.24; }
+.milo-composer-shell:focus-within::after { opacity: 0.72; }
+
+.milo-composer-shell:is([data-running="true"], [data-burst="true"])::after {
+  opacity: 0.95;
+  animation: milo-halo-spin 4.6s linear infinite;
+}
+
+.milo-composer-shell[data-running="true"]::before {
+  opacity: 0.52;
+  animation: milo-halo-spin 4.6s linear infinite, milo-halo-breathe 2.8s ease-in-out infinite;
+}
+
+.milo-composer-shell[data-burst="true"]::before {
+  opacity: 0.72;
+  animation: milo-halo-spin 4.6s linear infinite;
+}
+
+@keyframes milo-halo-spin {
+  from { --milo-halo-angle: 135deg; }
+  to { --milo-halo-angle: 495deg; }
+}
+
+@keyframes milo-halo-breathe {
+  0%, 100% { opacity: 0.40; scale: 0.995; }
+  50% { opacity: 0.62; scale: 1.005; }
+}
+
+.milo-user-bubble {
+  background-image: var(--milo-user-bubble-bg);
+  box-shadow: var(--milo-user-bubble-shadow);
+}
+
+.milo-user-quote { background-color: rgb(255 255 255 / 0.08); }
+.milo-user-quote:hover { background-color: rgb(255 255 255 / 0.14); }
+
+.milo-assistant-bubble {
+  background: var(--milo-surface-assistant);
+  border: 1px solid var(--milo-border-hairline);
+  box-shadow: var(--milo-shadow-card);
+}
+
+.milo-msg-enter { animation: milo-msg-enter 240ms var(--milo-ease-out) backwards; }
+
+@keyframes milo-msg-enter {
+  from { opacity: 0; translate: 0 6px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+.milo-message-action { transition: opacity 150ms var(--milo-ease-out); }
+
+@media (hover: hover) and (pointer: fine) {
+  .group:not(:hover):not(:focus-within) .milo-message-action:not([data-copy-status="copied"]):not([data-copy-status="failed"]):not([aria-pressed="true"]):not([aria-busy="true"]) { opacity: 0; }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .milo-message-action { min-height: 2.5rem; opacity: 1; transition: none; }
+}
+
+.milo-shimmer-text {
+  background: linear-gradient(var(--milo-halo-angle), #3d3656 20%, #956521 50%, #3d3656 80%) text;
+  color: transparent;
+  animation: milo-halo-spin 2.4s ease-in-out infinite;
+}
+
+.dark .milo-shimmer-text {
+  background: linear-gradient(var(--milo-halo-angle), #dcd4f5 20%, #f5c366 50%, #dcd4f5 80%) text;
+}
+
+.milo-status-pulse { animation: milo-status-pulse 1.8s ease-in-out infinite; }
+
+@keyframes milo-status-pulse {
+  50% { opacity: 0.6; scale: 1.15; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .milo-composer-shell,
+  .milo-composer-shell::before,
+  .milo-composer-shell::after,
+  .milo-sidebar,
+  .milo-msg-enter,
+  .milo-message-action,
+  .milo-status-pulse,
+  .milo-shimmer-text,
+  .damiao-comic-bubble {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .milo-composer-shell:is([data-running="true"], [data-burst="true"])::before { opacity: 0.28; }
+  .milo-composer-shell:is([data-running="true"], [data-burst="true"])::after { opacity: 0.80; }
+  .milo-shimmer-text,
+  .dark .milo-shimmer-text { background: none; color: inherit; }
+}
+.milo-safe-inline {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.milo-safe-top { padding-top: env(safe-area-inset-top, 0px); }
+.milo-safe-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
+.milo-safe-composer { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); }
+.milo-safe-header {
+  height: calc(3.25rem + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.milo-modal {
+  --milo-modal-safe-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  --milo-modal-safe-y: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  max-width: calc(100% - 1rem - 2 * var(--milo-modal-safe-x));
+  max-height: min(84vh, calc(100vh - 1rem - 2 * var(--milo-modal-safe-y)));
+}
+
+@media (width < 48rem) {
+  .milo-modal {
+    max-height: min(92vh, calc(100vh - 1rem - 2 * var(--milo-modal-safe-y)));
+    max-height: min(92dvh, calc(100dvh - 1rem - 2 * var(--milo-modal-safe-y)));
+  }
+}
+
+@media (width >= 48rem) {
+  .milo-safe-composer { padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); }
+  .milo-safe-header { height: calc(3rem + env(safe-area-inset-top, 0px)); }
+}
+
+/* --- Damiao Live Desk (Comic Speech Bubble) --- */
+
+.damiao-comic-bubble {
+  animation: damiao-bubble-float 3.6s ease-in-out infinite;
+}
+
+.damiao-comic-bubble-tail {
+  position: absolute;
+  left: 50%;
+  bottom: -4.5px;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--milo-surface-card);
+  border-right: 1px solid var(--milo-border-strong);
+  border-bottom: 1px solid var(--milo-border-strong);
+  border-bottom-right-radius: 2px;
+}
+
+@keyframes damiao-bubble-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#faf8f5" />
+    <script>
+      (function () {
+        var mode = 'system';
+        var prefersDark = false;
+        try {
+          var stored = localStorage.getItem('damiao.theme.v1');
+          if (stored === 'light' || stored === 'dark') mode = stored;
+        } catch {}
+        try {
+          prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        } catch {}
+        var resolved = mode === 'dark' || (mode === 'system' && prefersDark) ? 'dark' : 'light';
+        var color = resolved === 'dark' ? '#161514' : '#faf8f5';
+        var root = document.documentElement;
+        root.classList.toggle('dark', resolved === 'dark');
+        root.dataset.theme = resolved;
+        root.style.colorScheme = resolved;
+        root.style.backgroundColor = color;
+        var themeMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeMeta) themeMeta.setAttribute('content', color);
+      })();
+    </script>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64x64.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>个人助手</title>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

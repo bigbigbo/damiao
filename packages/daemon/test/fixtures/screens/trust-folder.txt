@@ -1,0 +1,5 @@
+Demo shell   /example/notes
+Allow this workspace to load project settings?
+> Trust this folder
+  Leave
+Enter confirms the highlighted choice.
