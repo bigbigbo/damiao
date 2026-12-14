@@ -18,6 +18,10 @@
 
 ---
 
+https://github.com/user-attachments/assets/f2b8cbd7-2993-4dc8-bf96-c5f9470570b8
+
+---
+
 ## Why I Built Damiao
 
 Most AI tools today still behave like disposable chat boxes. After using them heavily for real day-to-day work, I kept running into the same five frustrations — so I built **Damiao** for myself.
