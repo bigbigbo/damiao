@@ -85,14 +85,14 @@ export function FocusView({
   const awayUpdates = hasAwayUpdates ? (
     <section
       data-testid="focus-away-updates-section"
-      className="rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] px-3 py-2 sm:px-4"
+      className="rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] px-3 py-2 sm:px-4"
     >
       <div className="flex items-center gap-2">
-        <Clock className="h-4 w-4 text-[var(--milo-text-secondary)]" strokeWidth={1.5} />
-        <h2 className="text-sm font-semibold text-[var(--milo-text-primary)]">离席与搁置进展</h2>
+        <Clock className="h-4 w-4 text-[var(--damiao-text-secondary)]" strokeWidth={1.5} />
+        <h2 className="text-sm font-semibold text-[var(--damiao-text-primary)]">离席与搁置进展</h2>
       </div>
       <div className="text-xs">
-        <ul className="divide-y divide-[var(--milo-border-hairline)]">
+        <ul className="divide-y divide-[var(--damiao-border-hairline)]">
           {visibleBrief.map((entry) => {
             const presented = presentBriefingItem(entry)
             const rowKey = `brief:${entry.latest.type}:${entry.latest.seq}`
@@ -113,7 +113,7 @@ export function FocusView({
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
                       {presented.hasDistinctHeadline ? (
-                        <span className="wrap-anywhere font-medium text-[var(--milo-text-primary)]">
+                        <span className="wrap-anywhere font-medium text-[var(--damiao-text-primary)]">
                           {presented.headline}
                         </span>
                       ) : (
@@ -130,8 +130,8 @@ export function FocusView({
                     <p
                       className={
                         expanded
-                          ? 'mt-1 whitespace-pre-wrap wrap-anywhere leading-5 text-[var(--milo-text-primary)]'
-                          : 'mt-0.5 line-clamp-1 wrap-anywhere leading-5 text-[var(--milo-text-secondary)] group-hover:text-[var(--milo-text-primary)]'
+                          ? 'mt-1 whitespace-pre-wrap wrap-anywhere leading-5 text-[var(--damiao-text-primary)]'
+                          : 'mt-0.5 line-clamp-1 wrap-anywhere leading-5 text-[var(--damiao-text-secondary)] group-hover:text-[var(--damiao-text-primary)]'
                       }
                     >
                       {presented.fullText}
@@ -139,14 +139,14 @@ export function FocusView({
                   </button>
 
                   <div className="ml-auto flex shrink-0 items-center gap-2 pt-0.5">
-                    <span className="font-mono text-[11px] text-[var(--milo-text-muted)] tabular-nums">
+                    <span className="font-mono text-[11px] text-[var(--damiao-text-muted)] tabular-nums">
                       {formatShortTime(entry.latest.createdAt)}
                     </span>
                     {presented.category === 'mini_app' && presented.appId && onOpenMiniApp ? (
                       <button
                         type="button"
                         onClick={() => onOpenMiniApp(presented.appId!)}
-                        className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)]"
+                        className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)]"
                       >
                         <span>查看应用</span>
                         <ArrowUpRight className="h-3 w-3" strokeWidth={1.5} />
@@ -156,7 +156,7 @@ export function FocusView({
                       <button
                         type="button"
                         onClick={() => onOpenThread(presented.targetThreadId!)}
-                        className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)]"
+                        className="inline-flex cursor-pointer items-center gap-0.5 font-medium text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)]"
                       >
                         <span>查看话题</span>
                         <ArrowUpRight className="h-3 w-3" strokeWidth={1.5} />
@@ -167,7 +167,7 @@ export function FocusView({
                       aria-label={expanded ? '收起进展详情' : '展开进展详情'}
                       aria-expanded={expanded}
                       onClick={() => toggleAwayExpanded(rowKey)}
-                      className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)]"
+                      className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]"
                     >
                       {expanded ? (
                         <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -181,7 +181,7 @@ export function FocusView({
                 {expanded ? (
                   <div
                     data-testid={`focus-away-detail-${entry.latest.seq}`}
-                    className="mt-2 rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-recessed)]/70 px-3 py-2 text-[11px] text-[var(--milo-text-secondary)]"
+                    className="mt-2 rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/70 px-3 py-2 text-[11px] text-[var(--damiao-text-secondary)]"
                   >
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span>
@@ -208,7 +208,7 @@ export function FocusView({
     <div
       ref={scrollRef}
       data-testid="focus-view"
-      className="milo-canvas-glow milo-safe-composer min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--milo-bg-canvas)] px-3 pt-4 sm:px-5 sm:pt-6"
+      className="damiao-canvas-glow damiao-safe-composer min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--damiao-bg-canvas)] px-3 pt-4 sm:px-5 sm:pt-6"
     >
       <div className="mx-auto w-full min-w-0 max-w-4xl space-y-3 wrap-anywhere">
         <div data-testid="focus-overview" className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
@@ -229,7 +229,7 @@ export function FocusView({
             </TabsTrigger>
             <TabsTrigger value="schedules" data-testid="focus-tab-schedules" className="rounded-md px-2.5 text-sm">
               时间约定
-              {hasScheduleWarning ? <span className="inline-flex items-center text-[var(--milo-warning-text)]">
+              {hasScheduleWarning ? <span className="inline-flex items-center text-[var(--damiao-warning-text)]">
                 <span aria-hidden="true" className="size-2 rounded-full bg-current" />
                 <span className="sr-only">有异常</span>
               </span> : null}
@@ -244,21 +244,21 @@ export function FocusView({
               <>
                 {awayUpdates}
                 {isLoading ? (
-                  <p role="status" className="py-2 text-sm text-[var(--milo-text-secondary)]">正在读取在跟的事…</p>
+                  <p role="status" className="py-2 text-sm text-[var(--damiao-text-secondary)]">正在读取在跟的事…</p>
                 ) : null}
               </>
             )}
 
             {goals.length > 0 ? (
               <section data-testid="focus-goals-section" className="space-y-2">
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--milo-text-secondary)]">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--damiao-text-secondary)]">
                   <Target size={15} aria-hidden="true" />长期目标
                 </h2>
                 <ul className="grid gap-2 sm:grid-cols-2">
                   {goals.map((goal) => (
-                    <li key={goal.title} className="min-w-0 rounded-md border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] px-3 py-2">
-                      <h3 className="text-sm font-medium text-[var(--milo-text-primary)]">{goal.title}</h3>
-                      {goal.summary ? <p className="text-xs leading-5 text-[var(--milo-text-secondary)]">{goal.summary}</p> : null}
+                    <li key={goal.title} className="min-w-0 rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] px-3 py-2">
+                      <h3 className="text-sm font-medium text-[var(--damiao-text-primary)]">{goal.title}</h3>
+                      {goal.summary ? <p className="text-xs leading-5 text-[var(--damiao-text-secondary)]">{goal.summary}</p> : null}
                     </li>
                   ))}
                 </ul>
@@ -267,7 +267,7 @@ export function FocusView({
           </TabsContent>
 
           <TabsContent value="schedules" className="px-0 pt-3 pb-1">
-            {api && schedules && queriesEnabled ? <ScheduleSection api={api} schedules={schedules} /> : <p className="text-sm text-[var(--milo-text-secondary)]">时间约定暂不可用。</p>}
+            {api && schedules && queriesEnabled ? <ScheduleSection api={api} schedules={schedules} /> : <p className="text-sm text-[var(--damiao-text-secondary)]">时间约定暂不可用。</p>}
           </TabsContent>
 
           <TabsContent value="records" keepMounted className="space-y-3 px-0 pt-3 pb-1">

@@ -56,15 +56,15 @@ export function BrainStreamingCard({
     >
       <div className="mb-1.5 flex w-full items-center justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--milo-text-primary)]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--damiao-text-primary)]">
             <span className="size-5 shrink-0 overflow-hidden rounded-full">
               <img src="/favicon-64x64.png" alt="" draggable={false} className="size-full rounded-full object-cover" />
             </span>
             <span>{assistantName}</span>
           </span>
           <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-indigo-200/60 bg-indigo-50/70 px-2.5 py-0.5 text-[11px] font-medium text-indigo-950/80 dark:border-indigo-400/30 dark:bg-indigo-400/12 dark:text-indigo-100">
-            <StatusDot tone="active" className="milo-status-pulse bg-indigo-400 dark:bg-indigo-400" />
-            <span className="milo-shimmer-text truncate">{headerStatus}</span>
+            <StatusDot tone="active" className="damiao-status-pulse bg-indigo-400 dark:bg-indigo-400" />
+            <span className="damiao-shimmer-text truncate">{headerStatus}</span>
           </span>
         </div>
 
@@ -75,7 +75,7 @@ export function BrainStreamingCard({
             disabled={isStopping}
             onClick={onStop}
             title="立即停止当前推理回合"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--milo-text-secondary)] transition-colors hover:border-[var(--milo-danger-border)] hover:bg-[var(--milo-danger-surface)] hover:text-[var(--milo-danger-text)] disabled:opacity-50 cursor-pointer"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--damiao-text-secondary)] transition-colors hover:border-[var(--damiao-danger-border)] hover:bg-[var(--damiao-danger-surface)] hover:text-[var(--damiao-danger-text)] disabled:opacity-50 cursor-pointer"
           >
             <Square className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />
             <span>{isStopping ? '停止中...' : '停止'}</span>
@@ -84,17 +84,17 @@ export function BrainStreamingCard({
       </div>
 
       {hasTrace ? (
-        <div className="milo-msg-enter mb-1.5 w-full overflow-hidden rounded-2xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-trace)] shadow-[var(--milo-shadow-card)]">
+        <div className="damiao-msg-enter mb-1.5 w-full overflow-hidden rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-trace)] shadow-[var(--damiao-shadow-card)]">
           <button
             type="button"
             data-testid="streaming-trace-toggle"
             onClick={() => setManualOpen(!isExpanded)}
             aria-expanded={isExpanded}
-            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] text-[var(--milo-text-secondary)] hover:bg-[var(--milo-surface-hover)] cursor-pointer"
+            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] cursor-pointer"
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
-              <Activity className="milo-status-pulse size-3.5 shrink-0 text-[var(--milo-warning-text)]" strokeWidth={1.75} />
-              <span className="truncate font-medium text-[var(--milo-text-primary)] tabular-nums">
+              <Activity className="damiao-status-pulse size-3.5 shrink-0 text-[var(--damiao-warning-text)]" strokeWidth={1.75} />
+              <span className="truncate font-medium text-[var(--damiao-text-primary)] tabular-nums">
                 {steps.length > 0 ? `实时执行轨迹 · ${steps.length} 步` : '思考过程'}
               </span>
             </span>
@@ -105,31 +105,31 @@ export function BrainStreamingCard({
           </button>
 
           {isExpanded ? (
-            <div className="max-h-48 space-y-2 overflow-y-auto border-t border-[var(--milo-border-hairline)] px-3 py-2">
+            <div className="max-h-48 space-y-2 overflow-y-auto border-t border-[var(--damiao-border-hairline)] px-3 py-2">
               {steps.length > 0 ? (
-                <ol className="relative space-y-1.5 before:absolute before:inset-y-2 before:left-[13px] before:w-px before:bg-[var(--milo-border-default)]">
+                <ol className="relative space-y-1.5 before:absolute before:inset-y-2 before:left-[13px] before:w-px before:bg-[var(--damiao-border-default)]">
                   {steps.map((step) => {
                     const duration = formatDuration(step.durationMs)
                     return (
                       <li
                         key={step.id}
                         className={cn(
-                          'relative flex items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-[11.5px] leading-4 text-[var(--milo-text-secondary)]',
-                          step.status === 'running' && 'bg-linear-to-r from-amber-100/60 to-indigo-100/65 font-semibold text-[var(--milo-text-primary)] dark:from-amber-400/12 dark:to-indigo-400/15',
+                          'relative flex items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-[11.5px] leading-4 text-[var(--damiao-text-secondary)]',
+                          step.status === 'running' && 'bg-linear-to-r from-amber-100/60 to-indigo-100/65 font-semibold text-[var(--damiao-text-primary)] dark:from-amber-400/12 dark:to-indigo-400/15',
                         )}
                       >
                         <span className="inline-flex min-w-0 items-center gap-2">
                           {step.status === 'running' ? (
-                            <span role="img" aria-label="运行中" className="milo-status-pulse size-4 shrink-0 rounded-full border-2 border-indigo-400 bg-[var(--milo-surface-card)] shadow-[0_0_0_2px_#f5af3247]" />
+                            <span role="img" aria-label="运行中" className="damiao-status-pulse size-4 shrink-0 rounded-full border-2 border-indigo-400 bg-[var(--damiao-surface-card)] shadow-[0_0_0_2px_#f5af3247]" />
                           ) : step.status === 'error' ? (
-                            <CircleX role="img" aria-label="失败" className="size-4 shrink-0 rounded-full bg-[var(--milo-danger-surface)] p-0.5 text-[var(--milo-danger-text)]" strokeWidth={2} />
+                            <CircleX role="img" aria-label="失败" className="size-4 shrink-0 rounded-full bg-[var(--damiao-danger-surface)] p-0.5 text-[var(--damiao-danger-text)]" strokeWidth={2} />
                           ) : (
-                            <Check role="img" aria-label="已完成" className="size-4 shrink-0 rounded-full bg-[var(--milo-success-surface)] p-0.5 text-[var(--milo-success-text)]" strokeWidth={2} />
+                            <Check role="img" aria-label="已完成" className="size-4 shrink-0 rounded-full bg-[var(--damiao-success-surface)] p-0.5 text-[var(--damiao-success-text)]" strokeWidth={2} />
                           )}
                           <span className="truncate" title={step.label}>{step.label}</span>
                         </span>
                         {duration ? (
-                          <span className="shrink-0 rounded-full bg-[var(--milo-surface-card)]/80 px-1.5 font-mono text-[10.5px] text-[var(--milo-text-secondary)] tabular-nums">{duration}</span>
+                          <span className="shrink-0 rounded-full bg-[var(--damiao-surface-card)]/80 px-1.5 font-mono text-[10.5px] text-[var(--damiao-text-secondary)] tabular-nums">{duration}</span>
                         ) : null}
                       </li>
                     )
@@ -138,7 +138,7 @@ export function BrainStreamingCard({
               ) : null}
 
               {hasThinking ? (
-                <div className="rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]/75 px-3 py-2 text-[11.5px] leading-5 text-[var(--milo-text-secondary)] italic whitespace-pre-wrap break-words">
+                <div className="rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/75 px-3 py-2 text-[11.5px] leading-5 text-[var(--damiao-text-secondary)] italic whitespace-pre-wrap break-words">
                   {thinkingPreview}
                 </div>
               ) : null}
@@ -148,7 +148,7 @@ export function BrainStreamingCard({
       ) : null}
 
       {hasContent ? (
-        <div className="milo-assistant-bubble max-w-full rounded-[20px] rounded-tl-sm px-4.5 py-3.5">
+        <div className="damiao-assistant-bubble max-w-full rounded-[20px] rounded-tl-sm px-4.5 py-3.5">
           <MarkdownContent content={draft!.content} compact={compact} />
         </div>
       ) : null}

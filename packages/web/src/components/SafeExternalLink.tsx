@@ -11,7 +11,7 @@ export function SafeExternalLink({ href }: { readonly href?: string | null }) {
   if (target.kind !== 'external' || !target.openInNewTab) return null
   return (
     <a href={target.href} target="_blank" rel="noopener noreferrer" aria-label="打开原文" title="打开原文"
-      className="ms-2 inline-flex align-text-bottom rounded-sm text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)]">
+      className="ms-2 inline-flex align-text-bottom rounded-sm text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)]">
       <ExternalLink size={14} aria-hidden="true" />
     </a>
   )

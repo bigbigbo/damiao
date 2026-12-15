@@ -221,7 +221,7 @@ export function createConversationNotifications(openConversation: (threadId: Thr
       try {
         const previous = desktop.get(key)
         const notification = new NotificationApi(`${assistantName} · ${title || '旁聊'}`, {
-          body, tag: `milo-conversation:${key}`,
+          body, tag: `damiao-conversation:${key}`,
         })
         // The browser replaces the previous notification with the same tag.
         if (previous) previous.onclick = previous.onclose = previous.onerror = null

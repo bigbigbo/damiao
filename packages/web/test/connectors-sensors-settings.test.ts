@@ -438,7 +438,7 @@ test('MCP supports add stdio and remote HTTP/SSE, edit, clear, import, exposure,
   await h.click(h.find('[aria-label="启用 fixture-mcp"]'))
   await h.type(h.find('[aria-label="fixture-mcp 的工具可见性"]'), 'hidden')
   assert.equal(b.calls.filter((call) => call.body?.action === 'edit').at(-1)!.body.exposure, 'hidden')
-  await h.click(h.button('导入到 Milo'))
+  await h.click(h.button('导入到 Damiao'))
   assert.ok(b.calls.some((call) => call.body?.action === 'import' && call.body.source === '/pi/mcp.json'))
   await h.click(h.find('[aria-label="删除 fixture-mcp"]'))
   await h.click(h.button('确认删除'))
@@ -610,7 +610,7 @@ test('sensor timestamps stay relative, highlighted cards open their config, sche
   assert.match(capCard.textContent!, /已占用 95%/)
   const bar = h.find('[role=progressbar]', capCard)
   assert.equal(bar.getAttribute('aria-valuenow'), '95')
-  assert.match(bar.firstElementChild!.className, /milo-warning-text/, 'a nearly full cold index turns amber')
+  assert.match(bar.firstElementChild!.className, /damiao-warning-text/, 'a nearly full cold index turns amber')
 })
 
 test('MCP connector card renders read-only MCP branch without SchemaConfigForm and hides zero-sensor button', async (context) => {

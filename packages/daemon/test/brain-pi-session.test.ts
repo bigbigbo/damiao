@@ -457,7 +457,7 @@ test('a Pi coordination turn uses the name from SOUL.md in its model-facing prom
   const instructions = wireText(0, 'system').join('\n')
   assert.match(instructions, /Name: Nova/u)
   assert.match(instructions, /## USER.md\nUse the preferred backup reviewer\./u)
-  assert.doesNotMatch(instructions, /\bMilo\b/u)
+  assert.doesNotMatch(instructions, /\bDamiao\b/u)
 })
 
 /** Asks the session's extensions whether a tool call may run; nothing is executed. */
@@ -508,7 +508,7 @@ test('the catastrophic bash guard also blocks sudo, reordered flags and path var
   ]) {
     assert.equal((await check('bash', command))?.block, true, command)
   }
-  for (const command of ['rm -rf ~/Downloads/tmp', 'sudo rm -rf /var/tmp/build', 'rm -f /', 'rm -rf "$HOME/.cache/milo"']) {
+  for (const command of ['rm -rf ~/Downloads/tmp', 'sudo rm -rf /var/tmp/build', 'rm -f /', 'rm -rf "$HOME/.cache/damiao"']) {
     assert.equal(await check('bash', command), undefined, command)
   }
 })

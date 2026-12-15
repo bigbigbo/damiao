@@ -231,7 +231,7 @@ test('MarkdownContent renders GFM tables, strikethrough, and streaming unclosed 
   ].join('\n')
 
   const html = renderToStaticMarkup(createElement(BrainStreamingCard, {
-    assistantName: 'Milo',
+    assistantName: 'Damiao',
     draft: {
       id: 'stream-links',
       threadId: null,
@@ -268,7 +268,7 @@ test('MessageItem user bubble renders clickable links in new window while preser
 
   const html = renderToStaticMarkup(createElement(MessageItem, { message: userMessage }))
   const doc = parseHtml(html)
-  const contentBox = doc.querySelector('.milo-user-bubble .whitespace-pre-wrap')
+  const contentBox = doc.querySelector('.damiao-user-bubble .whitespace-pre-wrap')
   assert.ok(contentBox)
 
   // Raw Markdown symbols are NOT converted to HTML formatting tags.

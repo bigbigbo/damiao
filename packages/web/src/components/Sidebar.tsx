@@ -8,13 +8,13 @@ import type { UnreadCounts } from '../services/conversationUnread.js'
 import type { SettingsTab } from '../machines/workspaceMachine.js'
 import type { WorkspaceLayoutState } from '../router.js'
 import { nextThemeMode, THEME_MODE_LABELS, useTheme } from '../services/theme.js'
-import { miloMoodLabel, type MiloMood } from '../services/assistantMood.js'
+import { damiaoMoodLabel, type DamiaoMood } from '../services/assistantMood.js'
 import { cn } from './ui/cn.js'
 import { StatusDot, type StatusDotTone } from './ui/status-dot.js'
 import { DamiaoLiveDesk, type DamiaoLiveDeskProps } from './DamiaoLiveDesk.js'
 
-const selectedEntry = 'bg-[var(--milo-surface-active-pill)] text-[var(--milo-text-primary)] shadow-[var(--milo-shadow-pill)] ring-1 ring-[var(--milo-border-hairline)]'
-const idleEntry = 'text-[var(--milo-text-secondary)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)]'
+const selectedEntry = 'bg-[var(--damiao-surface-active-pill)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-pill)] ring-1 ring-[var(--damiao-border-hairline)]'
+const idleEntry = 'text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]'
 const themeIcons = { system: Monitor, light: Sun, dark: Moon }
 
 function UnreadIndicator({ count, collapsed }: { count: number; collapsed: boolean }) {
@@ -24,15 +24,15 @@ function UnreadIndicator({ count, collapsed }: { count: number; collapsed: boole
       aria-hidden="true"
       data-unread={collapsed ? 'dot' : 'count'}
       className={collapsed
-        ? 'absolute left-1 top-0.5 size-2 rounded-full bg-amber-600 ring-2 ring-[var(--milo-bg-sidebar)] dark:bg-amber-400'
-        : 'shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-3 text-amber-950 tabular-nums dark:bg-[var(--milo-warning-surface)] dark:text-[var(--milo-warning-text)]'}
+        ? 'absolute left-1 top-0.5 size-2 rounded-full bg-amber-600 ring-2 ring-[var(--damiao-bg-sidebar)] dark:bg-amber-400'
+        : 'shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-3 text-amber-950 tabular-nums dark:bg-[var(--damiao-warning-surface)] dark:text-[var(--damiao-warning-text)]'}
     >
       {collapsed ? null : count > 99 ? '99+' : count}
     </span>
   )
 }
 
-const rowAction = 'flex size-5 cursor-pointer items-center justify-center rounded text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-default'
+const rowAction = 'flex size-5 cursor-pointer items-center justify-center rounded text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-default'
 
 interface SideChatEntryProps {
   readonly thread: Thread
@@ -62,10 +62,10 @@ function SideChatEntry({
           data-testid={`sidebar-thread-rename-input-${thread.id}`}
           aria-label="重命名旁聊"
           maxLength={maxThreadTitleLength}
-          className="milo-field w-full rounded-xl border px-2 py-1 text-[12px] read-only:opacity-60"
+          className="damiao-field w-full rounded-xl border px-2 py-1 text-[12px] read-only:opacity-60"
         />
         {rename.error ? (
-          <p role="alert" className="px-1 pt-0.5 text-[10px] text-[var(--milo-text-secondary)]">{rename.error}</p>
+          <p role="alert" className="px-1 pt-0.5 text-[10px] text-[var(--damiao-text-secondary)]">{rename.error}</p>
         ) : null}
       </div>
     )
@@ -86,10 +86,10 @@ function SideChatEntry({
           mobile && onClose && (renamable ? 'pr-18' : 'pr-11'),
           collapsed && 'relative h-9 justify-center px-0',
           selected ? selectedEntry : idleEntry,
-          unread > 0 && 'font-semibold text-[var(--milo-text-primary)]',
+          unread > 0 && 'font-semibold text-[var(--damiao-text-primary)]',
         )}
       >
-        <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+        <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
         <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-left'}>{displayTitle}</span>
         <UnreadIndicator count={unread} collapsed={collapsed} />
       </button>
@@ -126,7 +126,7 @@ function SideChatEntry({
 export interface SidebarProps {
   readonly damiao?: Pick<DamiaoLiveDeskProps, 'streamingStepLabel' | 'onOpenLedger'>
   readonly assistantName?: string
-  readonly assistantMood?: MiloMood
+  readonly assistantMood?: DamiaoMood
   readonly liveActivity?: LiveActivitySnapshot | null
   readonly collapsed?: boolean
   readonly className?: string
@@ -227,15 +227,15 @@ export function Sidebar({
   }
 
   return (
-    <aside data-collapsed={collapsed} className={cn('milo-sidebar flex h-full shrink-0 flex-col border-r border-[var(--milo-border-hairline)] bg-[var(--milo-bg-sidebar)] select-none', mobile ? 'milo-safe-inline milo-safe-top milo-safe-bottom w-full shadow-xl [&_nav_button]:min-h-10' : collapsed ? 'w-[64px]' : 'w-[212px]', className)}>
+    <aside data-collapsed={collapsed} className={cn('damiao-sidebar flex h-full shrink-0 flex-col border-r border-[var(--damiao-border-hairline)] bg-[var(--damiao-bg-sidebar)] select-none', mobile ? 'damiao-safe-inline damiao-safe-top damiao-safe-bottom w-full shadow-xl [&_nav_button]:min-h-10' : collapsed ? 'w-[64px]' : 'w-[212px]', className)}>
       <div className={cn('flex h-[70px] shrink-0 gap-1 pt-4', collapsed ? 'flex-col-reverse items-center justify-end px-1 pb-1' : 'items-start justify-between px-4 pb-3')}>
         <div className="min-w-0">
-          <div className={cn('truncate text-[15px] font-semibold tracking-tight text-[var(--milo-text-primary)]', collapsed && 'sr-only')} title={assistantName}>
+          <div className={cn('truncate text-[15px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', collapsed && 'sr-only')} title={assistantName}>
             {assistantName}
           </div>
-          <span role="status" className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--milo-text-secondary)]" title={connectionLabel}>
+          <span role="status" className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--damiao-text-secondary)]" title={connectionLabel}>
             <StatusDot tone={connectionTone} className={connectionTone === 'active' ? 'shadow-[0_0_0_3px_rgba(16,185,129,0.16)]' : undefined} />
-            <span className={collapsed ? 'sr-only' : 'truncate'}>{assistantMood === 'resting' ? connectionLabel : miloMoodLabel[assistantMood]}</span>
+            <span className={collapsed ? 'sr-only' : 'truncate'}>{assistantMood === 'resting' ? connectionLabel : damiaoMoodLabel[assistantMood]}</span>
           </span>
         </div>
         {mobile ? (
@@ -261,7 +261,7 @@ export function Sidebar({
             className={cn(
               'flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
               iconEntry, isMainActive ? selectedEntry : idleEntry,
-              mainUnread > 0 && 'font-semibold text-[var(--milo-text-primary)]',
+              mainUnread > 0 && 'font-semibold text-[var(--damiao-text-primary)]',
             )}
           >
             <MessageSquare className="h-4 w-4 shrink-0" strokeWidth={1.5} />
@@ -285,7 +285,7 @@ export function Sidebar({
                 <span className={collapsed ? 'sr-only' : 'truncate'}>在跟的事</span>
               </span>
               {focusCount > 0 ? (
-                <span className={cn('shrink-0 rounded-full bg-[var(--milo-surface-chip)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--milo-text-secondary)] tabular-nums',
+                <span className={cn('shrink-0 rounded-full bg-[var(--damiao-surface-chip)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--damiao-text-secondary)] tabular-nums',
                   collapsed && 'absolute right-0.5 top-0 px-1 py-0 text-[9px] leading-3')} aria-label={`${focusCount} 件`}>
                   {collapsed && focusCount > 99 ? '99+' : focusCount}
                 </span>
@@ -310,9 +310,9 @@ export function Sidebar({
           ) : null}
         </div>
 
-        <div data-testid="sidebar-sidechats-section" role="group" aria-label="旁聊" className={cn('flex flex-col gap-1', collapsed && 'border-t border-[var(--milo-border-hairline)] pt-2')}>
+        <div data-testid="sidebar-sidechats-section" role="group" aria-label="旁聊" className={cn('flex flex-col gap-1', collapsed && 'border-t border-[var(--damiao-border-hairline)] pt-2')}>
           <div className={cn('flex items-center justify-between px-2.5 pb-1', collapsed && 'justify-center px-0 pb-0')}>
-            <span className={cn('text-[11px] font-medium tracking-wider text-[var(--milo-text-muted)]', collapsed && 'sr-only')}>
+            <span className={cn('text-[11px] font-medium tracking-wider text-[var(--damiao-text-muted)]', collapsed && 'sr-only')}>
               旁聊
             </span>
             {onCreateSideChat ? (
@@ -339,7 +339,7 @@ export function Sidebar({
             <form
               data-testid="sidebar-sidechat-form"
               onSubmit={(event) => void handleSubmitSideChat(event)}
-              className="mb-1 flex flex-col gap-1.5 rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)]/90 p-2.5 shadow-[var(--milo-shadow-card)]"
+              className="mb-1 flex flex-col gap-1.5 rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)]/90 p-2.5 shadow-[var(--damiao-shadow-card)]"
             >
               <input
                 type="text"
@@ -349,7 +349,7 @@ export function Sidebar({
                 placeholder="旁聊主题（留空则随首句自动命名）"
                 disabled={submittingSideChat}
                 autoFocus
-                className="milo-field w-full rounded border px-2 py-1 text-xs bg-[var(--milo-surface-recessed)]/50 focus:bg-[var(--milo-surface-elevated)]"
+                className="damiao-field w-full rounded border px-2 py-1 text-xs bg-[var(--damiao-surface-recessed)]/50 focus:bg-[var(--damiao-surface-elevated)]"
               />
               <div className="flex items-center justify-end gap-1">
                 <button
@@ -359,7 +359,7 @@ export function Sidebar({
                     setSideChatTitle('')
                   }}
                   aria-label="取消新建旁聊"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)] cursor-pointer"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] cursor-pointer"
                 >
                   <X className="h-3 w-3" strokeWidth={1.5} />
                 </button>
@@ -367,7 +367,7 @@ export function Sidebar({
                   type="submit"
                   disabled={submittingSideChat}
                   data-testid="sidebar-create-sidechat-submit"
-                  className="rounded bg-[var(--milo-choice-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--milo-choice-text)] hover:bg-[var(--milo-choice-hover)] disabled:opacity-50 cursor-pointer"
+                  className="rounded bg-[var(--damiao-choice-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--damiao-choice-text)] hover:bg-[var(--damiao-choice-hover)] disabled:opacity-50 cursor-pointer"
                 >
                   {submittingSideChat ? '创建中' : '开启旁聊'}
                 </button>
@@ -376,7 +376,7 @@ export function Sidebar({
           ) : null}
 
           {threads.length === 0 ? (!collapsed ? (
-            <div className="px-2.5 py-1.5 text-[11px] text-[var(--milo-text-muted)]">
+            <div className="px-2.5 py-1.5 text-[11px] text-[var(--damiao-text-muted)]">
               尚无独立旁聊 · 点击右上角新建
             </div>
           ) : null) : (
@@ -406,7 +406,7 @@ export function Sidebar({
                 aria-expanded={archivedExpanded}
                 aria-controls={archivedExpanded ? archivedListId : undefined}
                 onClick={() => setArchivedExpanded((prev) => !prev)}
-                className="flex w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-[var(--milo-text-muted)] transition-colors hover:text-[var(--milo-text-secondary)]"
+                className="flex w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-[var(--damiao-text-muted)] transition-colors hover:text-[var(--damiao-text-secondary)]"
               >
                 {archivedExpanded
                   ? <ChevronDown className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
@@ -434,7 +434,7 @@ export function Sidebar({
                           'flex w-full cursor-pointer items-center rounded-xl px-2.5 py-1 text-[11.5px] transition-colors',
                           selected
                             ? selectedEntry
-                            : 'text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-secondary)]',
+                            : 'text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-secondary)]',
                         )}
                       >
                         <span className="min-w-0 flex-1 truncate text-left">{displayTitle}</span>
@@ -444,7 +444,7 @@ export function Sidebar({
                   {archivedThreads.length >= 100 ? (
                     <div
                       data-testid="sidebar-archived-cap-hint"
-                      className="px-2.5 py-1 text-[10.5px] text-[var(--milo-text-muted)]/80"
+                      className="px-2.5 py-1 text-[10.5px] text-[var(--damiao-text-muted)]/80"
                     >
                       仅显示最近 100 条
                     </div>
@@ -455,12 +455,12 @@ export function Sidebar({
           ) : null}
         </div>
 
-        <div role="group" aria-label="我的应用" className={cn('flex flex-col gap-1', collapsed && miniApps.length > 0 && 'border-t border-[var(--milo-border-hairline)] pt-2')}>
-          <div className={cn('px-2.5 pb-1 text-[11px] font-medium tracking-wider text-[var(--milo-text-muted)]', collapsed && 'sr-only')}>
+        <div role="group" aria-label="我的应用" className={cn('flex flex-col gap-1', collapsed && miniApps.length > 0 && 'border-t border-[var(--damiao-border-hairline)] pt-2')}>
+          <div className={cn('px-2.5 pb-1 text-[11px] font-medium tracking-wider text-[var(--damiao-text-muted)]', collapsed && 'sr-only')}>
             我的应用
           </div>
           {miniApps.length === 0 ? (!collapsed ? (
-            <div className="px-2.5 py-1.5 text-[11px] text-[var(--milo-text-muted)]">
+            <div className="px-2.5 py-1.5 text-[11px] text-[var(--damiao-text-muted)]">
               尚无常驻小应用
             </div>
           ) : null) : (
@@ -482,7 +482,7 @@ export function Sidebar({
                   <AppWindow className="h-4 w-4 shrink-0" strokeWidth={1.5} />
                   <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-left'}>{app.name}</span>
                   {app.version && !collapsed ? (
-                    <span className="shrink-0 font-mono text-[10px] text-[var(--milo-text-muted)]">
+                    <span className="shrink-0 font-mono text-[10px] text-[var(--damiao-text-muted)]">
                       {app.version}
                     </span>
                   ) : null}
@@ -496,7 +496,7 @@ export function Sidebar({
       <DamiaoLiveDesk {...damiao} assistantName={assistantName} mood={assistantMood} liveActivity={liveActivity}
         unreadTotal={Object.values(unreadCounts).reduce<number>((total, count) => total + (count ?? 0), 0)}
         collapsed={collapsed} mobile={mobile} />
-      <div className={cn('flex shrink-0 items-center gap-0.5 border-t border-[var(--milo-border-hairline)] px-2.5 py-1', collapsed && 'flex-col px-2')}>
+      <div className={cn('flex shrink-0 items-center gap-0.5 border-t border-[var(--damiao-border-hairline)] px-2.5 py-1', collapsed && 'flex-col px-2')}>
         <button
           type="button"
           data-testid="sidebar-settings-button"
@@ -513,7 +513,7 @@ export function Sidebar({
           aria-label={themeAction}
           title={themeAction}
           onClick={cycleMode}
-          className={cn('flex h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--milo-focus-color)] cursor-pointer', collapsed && 'w-full', mobile && 'min-h-10', iconEntry, idleEntry)}
+          className={cn('flex h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)] cursor-pointer', collapsed && 'w-full', mobile && 'min-h-10', iconEntry, idleEntry)}
         >
           <ThemeIcon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.5} />
           {!collapsed ? themeLabel : null}

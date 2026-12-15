@@ -1,5 +1,5 @@
 import type { LiveActivitySnapshot } from '@damiao/contracts'
-import type { MiloMood } from './assistantMood.js'
+import type { DamiaoMood } from './assistantMood.js'
 import type { StreamingDraft } from '../queries/keys.js'
 
 export type DamiaoSceneId =
@@ -83,7 +83,7 @@ export const DAMIAO_SCENES: Readonly<Record<DamiaoSceneId, DamiaoSceneDefinition
 export const ALERT_PATROL_WINDOW_MS = 90_000
 export const PATROLLING_WINDOW_MS = 35_000
 export interface DeriveDamiaoSceneInput {
-  readonly mood: MiloMood
+  readonly mood: DamiaoMood
   readonly streamingStepLabel?: string | null
   readonly liveActivity?: LiveActivitySnapshot | null
   readonly nowMs: number

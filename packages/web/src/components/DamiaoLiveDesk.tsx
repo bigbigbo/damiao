@@ -1,11 +1,11 @@
-import type { LiveActivitySnapshot } from '@damiao/contracts'
+import { defaultAssistantName, type LiveActivitySnapshot } from '@damiao/contracts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   DAMIAO_SCENES,
   deriveDamiaoScene,
   type DamiaoSceneId,
 } from '../services/damiaoScene.js'
-import type { MiloMood } from '../services/assistantMood.js'
+import type { DamiaoMood } from '../services/assistantMood.js'
 import { cn } from './ui/cn.js'
 
 type MediaLoadState = 'loading' | 'ready' | 'failed'
@@ -24,7 +24,7 @@ function readMediaMatch(query: string, fallback: boolean): boolean {
 
 export interface DamiaoLiveDeskProps {
   readonly assistantName?: string
-  readonly mood: MiloMood
+  readonly mood: DamiaoMood
   readonly streamingStepLabel?: string | null
   readonly liveActivity?: LiveActivitySnapshot | null
   readonly unreadTotal?: number
@@ -34,7 +34,7 @@ export interface DamiaoLiveDeskProps {
 }
 
 export function DamiaoLiveDesk({
-  assistantName = 'Milo',
+  assistantName = defaultAssistantName,
   mood,
   streamingStepLabel = null,
   liveActivity = null,
@@ -188,7 +188,7 @@ export function DamiaoLiveDesk({
           aria-label="打开值班底账"
           onClick={onOpenLedger}
           aria-haspopup="dialog"
-          className="relative flex size-9 cursor-pointer items-center justify-center rounded-full border border-[var(--milo-border-default)] bg-transparent transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--milo-focus-color)]"
+          className="relative flex size-9 cursor-pointer items-center justify-center rounded-full border border-[var(--damiao-border-default)] bg-transparent transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)]"
         >
           {currentPosterState !== 'failed' ? (
             <img
@@ -211,7 +211,7 @@ export function DamiaoLiveDesk({
           {!showCurrentPoster ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none text-[11px] font-semibold text-[var(--milo-text-primary)]"
+              className="pointer-events-none text-[11px] font-semibold text-[var(--damiao-text-primary)]"
             >
               {assistantName.slice(0, 1)}
             </span>
@@ -239,7 +239,7 @@ export function DamiaoLiveDesk({
           <div
             data-testid="damiao-speech-bubble"
             title={bubbleText}
-            className="damiao-comic-bubble relative max-w-[260px] rounded-2xl border border-[var(--milo-border-strong)] bg-[var(--milo-surface-card)] px-2.5 py-1 text-center text-[11px] leading-snug font-medium text-[var(--milo-text-primary)] shadow-[var(--milo-shadow-card)]"
+            className="damiao-comic-bubble relative max-w-[260px] rounded-2xl border border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-card)] px-2.5 py-1 text-center text-[11px] leading-snug font-medium text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-card)]"
           >
             <span
               data-testid="damiao-scene-subtitle"
@@ -345,7 +345,7 @@ export function DamiaoLiveDesk({
             aria-label="打开值班底账"
             aria-haspopup="dialog"
             onClick={onOpenLedger}
-            className="absolute inset-0 z-10 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--milo-focus-color)]"
+            className="absolute inset-0 z-10 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)]"
           />
         </div>
       </div>

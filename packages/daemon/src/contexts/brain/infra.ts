@@ -414,8 +414,8 @@ export function watchSessionUsage(
 }
 
 /**
- * Appends Milo's spoken proactive message into the persistent Pi session JSONL (when one exists)
- * so subsequent foreground turns know what Milo proactively told the user (Section 7.1 & Decision F).
+ * Appends Damiao's spoken proactive message into the persistent Pi session JSONL (when one exists)
+ * so subsequent foreground turns know what Damiao proactively told the user (Section 7.1 & Decision F).
  */
 export async function appendSpokenProactiveToPiSession(input: {
   readonly stateDir: string

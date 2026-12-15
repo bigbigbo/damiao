@@ -1070,7 +1070,7 @@ export interface AttentionBrainBridge {
   /** Foreground user turns in flight; a breakpoint waits until the user's turn is over. */
   readonly activeTurns: () => number
   readonly maintainMemory?: (now: Date) => Effect.Effect<void>
-  /** Lets Milo remember what was said when the user answers the card. Waits for the provider, so it is never awaited. */
+  /** Lets Damiao remember what was said when the user answers the card. Waits for the provider, so it is never awaited. */
   readonly writeSpoken?: (message: Message, signal: AbortSignal) => Promise<void>
 }
 

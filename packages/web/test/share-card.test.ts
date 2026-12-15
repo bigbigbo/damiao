@@ -340,7 +340,7 @@ test('main timeline and Thread share real messages with clean Markdown, resettab
   assert.equal(footnotes.querySelector('[data-footnote-backref]'), null)
   assert.doesNotMatch(footnotes.textContent ?? '', /\u21a9/)
   assert.equal(card().querySelector('sup')?.textContent, '1')
-  assert.doesNotMatch(card().textContent ?? '', /大喵|Milo/)
+  assert.doesNotMatch(card().textContent ?? '', /大喵|Damiao/)
   for (const id of ['markdown-code-copy', 'markdown-table-copy', 'markdown-blockquote-copy']) {
     assert.ok(byId(id), `${id} must remain available in the conversation`)
   }

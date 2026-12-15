@@ -67,7 +67,7 @@ test('replies focus the composer, cancel, send a quote, and locate the original 
   await select()
   const input = find<HTMLTextAreaElement>('#main-composer-input')
   assert.equal(window.document.activeElement, input)
-  assert.match(preview().textContent, /回复 Milo原消息 完整正文/)
+  assert.match(preview().textContent, /回复 Damiao原消息 完整正文/)
   assert.equal(preview().closest('[data-testid="main-composer"]')?.contains(input), true)
   await act(() => input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   assert.equal(preview(), null)
@@ -150,7 +150,7 @@ test('replies focus the composer, cancel, send a quote, and locate the original 
   assert.equal(preview(), null)
   const sideQuote = find('[data-testid="message-quote-side-reply"]')
   assert.match(sideQuote.textContent, /原消息 完整正文/)
-  assert.ok(sideQuote.classList.contains('milo-user-quote'))
+  assert.ok(sideQuote.classList.contains('damiao-user-quote'))
 
   const otherThreadId = ThreadId.make('other-side-608')
   queryClient.setQueryData(queryKeys.thread(otherThreadId), {

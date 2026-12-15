@@ -626,7 +626,7 @@ test('standalone composer survives StrictMode replay, respects disabled actions,
       cancel.click()
       remove.click()
       const escape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-      container.querySelector('.milo-composer-shell')!.dispatchEvent(escape)
+      container.querySelector('.damiao-composer-shell')!.dispatchEvent(escape)
       assert.equal(escape.defaultPrevented, false)
     })
     assert.equal(closedQuote, 0)

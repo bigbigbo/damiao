@@ -621,7 +621,7 @@ export function App() {
   )
 
   return (
-    <div className="milo-safe-inline relative flex h-screen w-full overflow-hidden bg-[var(--milo-bg-canvas)] text-[var(--milo-text-primary)] supports-[height:100dvh]:h-dvh">
+    <div className="damiao-safe-inline relative flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh">
       <Sidebar
         {...sidebarProps}
         className="hidden md:flex"
@@ -675,13 +675,13 @@ export function App() {
         <NotificationToastStack notifications={notifications} />
 
         {notice ? (
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--milo-border-hairline)] bg-[var(--milo-surface-notice)] px-5 py-2 text-xs text-[var(--milo-text-secondary)] backdrop-blur-md">
+          <div className="flex items-center justify-between gap-3 border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-notice)] px-5 py-2 text-xs text-[var(--damiao-text-secondary)] backdrop-blur-md">
             <span role="status" className="truncate">{notice}</span>
             <button
               type="button"
               onClick={() => setNotice(null)}
               aria-label="关闭提示"
-              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)] cursor-pointer"
+              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" strokeWidth={1.5} />
             </button>
@@ -725,7 +725,7 @@ export function App() {
           ) : null}
 
           {showThreadCanvas && !activeThread ? (
-            <div className="flex-1 py-12 text-center text-xs text-[var(--milo-text-muted)]">
+            <div className="flex-1 py-12 text-center text-xs text-[var(--damiao-text-muted)]">
               {threadLoadError ? (
                 <>
                   <p role="alert">{formatApiError(threadLoadError)}</p>
@@ -774,7 +774,7 @@ export function App() {
             <div
               className={
                 isMiniAppSplit
-                  ? 'w-full min-w-0 shrink-0 md:w-[480px] md:max-w-[48vw] md:border-l md:border-[var(--milo-border-hairline)]'
+                  ? 'w-full min-w-0 shrink-0 md:w-[480px] md:max-w-[48vw] md:border-l md:border-[var(--damiao-border-hairline)]'
                   : 'min-w-0 flex-1'
               }
             >
@@ -789,7 +789,7 @@ export function App() {
                   actionsSlot={appActionsSlot}
                 />
               ) : (
-                <p role="status" className="py-12 text-center text-xs text-[var(--milo-text-muted)]">正在加载小应用…</p>
+                <p role="status" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在加载小应用…</p>
               )}
             </div>
           ) : null}

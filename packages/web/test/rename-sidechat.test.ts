@@ -210,13 +210,13 @@ test('the top bar and the sidebar rename a side chat inline, guarding IME input,
   await click(`[data-testid="sidebar-thread-${sideA}"]`)
   await until(() => query('h1')?.textContent === '旁聊 A')
   const topBarRename = query<HTMLButtonElement>('[data-testid="topbar-rename-button"]')!
-  assert.match(topBarRename.className, /var\(--milo-text-muted\)/)
-  assert.match(topBarRename.className, /var\(--milo-surface-hover\)/)
+  assert.match(topBarRename.className, /var\(--damiao-text-muted\)/)
+  assert.match(topBarRename.className, /var\(--damiao-surface-hover\)/)
 
   await act(async () => topBarRename.click())
   const topBarInput = () => query<HTMLInputElement>('[data-testid="topbar-title-input"]')!
   assert.equal(topBarInput().value, '旁聊 A')
-  assert.match(topBarInput().className, /milo-field/)
+  assert.match(topBarInput().className, /damiao-field/)
 
   await pressEscape(topBarInput())
   assert.equal(query('[data-testid="topbar-title-input"]'), null)

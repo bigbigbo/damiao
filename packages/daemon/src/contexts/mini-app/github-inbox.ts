@@ -379,7 +379,7 @@ export async function verifyBuiltInGithubInboxIntegrity(
 export const githubInboxBundleChecks: MiniAppBundleChecks = {
   hostReads: {
     'github.read': () => ({
-      viewerLogin: 'milo',
+      viewerLogin: 'damiao',
       repositories: ['demo/web'],
       prs: [
         {
@@ -394,8 +394,8 @@ export const githubInboxBundleChecks: MiniAppBundleChecks = {
           baseRefName: 'main',
           ci: 'passing',
           reviewers: [],
-          author: 'milo',
-          viewerLogin: 'milo',
+          author: 'damiao',
+          viewerLogin: 'damiao',
           commentCount: 0,
           unresolvedThreadCount: 0,
           hasOlderReviewThreads: false,
@@ -411,7 +411,7 @@ export const githubInboxBundleChecks: MiniAppBundleChecks = {
   requests: [
     { method: 'GET', path: '/inbox' },
     { method: 'POST', path: '/sync' },
-    { method: 'POST', path: '/read', body: { viewerLogin: 'milo', items: [] } },
-    { method: 'POST', path: '/watch', body: { viewerLogin: 'milo', key: 'demo/web#1', watched: true } },
+    { method: 'POST', path: '/read', body: { viewerLogin: 'damiao', items: [] } },
+    { method: 'POST', path: '/watch', body: { viewerLogin: 'damiao', key: 'demo/web#1', watched: true } },
   ],
 }

@@ -1023,7 +1023,7 @@ function render(data) {
   node('connection').textContent = data.available ? 'Herdr 运行中' : 'Herdr 离线'
   node('clock').dateTime = data.refreshedAt
   node('clock').textContent = '更新于 ' + new Date(data.refreshedAt).toLocaleTimeString('zh-CN', { hour12:false })
-  receptionStatus = data.workspaces.flatMap((room) => room.seats).find((seat) => seat.agent === 'pi' && seat.name === 'milo')?.agent_status
+  receptionStatus = data.workspaces.flatMap((room) => room.seats).find((seat) => seat.agent === 'pi' && seat.name === 'damiao')?.agent_status
   node('reception-status').textContent = !data.available ? '等待 Herdr 连接'
     : receptionStatus === 'working' ? '思考回复中' : receptionStatus === 'blocked' ? '等待处理' : '前台值守中'
   renderOffice()

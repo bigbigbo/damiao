@@ -1,8 +1,8 @@
 const colors = {
-  success: 'bg-[var(--milo-success-text)]',
-  warning: 'bg-[var(--milo-warning-text)]',
-  danger: 'bg-[var(--milo-danger-text)]',
-  neutral: 'bg-[var(--milo-text-muted)]',
+  success: 'bg-[var(--damiao-success-text)]',
+  warning: 'bg-[var(--damiao-warning-text)]',
+  danger: 'bg-[var(--damiao-danger-text)]',
+  neutral: 'bg-[var(--damiao-text-muted)]',
 } as const
 
 export function ConnectionStatus({ label, tone }: { label: string; tone: keyof typeof colors }) {

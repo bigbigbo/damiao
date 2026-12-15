@@ -32,7 +32,7 @@ export function TabsList({ children, className, 'aria-label': label }: {
     <BaseTabs.List
       aria-label={label}
       className={cn(
-        'flex items-center gap-1 border-b border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)]/70 px-5 py-2',
+        'flex items-center gap-1 border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)]/70 px-5 py-2',
         className,
       )}
     >
@@ -57,10 +57,10 @@ export function TabsTrigger({
       value={value}
       data-testid={dataTestId}
       className={cn(
-        'inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-3 text-xs font-medium text-[var(--milo-text-secondary)] transition-colors cursor-pointer',
-        'hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)]',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--milo-focus-color)]',
-        'data-[active]:border-[var(--milo-border-hairline)] data-[active]:bg-[var(--milo-surface-active-pill)] data-[active]:text-[var(--milo-text-primary)] data-[active]:shadow-[var(--milo-shadow-pill)]',
+        'inline-flex h-8 items-center gap-1.5 rounded-full border border-transparent px-3 text-xs font-medium text-[var(--damiao-text-secondary)] transition-colors cursor-pointer',
+        'hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--damiao-focus-color)]',
+        'data-[active]:border-[var(--damiao-border-hairline)] data-[active]:bg-[var(--damiao-surface-active-pill)] data-[active]:text-[var(--damiao-text-primary)] data-[active]:shadow-[var(--damiao-shadow-pill)]',
         className,
       )}
     >

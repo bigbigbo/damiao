@@ -4,7 +4,7 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
 
-const fieldClass = 'milo-field w-full rounded-md border px-2.5 py-1.5 text-xs'
+const fieldClass = 'damiao-field w-full rounded-md border px-2.5 py-1.5 text-xs'
 const redacted = '********'
 type Draft = Record<string, string | boolean | null>
 
@@ -99,7 +99,7 @@ export function SchemaConfigForm({ fields, config, hasSecrets = {}, pending = fa
         const stored = hasSecrets[field.key] ?? Boolean(config[field.key])
         const props = { id, name: field.key, 'aria-required': field.required, 'aria-describedby': field.description ? `${id}-help` : undefined }
         return <div key={field.key} className="space-y-1">
-          <label htmlFor={id} className="block font-medium text-[var(--milo-text-secondary)]">{field.label}{field.required ? '（必填）' : ''}</label>
+          <label htmlFor={id} className="block font-medium text-[var(--damiao-text-secondary)]">{field.label}{field.required ? '（必填）' : ''}</label>
           {field.type === 'boolean' ? <input {...props} type="checkbox" checked={value === true} onChange={(event) => change(field.key, event.target.checked)} />
             : field.type === 'select' ? <select {...props} className={fieldClass} value={String(value ?? '')} onChange={(event) => change(field.key, event.target.value)}>
               <option value="">请选择</option>{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -129,12 +129,12 @@ export function SchemaConfigForm({ fields, config, hasSecrets = {}, pending = fa
               </span>
             ) : null}
           </div> : null}
-          {field.description ? <p id={`${id}-help`} className="text-[var(--milo-text-muted)]">{field.description}</p> : null}
+          {field.description ? <p id={`${id}-help`} className="text-[var(--damiao-text-muted)]">{field.description}</p> : null}
         </div>
       })}
       {children}
       <Button type="submit" size="sm">{pending ? '保存中…' : label}</Button>
     </fieldset>
-    {feedback ? <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-[var(--milo-danger-text)]' : 'text-[var(--milo-text-secondary)]'}>{feedback.text}</p> : null}
+    {feedback ? <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-[var(--damiao-danger-text)]' : 'text-[var(--damiao-text-secondary)]'}>{feedback.text}</p> : null}
   </form>
 }

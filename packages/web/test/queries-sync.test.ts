@@ -27,7 +27,7 @@ import {
 } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 
-test('Milo presence settles the matching reply, receipt or failure without clearing another turn', async () => {
+test('Damiao presence settles the matching reply, receipt or failure without clearing another turn', async () => {
   const queryClient = new QueryClient()
   const first = makeMessage(1)
   const second = makeMessage(3)

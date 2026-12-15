@@ -47,7 +47,7 @@ test('settings tabs, single sidebar settings entry, connector probe and MCP capa
   const capabilities: CapabilitiesSnapshot = {
     skills: [{ name: 'fixture-skill', path: '/fixture/skills/SKILL.md', sources: ['/fixture/skills'],
       description: 'Fixture Skill', enabled: true, defaultEnabled: false }],
-    configuredMcp: [{ name: 'fixture-milo', source: '/milo/mcp.json', transport: 'streamable-http',
+    configuredMcp: [{ name: 'fixture-damiao', source: '/damiao/mcp.json', transport: 'streamable-http',
       command: null, args: [], url: 'https://example.test/mcp', envKeys: [], headerKeys: ['Authorization'],
       enabled: true, exposure: 'direct', imported: true }],
     discoveredMcp: [{ name: 'fixture-local', source: '/pi/mcp.json', transport: 'stdio', command: 'node',
@@ -89,7 +89,7 @@ test('settings tabs, single sidebar settings entry, connector probe and MCP capa
   const mcp = renderToStaticMarkup(createElement(QueryClientProvider, { client },
     createElement(McpSettingsPanel, { api, assistantName: 'Nova' })))
   for (const text of ['Nova 已配置的 MCP', '本机发现的 MCP', '未导入', 'API_KEY', '导入到 Nova']) assert.ok(mcp.includes(text), text)
-  assert.doesNotMatch(mcp, /\bMilo\b/u)
+  assert.doesNotMatch(mcp, /\bDamiao\b/u)
   client.setQueryData(queryKeys.v2Connectors, { items: [connector] })
   actor.send({ type: 'OPEN_SETTINGS', tab: 'connectors' })
   const connectors = render()
@@ -100,7 +100,7 @@ test('settings tabs, single sidebar settings entry, connector probe and MCP capa
   const skills = render()
   assert.match(skills, /Fixture Skill/)
   assert.doesNotMatch(skills, /新增 MCP/)
-  client.setQueryData(queryKeys.assistantSoul, { name: 'Milo', personality: '直接可靠，结论先行。' })
+  client.setQueryData(queryKeys.assistantSoul, { name: 'Damiao', personality: '直接可靠，结论先行。' })
   actor.send({ type: 'OPEN_SETTINGS', tab: 'soul' })
   const soul = render()
   for (const text of ['名称与人格', 'SOUL.md', '直接可靠，结论先行。']) assert.ok(soul.includes(text), text)

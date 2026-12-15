@@ -74,7 +74,7 @@ function setup(context: TestContext) {
   const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   Object.assign(globalThis, globals)
   const notifications = createConversationNotifications((id) => navigations.push(id))
-  const receive = (event: AgentEvent) => notifications.receive(event, 'Milo', () => '**发布核对**')
+  const receive = (event: AgentEvent) => notifications.receive(event, 'Damiao', () => '**发布核对**')
   let unmount: (() => Promise<void>) | undefined
   context.after(async () => {
     await unmount?.()
@@ -157,8 +157,8 @@ test('hidden or unfocused sends site notifications only, replaces by tag, and cl
   notifications.select('main')
   fixture.setFocused(false)
   receive(message(1, null, '## 主对话更新'))
-  assert.equal(shown[0]?.title, 'Milo · 主对话')
-  assert.deepEqual(shown[0]?.options, { body: '主对话更新', tag: 'milo-conversation:main' })
+  assert.equal(shown[0]?.title, 'Damiao · 主对话')
+  assert.deepEqual(shown[0]?.options, { body: '主对话更新', tag: 'damiao-conversation:main' })
   assert.deepEqual(notifications.getToasts(), [])
 
   fixture.setFocused(true)
@@ -166,8 +166,8 @@ test('hidden or unfocused sends site notifications only, replaces by tag, and cl
   receive(message(2, side, '1. **旁聊更新**'))
   receive(message(3, side, '最新一条'))
   assert.equal(shown[1]?.closed, true)
-  assert.equal(shown[2]?.title, 'Milo · 发布核对')
-  assert.deepEqual(shown[2]?.options, { body: '最新一条', tag: `milo-conversation:${lane}` })
+  assert.equal(shown[2]?.title, 'Damiao · 发布核对')
+  assert.deepEqual(shown[2]?.options, { body: '最新一条', tag: `damiao-conversation:${lane}` })
   assert.deepEqual(notifications.getToasts(), [])
 
   fixture.setVisible(true)

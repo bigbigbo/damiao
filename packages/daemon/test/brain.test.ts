@@ -131,7 +131,7 @@ async function fixture(context: TestContext) {
   return { root, directory, start }
 }
 
-test('Milo seeds a private SOUL.md, validates edits, honours hand edits and hands the saved identity to every turn', async (context) => {
+test('Damiao seeds a private SOUL.md, validates edits, honours hand edits and hands the saved identity to every turn', async (context) => {
   const { directory, start } = await fixture(context)
   const souls: (AssistantSoul | undefined)[] = []
   const started = deferred<void>()
@@ -146,7 +146,7 @@ test('Milo seeds a private SOUL.md, validates edits, honours hand edits and hand
   const initial = await daemon.json<AssistantSoul>('/system/soul', 200)
   assert.deepEqual(initial, defaultAssistantSoul)
   assert.equal((await stat(path)).mode & 0o777, 0o600)
-  assert.equal(await readFile(path, 'utf8'), `---\nname: Milo\n---\n\n${initial.personality}\n`)
+  assert.equal(await readFile(path, 'utf8'), `---\nname: Damiao\n---\n\n${initial.personality}\n`)
   await daemon.json('/system/soul', 400, { name: 'invalid\nname', personality: 'OK' }, 'PUT')
   await daemon.json('/system/soul', 400, { name: 'No personality', personality: ' ' }, 'PUT')
   assert.deepEqual(await daemon.json('/system/soul', 200), initial)
@@ -163,8 +163,8 @@ test('Milo seeds a private SOUL.md, validates edits, honours hand edits and hand
   await stream.until(repliesTo(message.id))
   assert.deepEqual((await daemon.json<Bootstrap>('/bootstrap', 200)).activeBrainMessages, [])
 
-  await writeFile(path, '---\nname: "Milo: Pro"\n---\n\n直接手改 SOUL.md：不确定的外部状态必须标注可能过期。\n')
-  const handEdited = { name: 'Milo: Pro', personality: '直接手改 SOUL.md：不确定的外部状态必须标注可能过期。' }
+  await writeFile(path, '---\nname: "Damiao: Pro"\n---\n\n直接手改 SOUL.md：不确定的外部状态必须标注可能过期。\n')
+  const handEdited = { name: 'Damiao: Pro', personality: '直接手改 SOUL.md：不确定的外部状态必须标注可能过期。' }
   assert.deepEqual(await daemon.json('/system/soul', 200), handEdited)
   const next = await daemon.chat('汇报一下你的工作准则')
   await stream.until(repliesTo(next.message.id))
@@ -178,9 +178,9 @@ test('Milo seeds a private SOUL.md, validates edits, honours hand edits and hand
   assert.deepEqual(await restarted.json('/system/soul', 200), { name: '乌梅', personality: '带 BOM 和空白分隔行。' })
   await writeFile(path, 'name: 乌梅\n\n没有 frontmatter 的内容')
   await restarted.json('/system/soul', 400)
-  const quoted = { name: 'Milo: "Pro"', personality: '先给证据。' }
+  const quoted = { name: 'Damiao: "Pro"', personality: '先给证据。' }
   assert.deepEqual(await restarted.json('/system/soul', 200, quoted, 'PUT'), quoted)
-  assert.match(await readFile(path, 'utf8'), /^---\nname: "Milo: \\"Pro\\""\n---\n\n先给证据。\n$/)
+  assert.match(await readFile(path, 'utf8'), /^---\nname: "Damiao: \\"Pro\\""\n---\n\n先给证据。\n$/)
   assert.deepEqual(await restarted.json('/system/soul', 200), quoted)
 })
 
@@ -337,7 +337,7 @@ test('keeps create_side_chat mounted in main chat (never in side chats) and link
   const otherMainMessages = [
     '我们继续讨论缓存回滚',
     '不要开旁聊，直接在这里说',
-    'Milo，帮我开个旁聊讨论缓存回滚',
+    'Damiao，帮我开个旁聊讨论缓存回滚',
   ]
   const requests: InferenceRequest[] = []
   const created: unknown[] = []

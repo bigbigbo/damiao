@@ -25,8 +25,8 @@ export interface ShareCardSelection {
 
 const previewPadding = 24
 const widthLabels = { standard: '标准', wide: '宽幅' } as const
-const toggleClass = 'gap-1.5 whitespace-nowrap aria-checked:text-[var(--milo-text-primary)]'
-const segmentClass = 'rounded-md border-0 font-normal aria-pressed:bg-[var(--milo-surface-card)] aria-pressed:font-medium aria-pressed:text-[var(--milo-text-primary)] aria-pressed:shadow-sm'
+const toggleClass = 'gap-1.5 whitespace-nowrap aria-checked:text-[var(--damiao-text-primary)]'
+const segmentClass = 'rounded-md border-0 font-normal aria-pressed:bg-[var(--damiao-surface-card)] aria-pressed:font-medium aria-pressed:text-[var(--damiao-text-primary)] aria-pressed:shadow-sm'
 
 function ShareSwitch({ label, checked, onChange, disabled }: {
   readonly label: string
@@ -38,7 +38,7 @@ function ShareSwitch({ label, checked, onChange, disabled }: {
     <Button size="xs" variant="ghost" role="switch" aria-checked={checked} className={toggleClass}
       disabled={disabled} onClick={() => onChange(!checked)}>
       <span aria-hidden="true" data-checked={checked}
-        className="relative h-3.5 w-6 rounded-full bg-[var(--milo-border-default)] data-[checked=true]:bg-[#866644] dark:data-[checked=true]:bg-[#a1815b]">
+        className="relative h-3.5 w-6 rounded-full bg-[var(--damiao-border-default)] data-[checked=true]:bg-[#866644] dark:data-[checked=true]:bg-[#a1815b]">
         <span className="absolute top-0.5 left-0.5 size-2.5 rounded-full bg-white transition-transform motion-reduce:transition-none"
           style={{ transform: checked ? 'translateX(10px)' : undefined }} />
       </span>
@@ -145,10 +145,10 @@ export function ShareCardDialog({ selection: { message, question, trigger }, onC
       if (!open && exporting.current) details.cancel()
     }} onOpenChangeComplete={(open) => { if (!open) onClosed() }}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-40 bg-[var(--milo-overlay-scrim)] backdrop-blur-[3px]" />
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-[var(--damiao-overlay-scrim)] backdrop-blur-[3px]" />
         <Dialog.Popup data-testid="share-card-dialog" finalFocus={() => trigger.isConnected ? trigger : true}
-          className="milo-modal fixed z-50 flex w-[min(720px,calc(100%-24px))] min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] text-[var(--milo-text-primary)] shadow-[var(--milo-shadow-modal)] outline-none">
-          <header className="shrink-0 border-b border-[var(--milo-border-hairline)] px-3 pt-2 pb-3 sm:px-5">
+          className="damiao-modal fixed z-50 flex w-[min(720px,calc(100%-24px))] min-w-0 flex-col overflow-hidden rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-modal)] outline-none">
+          <header className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 pt-2 pb-3 sm:px-5">
             <div className="mb-1.5 flex items-center justify-between">
               <Dialog.Title className="text-sm font-semibold">分享消息</Dialog.Title>
               <Dialog.Close aria-label="关闭分享" disabled={operation !== null} render={<Button size="icon" variant="ghost" />}>
@@ -156,7 +156,7 @@ export function ShareCardDialog({ selection: { message, question, trigger }, onC
               </Dialog.Close>
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-              <div role="group" aria-label="卡片主题" className="flex gap-0.5 rounded-lg bg-[var(--milo-surface-subtle)] p-0.5">
+              <div role="group" aria-label="卡片主题" className="flex gap-0.5 rounded-lg bg-[var(--damiao-surface-subtle)] p-0.5">
                 {(Object.keys(SHARE_CARD_THEMES) as ShareCardTheme[]).map((id) => {
                   const { canvas, accent, label } = SHARE_CARD_THEMES[id]
                   return (
@@ -169,7 +169,7 @@ export function ShareCardDialog({ selection: { message, question, trigger }, onC
                   )
                 })}
               </div>
-              <div role="group" aria-label="卡片宽度" className="flex gap-0.5 rounded-lg bg-[var(--milo-surface-subtle)] p-0.5">
+              <div role="group" aria-label="卡片宽度" className="flex gap-0.5 rounded-lg bg-[var(--damiao-surface-subtle)] p-0.5">
                 {(Object.keys(SHARE_CARD_WIDTHS) as ShareCardWidth[]).map((id) => (
                   <Button key={id} size="xs" variant="ghost" className={segmentClass} aria-pressed={id === width}
                     disabled={operation !== null} onClick={() => { if (id !== width) { setWidth(id); clearFeedback() } }}>{widthLabels[id]}</Button>
@@ -185,7 +185,7 @@ export function ShareCardDialog({ selection: { message, question, trigger }, onC
           </header>
 
           <div ref={observeViewport} tabIndex={0} role="region" aria-label="卡片预览"
-            className="min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-[var(--milo-surface-recessed)] py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--milo-focus-color)] motion-safe:scroll-smooth sm:py-5">
+            className="min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain bg-[var(--damiao-surface-recessed)] py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)] motion-safe:scroll-smooth sm:py-5">
             <div className="mx-auto overflow-clip" style={{ width: pixels * previewScale, height: cardHeight === undefined ? undefined : Math.ceil(cardHeight * previewScale) }}>
               <div style={{ width: pixels, transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
                 <div ref={observeCard} data-testid="share-card" data-theme={theme} data-width={width} className="share-card" style={cardStyle}>
@@ -205,8 +205,8 @@ export function ShareCardDialog({ selection: { message, question, trigger }, onC
             </div>
           </div>
 
-          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-[var(--milo-border-hairline)] px-3 py-3 sm:px-5">
-            <p role="status" className={feedback ? 'mr-auto text-xs text-[var(--milo-danger-text)]' : 'sr-only'}>
+          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-[var(--damiao-border-hairline)] px-3 py-3 sm:px-5">
+            <p role="status" className={feedback ? 'mr-auto text-xs text-[var(--damiao-danger-text)]' : 'sr-only'}>
               {feedback || (copied ? '已复制图片' : '')}
             </p>
             <Button size="sm" disabled={operation !== null} onClick={() => void exportImage('save')}>

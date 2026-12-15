@@ -48,7 +48,7 @@ export function JudgeModelCard({ api, enabled, models }: {
     : models
   const missingModel = selected && !choices.some(({ provider, id }) => JSON.stringify([provider, id]) === selected)
   const modelLabel = mode === 'classifier' ? '专用分类器' : '快速对话模型'
-  const field = 'rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] p-2 text-[var(--milo-text-primary)]'
+  const field = 'rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] p-2 text-[var(--damiao-text-primary)]'
   return <Card data-testid="judge-model-card">
     <CardHeader>
       <CardTitle className="flex flex-wrap items-center justify-between gap-2">
@@ -57,7 +57,7 @@ export function JudgeModelCard({ api, enabled, models }: {
       </CardTitle>
       <CardDescription>用于判断新消息与提醒，不挂载工具，不开启会话，关闭思考。</CardDescription>
     </CardHeader>
-    <CardContent className="space-y-3 text-xs text-[var(--milo-text-secondary)]">
+    <CardContent className="space-y-3 text-xs text-[var(--damiao-text-secondary)]">
       {status?.reason ? <p role="status">{status.reason}{status.since ? ` · 起始时间 ${new Date(status.since).toLocaleString()}` : ''}</p> : null}
       {status ? <p>运行状态：{({ normal: '正常', degraded: '降级', paused: '暂停 / 有界兜底', draining: '排空积压' })[status.state]} · 今日 {status.callsToday} 次 · ${status.costTodayUsd.toFixed(4)} · 平均 {Math.round(status.averageLatencyMs)} ms</p> : null}
       <label className="grid gap-1">来源
@@ -96,9 +96,9 @@ export function JudgeModelCard({ api, enabled, models }: {
       {trial.isPending ? <p role="status">试判中...</p> : null}
       {trial.data?.results.length === 0 ? <p role="status">没有可试判的真实消息</p> : null}
       {save.isSuccess ? <p role="status">决策模型设置已保存</p> : null}
-      {error ? <p role="alert" className="text-[var(--milo-danger-text)]">{formatApiError(error)}</p> : null}
-      {trial.data ? <ol className="space-y-2" aria-label="试判结果">{trial.data.results.map((result, index) => <li key={index} className="rounded-md border border-[var(--milo-border-default)] p-2">
-        <p>{result.sample}</p><p className="text-[var(--milo-text-primary)]">{result.verdict} · {result.summary}</p>
+      {error ? <p role="alert" className="text-[var(--damiao-danger-text)]">{formatApiError(error)}</p> : null}
+      {trial.data ? <ol className="space-y-2" aria-label="试判结果">{trial.data.results.map((result, index) => <li key={index} className="rounded-md border border-[var(--damiao-border-default)] p-2">
+        <p>{result.sample}</p><p className="text-[var(--damiao-text-primary)]">{result.verdict} · {result.summary}</p>
         <p>{result.latencyMs} ms · ${result.costUsd.toFixed(4)}</p>
       </li>)}</ol> : null}
     </CardContent>

@@ -30,7 +30,7 @@ export const suppressedKey = (key: string) => `${SUPPRESSED}${key}`
 
 export interface HabitStats {
   readonly hour?: number
-  /** Milo changed something on its own: say it once, until the user answers. */
+  /** Damiao changed something on its own: say it once, until the user answers. */
   readonly notice?: boolean
   readonly proposal?: { readonly dailyQuota: number }
   readonly moment?: SwitchableMoment

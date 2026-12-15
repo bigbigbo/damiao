@@ -20,7 +20,7 @@ export const pushSensor: SensorStatusSnapshot = {
 }
 export const capabilities: CapabilitiesSnapshot = {
   skills: [{ name: 'fixture-skill', path: '/fixture/skills/SKILL.md', sources: ['/fixture/skills'], description: 'Fixture Skill', enabled: true, defaultEnabled: false }],
-  configuredMcp: [{ name: 'fixture-mcp', source: '/milo/mcp.json', transport: 'streamable-http', command: null, args: [], url: 'https://example.test/mcp', envKeys: [], headerKeys: ['Authorization'], enabled: true, exposure: 'direct', imported: true }],
+  configuredMcp: [{ name: 'fixture-mcp', source: '/damiao/mcp.json', transport: 'streamable-http', command: null, args: [], url: 'https://example.test/mcp', envKeys: [], headerKeys: ['Authorization'], enabled: true, exposure: 'direct', imported: true }],
   discoveredMcp: [{ name: 'local-mcp', source: '/pi/mcp.json', transport: 'stdio', command: 'node', args: ['server.mjs'], url: null, envKeys: ['API_KEY'], headerKeys: [], enabled: false, exposure: 'deferred', imported: false }], warnings: [],
 }
 export const plugins: UserPluginsSnapshot = {

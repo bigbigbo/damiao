@@ -1,6 +1,6 @@
-export type MiloMood = 'idle' | 'thinking' | 'replying' | 'resting'
+export type DamiaoMood = 'idle' | 'thinking' | 'replying' | 'resting'
 
-export const miloMoodLabel: Record<MiloMood, string> = {
+export const damiaoMoodLabel: Record<DamiaoMood, string> = {
   idle: '待命',
   thinking: '思考中',
   replying: '回复中',

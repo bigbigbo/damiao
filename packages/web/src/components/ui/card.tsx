@@ -4,7 +4,7 @@ import { cn } from './cn.js'
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn('rounded-2xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] text-[var(--milo-text-primary)] shadow-[var(--milo-shadow-card)]', className)}
+      className={cn('rounded-2xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-card)]', className)}
       {...props}
     />
   )
@@ -15,11 +15,11 @@ export function CardHeader({ className, ...props }: HTMLAttributes<HTMLDivElemen
 }
 
 export function CardTitle({ className, ...props }: HTMLAttributes<HTMLHeadingElement>) {
-  return <h3 className={cn('text-sm font-semibold tracking-tight text-[var(--milo-text-primary)]', className)} {...props} />
+  return <h3 className={cn('text-sm font-semibold tracking-tight text-[var(--damiao-text-primary)]', className)} {...props} />
 }
 
 export function CardDescription({ className, ...props }: HTMLAttributes<HTMLParagraphElement>) {
-  return <p className={cn('text-xs leading-5 text-[var(--milo-text-secondary)]', className)} {...props} />
+  return <p className={cn('text-xs leading-5 text-[var(--damiao-text-secondary)]', className)} {...props} />
 }
 
 export function CardContent({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
@@ -30,7 +30,7 @@ export function CardFooter({ className, ...props }: HTMLAttributes<HTMLDivElemen
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-2 border-t border-[var(--milo-border-hairline)] px-4 py-2.5',
+        'flex items-center justify-between gap-2 border-t border-[var(--damiao-border-hairline)] px-4 py-2.5',
         className,
       )}
       {...props}

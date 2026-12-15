@@ -70,7 +70,7 @@ const kindOptions: ReadonlyArray<{ readonly value: AssetKind | 'all'; readonly l
 const badgeTone: Record<ReturnType<typeof assetStatusBadge>['tone'], string> = {
   library: 'border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
   artifact: '',
-  archived: 'text-[var(--milo-text-muted)]',
+  archived: 'text-[var(--damiao-text-muted)]',
 }
 
 const FINDER_RENAME_HINT = '在 Finder 里直接重命名已入库的产出，会改变它基于路径的 ID，入库与标题等信息会重置。'
@@ -122,21 +122,21 @@ function AssetImagePreview({ api, asset }: { readonly api: ApiClient; readonly a
 
   if (error) {
     return (
-      <p role="alert" data-testid="library-image-error" className="rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)] px-3 py-2 text-xs text-[var(--milo-text-secondary)]">
+      <p role="alert" data-testid="library-image-error" className="rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)] px-3 py-2 text-xs text-[var(--damiao-text-secondary)]">
         {error}
       </p>
     )
   }
-  if (!url) return <p role="status" className="text-xs text-[var(--milo-text-muted)]">正在读取图片…</p>
+  if (!url) return <p role="status" className="text-xs text-[var(--damiao-text-muted)]">正在读取图片…</p>
   return (
     <>
-      <div className="group relative overflow-hidden rounded-2xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] p-2 shadow-[var(--milo-shadow-card)]">
+      <div className="group relative overflow-hidden rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] p-2 shadow-[var(--damiao-shadow-card)]">
         <button
           type="button"
           data-testid="library-image-lightbox-trigger"
           aria-label={`放大查看「${asset.title}」`}
           onClick={() => setLightboxOpen(true)}
-          className="relative block w-full cursor-zoom-in overflow-hidden rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--milo-focus-color)]"
+          className="relative block w-full cursor-zoom-in overflow-hidden rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--damiao-focus-color)]"
         >
           <img
             src={url}
@@ -233,7 +233,7 @@ function AssetDirectoryPreview({
             return (
               <div
                 key={entry.relativePath}
-                className="group overflow-hidden rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] shadow-[var(--milo-shadow-card)]"
+                className="group overflow-hidden rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] shadow-[var(--damiao-shadow-card)]"
               >
                 {url ? (
                   <button
@@ -241,7 +241,7 @@ function AssetDirectoryPreview({
                     data-testid={`library-bundle-image-${entry.name}`}
                     aria-label={`放大查看 ${entry.name}`}
                     onClick={() => openImageByName(entry.name)}
-                    className="relative block aspect-[16/10] w-full cursor-zoom-in overflow-hidden bg-[var(--milo-surface-recessed)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--milo-focus-color)]"
+                    className="relative block aspect-[16/10] w-full cursor-zoom-in overflow-hidden bg-[var(--damiao-surface-recessed)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--damiao-focus-color)]"
                   >
                     <img
                       src={url}
@@ -253,15 +253,15 @@ function AssetDirectoryPreview({
                     </span>
                   </button>
                 ) : (
-                  <div className="flex aspect-[16/10] w-full items-center justify-center bg-[var(--milo-surface-recessed)] px-3 text-center text-[11px] text-[var(--milo-text-muted)]">
+                  <div className="flex aspect-[16/10] w-full items-center justify-center bg-[var(--damiao-surface-recessed)] px-3 text-center text-[11px] text-[var(--damiao-text-muted)]">
                     {err ? err : '正在读取图片…'}
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-2 border-t border-[var(--milo-border-hairline)] px-2.5 py-1.5 text-[11px]">
-                  <span className="min-w-0 truncate font-mono text-[var(--milo-text-primary)]" title={entry.name}>
+                <div className="flex items-center justify-between gap-2 border-t border-[var(--damiao-border-hairline)] px-2.5 py-1.5 text-[11px]">
+                  <span className="min-w-0 truncate font-mono text-[var(--damiao-text-primary)]" title={entry.name}>
                     {entry.name}
                   </span>
-                  <span className="shrink-0 text-[var(--milo-text-muted)] tabular-nums">
+                  <span className="shrink-0 text-[var(--damiao-text-muted)] tabular-nums">
                     {formatAssetBytes(entry.bytes)}
                   </span>
                 </div>
@@ -271,7 +271,7 @@ function AssetDirectoryPreview({
         </div>
       ) : null}
 
-      <ul data-testid="library-directory-entries" className="divide-y divide-[var(--milo-border-hairline)] rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]">
+      <ul data-testid="library-directory-entries" className="divide-y divide-[var(--damiao-border-hairline)] rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
         {entries.map((entry) => {
           const canOpenLightbox = isPreviewableImageEntry(entry) && Boolean(imageUrls[entry.name])
           return (
@@ -280,17 +280,17 @@ function AssetDirectoryPreview({
                 <button
                   type="button"
                   onClick={() => openImageByName(entry.name)}
-                  className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 truncate font-mono text-[11.5px] text-[var(--milo-text-primary)] hover:underline"
+                  className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 truncate font-mono text-[11.5px] text-[var(--damiao-text-primary)] hover:underline"
                 >
-                  <ImageIcon className="size-3.5 shrink-0 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+                  <ImageIcon className="size-3.5 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
                   <span className="truncate">{entry.name}</span>
                 </button>
               ) : (
-                <span className="min-w-0 truncate font-mono text-[11.5px] text-[var(--milo-text-primary)]">
+                <span className="min-w-0 truncate font-mono text-[11.5px] text-[var(--damiao-text-primary)]">
                   {entry.name}
                 </span>
               )}
-              <span className="shrink-0 text-[11px] text-[var(--milo-text-muted)] tabular-nums">
+              <span className="shrink-0 text-[11px] text-[var(--damiao-text-muted)] tabular-nums">
                 {entry.isDirectory ? '子目录' : formatAssetBytes(entry.bytes)}
               </span>
             </li>
@@ -318,19 +318,19 @@ function AssetTextPreview({ text }: { readonly text: string }) {
   }, [copied])
 
   return (
-    <div className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[var(--milo-surface-code)]">
-      <div className="flex items-center justify-end border-b border-white/[0.07] bg-[var(--milo-surface-code-header)] px-3 py-1.5">
+    <div className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[var(--damiao-surface-code)]">
+      <div className="flex items-center justify-end border-b border-white/[0.07] bg-[var(--damiao-surface-code-header)] px-3 py-1.5">
         <button
           type="button"
           data-testid="library-text-copy"
           onClick={() => void copyTextToClipboard(text).then(setCopied)}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--milo-text-code-label)] transition-colors hover:bg-white/10 hover:text-[var(--milo-text-code)]"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--damiao-text-code-label)] transition-colors hover:bg-white/10 hover:text-[var(--damiao-text-code)]"
         >
           {copied ? <Check className="size-3" strokeWidth={1.75} /> : <Copy className="size-3" strokeWidth={1.5} />}
           <span aria-live="polite">{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
-      <pre className="max-h-[68vh] min-w-0 overflow-auto px-3.5 py-3 font-mono text-[12px] leading-5 text-[var(--milo-text-code)]">
+      <pre className="max-h-[68vh] min-w-0 overflow-auto px-3.5 py-3 font-mono text-[12px] leading-5 text-[var(--damiao-text-code)]">
         <code>{text}</code>
       </pre>
     </div>
@@ -348,7 +348,7 @@ function AssetPreviewBody({
 }) {
   const { asset } = content
   const truncationNotice = content.truncated ? (
-    <div data-testid="library-truncation-notice" className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--milo-warning-border)] bg-[var(--milo-warning-surface)] px-2.5 py-1.5 text-[11px] text-[var(--milo-warning-text)]">
+    <div data-testid="library-truncation-notice" className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--damiao-warning-border)] bg-[var(--damiao-warning-surface)] px-2.5 py-1.5 text-[11px] text-[var(--damiao-warning-text)]">
       <span>内容过长，这里只显示开头部分。</span>
       <Button variant="outline" size="xs" onClick={onReveal}>在 Finder 中显示</Button>
     </div>
@@ -359,7 +359,7 @@ function AssetPreviewBody({
       return (
         <div className="space-y-3">
           {truncationNotice}
-          <div className="rounded-2xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] px-5 py-4 shadow-[var(--milo-shadow-card)] sm:px-6 sm:py-5">
+          <div className="rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] px-5 py-4 shadow-[var(--damiao-shadow-card)] sm:px-6 sm:py-5">
             <MarkdownContent content={content.textContent ?? ''} />
           </div>
         </div>
@@ -377,9 +377,9 @@ function AssetPreviewBody({
       return <AssetDirectoryPreview api={api} asset={asset} entries={content.entries ?? []} />
     case 'binary':
       return (
-        <div data-testid="library-binary-preview" className="space-y-2 rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] px-4 py-3.5 text-xs text-[var(--milo-text-secondary)] shadow-[var(--milo-shadow-card)]">
+        <div data-testid="library-binary-preview" className="space-y-2 rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] px-4 py-3.5 text-xs text-[var(--damiao-text-secondary)] shadow-[var(--damiao-shadow-card)]">
           <p>这份文件不便在网页里预览（{asset.mimeType || '未知类型'} · {formatAssetBytes(asset.bytes)}）。</p>
-          <p className="font-mono text-[11px] wrap-anywhere text-[var(--milo-text-muted)]">{asset.absolutePath}</p>
+          <p className="font-mono text-[11px] wrap-anywhere text-[var(--damiao-text-muted)]">{asset.absolutePath}</p>
           <Button variant="outline" size="xs" onClick={onReveal}>在 Finder 中显示</Button>
         </div>
       )
@@ -470,17 +470,17 @@ export function LibraryView({
   const busy = updateMutation.isPending || reindexMutation.isPending || uploadMutation.isPending
 
   const noticeBanner = notice ? (
-    <div data-testid="library-notice" role="status" className="shrink-0 border-b border-[var(--milo-border-hairline)] bg-[var(--milo-surface-notice)] px-3 py-1.5 text-center text-[11px] text-[var(--milo-text-secondary)] sm:px-5">
+    <div data-testid="library-notice" role="status" className="shrink-0 border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-notice)] px-3 py-1.5 text-center text-[11px] text-[var(--damiao-text-secondary)] sm:px-5">
       {notice}
     </div>
   ) : null
 
   if (selectedAssetId !== null) {
     return (
-      <section data-testid="library-view" className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--milo-bg-canvas)]">
+      <section data-testid="library-view" className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]">
         <div
           data-testid="library-detail-header"
-          className="shrink-0 border-b border-[var(--milo-border-hairline)] px-3 py-2.5 sm:px-5"
+          className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 py-2.5 sm:px-5"
         >
           <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2">
             <Button
@@ -550,14 +550,14 @@ export function LibraryView({
               <>
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[17px] font-semibold tracking-tight text-[var(--milo-text-primary)]">
+                    <h2 className="text-[17px] font-semibold tracking-tight text-[var(--damiao-text-primary)]">
                       {selected.title}
                     </h2>
                     <Badge variant="outline" className={badgeTone[assetStatusBadge(selected).tone]}>
                       {assetStatusBadge(selected).label}
                     </Badge>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--milo-text-muted)]">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--damiao-text-muted)]">
                     <span className="font-mono break-all">{selected.relativePath}</span>
                     <span>·</span>
                     <span className="tabular-nums">{formatAssetDate(selected.updatedAt)}</span>
@@ -569,30 +569,30 @@ export function LibraryView({
                 </div>
 
                 {isLibraryZoneAsset(selected) ? (
-                  <p data-testid="library-zone-note" className="rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-recessed)] px-3 py-2 text-[11.5px] leading-5 text-[var(--milo-text-secondary)]">
+                  <p data-testid="library-zone-note" className="rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)] px-3 py-2 text-[11.5px] leading-5 text-[var(--damiao-text-secondary)]">
                     这份资料放在 library/ 下，会一直留在资料库里受保护；需要收起来就归档，要挪走请在 Finder 中处理。
                   </p>
                 ) : null}
 
                 {contentQuery.isLoading ? (
-                  <p role="status" className="py-8 text-center text-xs text-[var(--milo-text-muted)]">正在读取内容…</p>
+                  <p role="status" className="py-8 text-center text-xs text-[var(--damiao-text-muted)]">正在读取内容…</p>
                 ) : contentQuery.isError ? (
-                  <p role="alert" className="py-8 text-center text-xs text-[var(--milo-danger-text)]">{formatApiError(contentQuery.error)}</p>
+                  <p role="alert" className="py-8 text-center text-xs text-[var(--damiao-danger-text)]">{formatApiError(contentQuery.error)}</p>
                 ) : contentQuery.data ? (
                   <AssetPreviewBody api={api} content={contentQuery.data} onReveal={() => reveal(selected)} />
                 ) : null}
 
-                <p className="flex items-start gap-1.5 pt-1 text-[11px] leading-5 text-[var(--milo-text-muted)]">
+                <p className="flex items-start gap-1.5 pt-1 text-[11px] leading-5 text-[var(--damiao-text-muted)]">
                   <Info className="mt-0.5 size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                   <span>{FINDER_RENAME_HINT}</span>
                 </p>
               </>
             ) : contentQuery.isError ? (
-              <p role="alert" className="py-12 text-center text-xs text-[var(--milo-danger-text)]">
+              <p role="alert" className="py-12 text-center text-xs text-[var(--damiao-danger-text)]">
                 {formatApiError(contentQuery.error)}
               </p>
             ) : (
-              <p role="status" className="py-12 text-center text-xs text-[var(--milo-text-muted)]">正在打开这份资产…</p>
+              <p role="status" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在打开这份资产…</p>
             )}
           </div>
         </div>
@@ -601,12 +601,12 @@ export function LibraryView({
   }
 
   return (
-    <section data-testid="library-view" className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--milo-bg-canvas)]">
-      <div className="shrink-0 border-b border-[var(--milo-border-hairline)] px-3 py-3 sm:px-5">
+    <section data-testid="library-view" className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]">
+      <div className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 py-3 sm:px-5">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative flex min-w-0 flex-1 items-center">
-              <Search className="pointer-events-none absolute left-2.5 size-3.5 text-[var(--milo-text-muted)]" strokeWidth={1.5} aria-hidden="true" />
+              <Search className="pointer-events-none absolute left-2.5 size-3.5 text-[var(--damiao-text-muted)]" strokeWidth={1.5} aria-hidden="true" />
               <span className="sr-only">搜索资料库</span>
               <input
                 type="search"
@@ -614,7 +614,7 @@ export function LibraryView({
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
                 placeholder="按标题或正文搜索产出与资料…"
-                className="milo-field h-9 w-full min-w-0 rounded-xl border pl-8 pr-2.5 text-[13px]"
+                className="damiao-field h-9 w-full min-w-0 rounded-xl border pl-8 pr-2.5 text-[13px]"
               />
             </label>
             <input
@@ -660,14 +660,14 @@ export function LibraryView({
                 ))}
               </TabsList>
             </Tabs>
-            <label className="flex items-center gap-1.5 text-[11px] text-[var(--milo-text-muted)]">
+            <label className="flex items-center gap-1.5 text-[11px] text-[var(--damiao-text-muted)]">
               <span className="sr-only">按类型筛选</span>
               <select
                 data-testid="library-kind-filter"
                 aria-label="按类型筛选"
                 value={kind}
                 onChange={(event) => setKind(event.target.value as AssetKind | 'all')}
-                className="milo-field h-8 rounded-lg border px-2 text-[12px]"
+                className="damiao-field h-8 rounded-lg border px-2 text-[12px]"
               >
                 {kindOptions.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
@@ -683,11 +683,11 @@ export function LibraryView({
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-2">
           {!queriesEnabled || listQuery.isLoading ? (
-            <p role="status" className="py-12 text-center text-xs text-[var(--milo-text-muted)]">正在翻开资料库…</p>
+            <p role="status" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在翻开资料库…</p>
           ) : listQuery.isError ? (
-            <p role="alert" className="py-12 text-center text-xs text-[var(--milo-danger-text)]">{formatApiError(listQuery.error)}</p>
+            <p role="alert" className="py-12 text-center text-xs text-[var(--damiao-danger-text)]">{formatApiError(listQuery.error)}</p>
           ) : listQuery.items.length === 0 ? (
-            <p data-testid="library-empty" className="py-12 text-center text-xs text-[var(--milo-text-muted)]">
+            <p data-testid="library-empty" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">
               {query.trim() ? `没有匹配「${query.trim()}」的资料。` : '这里还空着。大喵写出的产出会自动落在这里，你也可以上传自己的资料。'}
             </p>
           ) : (
@@ -698,20 +698,20 @@ export function LibraryView({
                   <li
                     key={asset.id}
                     data-testid={`library-card-${asset.id}`}
-                    className="flex items-start gap-2.5 rounded-2xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] px-3 py-2.5 shadow-[var(--milo-shadow-card)] transition-colors hover:border-[var(--milo-border-strong)]"
+                    className="flex items-start gap-2.5 rounded-2xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-3 py-2.5 shadow-[var(--damiao-shadow-card)] transition-colors hover:border-[var(--damiao-border-strong)]"
                   >
-                    <AssetKindIcon asset={asset} className="mt-0.5 size-4 text-[var(--milo-text-muted)]" />
+                    <AssetKindIcon asset={asset} className="mt-0.5 size-4 text-[var(--damiao-text-muted)]" />
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <button
                         type="button"
                         data-testid={`library-open-${asset.id}`}
                         onClick={() => onSelectAsset(asset.id)}
-                        className="min-w-0 cursor-pointer truncate text-left text-[13px] font-medium text-[var(--milo-text-primary)] hover:underline"
+                        className="min-w-0 cursor-pointer truncate text-left text-[13px] font-medium text-[var(--damiao-text-primary)] hover:underline"
                         title={asset.relativePath}
                       >
                         {asset.title}
                       </button>
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--milo-text-muted)]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--damiao-text-muted)]">
                         <span className="tabular-nums">{formatAssetDate(asset.updatedAt)}</span>
                         <span>{assetKindDescription(asset)}</span>
                         <span className="tabular-nums">
@@ -722,7 +722,7 @@ export function LibraryView({
                             type="button"
                             data-testid={`library-source-thread-${asset.id}`}
                             onClick={() => onOpenThread(ThreadId.make(asset.threadId!))}
-                            className="inline-flex cursor-pointer items-center gap-1 text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)] hover:underline"
+                            className="inline-flex cursor-pointer items-center gap-1 text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)] hover:underline"
                           >
                             <MessagesSquare className="size-3" strokeWidth={1.5} />
                             <span>来自旁聊</span>
@@ -739,7 +739,7 @@ export function LibraryView({
             </ul>
           )}
 
-          <p className="flex items-start gap-1.5 px-1 pt-2 text-[11px] leading-5 text-[var(--milo-text-muted)]">
+          <p className="flex items-start gap-1.5 px-1 pt-2 text-[11px] leading-5 text-[var(--damiao-text-muted)]">
             <Info className="mt-0.5 size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
             <span data-testid="library-finder-hint">{FINDER_RENAME_HINT}</span>
           </p>

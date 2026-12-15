@@ -501,7 +501,7 @@ test('foreground clarifications create a biweekly agent task without source synt
     assert.match(request.context.quotedMessage?.content ?? '', runs === 1 ? /上次 Handoff/ : /本次 Handoff/)
     assert.match(request.scheduledQuery!.instructions, /\[NO_USER_REPLY\]/)
     assert.match(request.scheduledQuery!.instructions, runs === 1 ? /你是 Nova，/u : /你是 Atlas，/u)
-    assert.doesNotMatch(request.scheduledQuery!.instructions, /\bMilo\b/u)
+    assert.doesNotMatch(request.scheduledQuery!.instructions, /\bDamiao\b/u)
     request.onUsage?.({ input: 80, output: 20, cacheRead: 0, cacheWrite: 0, total: 100 })
     return runs === 1 ? '本次 Handoff：请 PM 确认验收范围。' : noScheduledReply
   }))

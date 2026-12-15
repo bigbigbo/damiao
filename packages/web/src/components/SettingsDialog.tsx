@@ -243,7 +243,7 @@ export function ModelSettingsPanel({
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-1.5">
-                <Cpu className="h-4 w-4 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+                <Cpu className="h-4 w-4 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
                 <span>秘书模型配置</span>
               </CardTitle>
               <CardDescription>
@@ -262,12 +262,12 @@ export function ModelSettingsPanel({
         </CardHeader>
 
         <CardContent className="space-y-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)]/80 px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)]/80 px-3 py-2.5">
             <div className="min-w-0">
-              <div className="text-[11px] text-[var(--milo-text-muted)]">当前生效模型</div>
+              <div className="text-[11px] text-[var(--damiao-text-muted)]">当前生效模型</div>
               <div
                 data-testid="effective-brain-model-label"
-                className="mt-0.5 truncate font-mono text-xs font-semibold text-[var(--milo-text-primary)]"
+                className="mt-0.5 truncate font-mono text-xs font-semibold text-[var(--damiao-text-primary)]"
               >
                 {formatEffectiveBrainModelLabel(effectiveModel)}
               </div>
@@ -277,7 +277,7 @@ export function ModelSettingsPanel({
                 思考强度: {effectiveModel?.thinkingLevel ?? '默认'}
               </Badge>
               {brainConfig?.updatedAt ? (
-                <span className="font-mono text-[10px] text-[var(--milo-text-muted)]">
+                <span className="font-mono text-[10px] text-[var(--damiao-text-muted)]">
                   更新于 {formatShortTime(brainConfig.updatedAt)}
                 </span>
               ) : null}
@@ -285,14 +285,14 @@ export function ModelSettingsPanel({
           </div>
 
           {settingsQuery.isError && !settings ? (
-            <div className="rounded-md border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 px-3 py-2 text-xs text-[var(--milo-danger-text)]">
+            <div className="rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-3 py-2 text-xs text-[var(--damiao-danger-text)]">
               模型列表加载失败：{formatApiError(settingsQuery.error)}
             </div>
           ) : null}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1">
-              <span className="text-[11px] font-medium text-[var(--milo-text-secondary)]">模型提供方 (Provider)</span>
+              <span className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">模型提供方 (Provider)</span>
               {providerOptions.length > 0 ? (
                 <select
                   aria-label="模型提供方"
@@ -300,7 +300,7 @@ export function ModelSettingsPanel({
                   value={selectedProvider}
                   onChange={(event) => handleProviderChange(event.target.value)}
                   disabled={!hasToken || updateBrainModelMutation.isPending}
-                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 >
                   {providerOptions.map((provider) => (
                     <option key={provider} value={provider}>
@@ -316,13 +316,13 @@ export function ModelSettingsPanel({
                   value={selectedProvider}
                   onChange={(event) => setSelectedProvider(event.target.value)}
                   placeholder="例如 anthropic / openai"
-                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 />
               )}
             </label>
 
             <label className="space-y-1">
-              <span className="text-[11px] font-medium text-[var(--milo-text-secondary)]">秘书模型 (Model)</span>
+              <span className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">秘书模型 (Model)</span>
               {modelsForSelectedProvider.length > 0 ? (
                 <select
                   aria-label="秘书模型"
@@ -333,7 +333,7 @@ export function ModelSettingsPanel({
                     setModelFeedback(null)
                   }}
                   disabled={!hasToken || updateBrainModelMutation.isPending}
-                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 >
                   {selectedModelId && !modelsForSelectedProvider.some((m) => m.id === selectedModelId) ? (
                     <option value={selectedModelId}>{selectedModelId} (自定义)</option>
@@ -352,22 +352,22 @@ export function ModelSettingsPanel({
                   value={selectedModelId}
                   onChange={(event) => setSelectedModelId(event.target.value)}
                   placeholder="例如 claude-sonnet-4-5"
-                  className="milo-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
+                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 />
               )}
             </label>
           </div>
 
           {activeDiscoveredModel ? (
-            <div className="rounded-md border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] px-3 py-2.5">
+            <div className="rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] px-3 py-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium text-[var(--milo-text-primary)]">{activeDiscoveredModel.name}</span>
+                <span className="font-medium text-[var(--damiao-text-primary)]">{activeDiscoveredModel.name}</span>
                 <Badge variant="outline" className="text-[10px]">
                   {activeDiscoveredModel.reasoning ? '支持思考强度' : '非推理模型'}
                 </Badge>
               </div>
               {activeDiscoveredModel.recommendedFor ? (
-                <p className="mt-1 text-[11px] leading-4 text-[var(--milo-text-secondary)]">
+                <p className="mt-1 text-[11px] leading-4 text-[var(--damiao-text-secondary)]">
                   适用建议：{activeDiscoveredModel.recommendedFor}
                 </p>
               ) : null}
@@ -384,7 +384,7 @@ export function ModelSettingsPanel({
           ) : null}
 
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-[var(--milo-text-secondary)]">思考强度 (Thinking Level)</div>
+            <div className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">思考强度 (Thinking Level)</div>
             <div
               role="radiogroup"
               aria-label="思考强度"
@@ -406,8 +406,8 @@ export function ModelSettingsPanel({
                     }}
                     className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                       active
-                        ? 'border-[var(--milo-choice-bg)] bg-[var(--milo-choice-bg)] text-[var(--milo-choice-text)]'
-                        : 'border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] text-[var(--milo-text-secondary)] hover:bg-[var(--milo-surface-subtle)]'
+                        ? 'border-[var(--damiao-choice-bg)] bg-[var(--damiao-choice-bg)] text-[var(--damiao-choice-text)]'
+                        : 'border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-subtle)]'
                     }`}
                   >
                     {option.label}
@@ -416,7 +416,7 @@ export function ModelSettingsPanel({
               })}
             </div>
             {activeDiscoveredModel && !activeDiscoveredModel.reasoning && selectedThinkingLevel !== null ? (
-              <p className="text-[11px] text-[var(--milo-text-muted)]">
+              <p className="text-[11px] text-[var(--damiao-text-muted)]">
                 所选模型未开启推理深度参数，后端运行时将自动忽略思考强度以避免请求报错。
               </p>
             ) : null}
@@ -426,8 +426,8 @@ export function ModelSettingsPanel({
             <div
               className={`rounded-md border px-2.5 py-1.5 text-xs ${
                 modelFeedback.tone === 'ok'
-                  ? 'border-[var(--milo-success-border)] bg-[var(--milo-success-surface)]/70 text-[var(--milo-success-text)]'
-                  : 'border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 text-[var(--milo-danger-text)]'
+                  ? 'border-[var(--damiao-success-border)] bg-[var(--damiao-success-surface)]/70 text-[var(--damiao-success-text)]'
+                  : 'border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 text-[var(--damiao-danger-text)]'
               }`}
             >
               {modelFeedback.text}
@@ -469,7 +469,7 @@ export function ModelSettingsPanel({
       <Card>
         <CardHeader className="pb-2.5">
           <CardTitle className="flex items-center gap-1.5">
-            <KeyRound className="h-4 w-4 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+            <KeyRound className="h-4 w-4 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
             <span>本机 Daemon 连接与凭证</span>
           </CardTitle>
           <CardDescription>
@@ -477,14 +477,14 @@ export function ModelSettingsPanel({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-xs">
-          <div className="grid grid-cols-2 gap-3 rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)]/70 p-2.5">
+          <div className="grid grid-cols-2 gap-3 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)]/70 p-2.5">
             <div>
-              <div className="text-[11px] text-[var(--milo-text-muted)]">当前状态机</div>
-              <div className="mt-0.5 font-mono text-[var(--milo-text-primary)]">{connectionState}</div>
+              <div className="text-[11px] text-[var(--damiao-text-muted)]">当前状态机</div>
+              <div className="mt-0.5 font-mono text-[var(--damiao-text-primary)]">{connectionState}</div>
             </div>
             <div>
-              <div className="text-[11px] text-[var(--milo-text-muted)]">已同步事件游标</div>
-              <div className="mt-0.5 font-mono text-[var(--milo-text-primary)]">
+              <div className="text-[11px] text-[var(--damiao-text-muted)]">已同步事件游标</div>
+              <div className="mt-0.5 font-mono text-[var(--damiao-text-primary)]">
                 {cursorSeq !== null ? `#${cursorSeq}` : '未初始化'}
               </div>
             </div>
@@ -501,7 +501,7 @@ export function ModelSettingsPanel({
               value={tokenInput}
               onChange={(event) => setTokenInput(event.target.value)}
               placeholder="粘贴新的 ~/.damiao/token"
-              className="milo-field h-8 min-w-0 basis-full rounded-md border px-2.5 font-mono text-xs sm:min-w-[200px] sm:flex-1"
+              className="damiao-field h-8 min-w-0 basis-full rounded-md border px-2.5 font-mono text-xs sm:min-w-[200px] sm:flex-1"
             />
             <Button type="submit" variant="default" size="sm" disabled={!tokenInput.trim()}>
               应用并重连
@@ -525,9 +525,9 @@ function AppearanceSettings() {
   const labelId = useId()
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--milo-border-hairline)] px-3 py-2 sm:px-5">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-border-hairline)] px-3 py-2 sm:px-5">
       <span id={labelId} className="text-xs font-medium">外观</span>
-      <div role="radiogroup" aria-labelledby={labelId} className="inline-flex gap-0.5 rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] p-0.5">
+      <div role="radiogroup" aria-labelledby={labelId} className="inline-flex gap-0.5 rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] p-0.5">
         {THEME_MODES.map((option) => (
           <label key={option} className="relative cursor-pointer">
             <input
@@ -538,7 +538,7 @@ function AppearanceSettings() {
               onChange={() => setMode(option)}
               className="peer sr-only"
             />
-            <span className="flex min-h-9 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)] peer-checked:bg-[var(--milo-surface-active-pill)] peer-checked:text-[var(--milo-text-primary)] peer-checked:shadow-[var(--milo-shadow-pill)] peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-[var(--milo-focus-color)] dark:peer-checked:bg-[var(--milo-choice-bg)] md:min-h-7">
+            <span className="flex min-h-9 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)] peer-checked:bg-[var(--damiao-surface-active-pill)] peer-checked:text-[var(--damiao-text-primary)] peer-checked:shadow-[var(--damiao-shadow-pill)] peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-[var(--damiao-focus-color)] dark:peer-checked:bg-[var(--damiao-choice-bg)] md:min-h-7">
               {THEME_MODE_LABELS[option]}
             </span>
           </label>

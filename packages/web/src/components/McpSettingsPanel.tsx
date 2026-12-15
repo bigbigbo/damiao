@@ -7,11 +7,11 @@ import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
 
-const field = 'milo-field w-full rounded-md border px-2.5 py-1.5 text-xs'
+const field = 'damiao-field w-full rounded-md border px-2.5 py-1.5 text-xs'
 type SaveCapability = (input: UpdateCapabilities) => Promise<void>
 
 function McpDetails({ server }: { server: McpSummary }) {
-  return <dl className="space-y-1 break-all text-xs text-[var(--milo-text-secondary)]">
+  return <dl className="space-y-1 break-all text-xs text-[var(--damiao-text-secondary)]">
     <div><dt className="inline font-medium">配置来源：</dt><dd className="inline font-mono">{server.source}</dd></div>
     <div><dt className="inline font-medium">传输：</dt><dd className="inline">{server.transport}</dd></div>
     {server.url ? <div><dt className="inline font-medium">URL：</dt><dd className="inline font-mono">{server.url}</dd></div> : null}
@@ -97,13 +97,13 @@ function McpEditor({ server, pending, save, close }: { server?: McpSummary; pend
     } catch (cause) { setError(formatApiError(cause)) }
   }
   const hasSecretValue = secretRows.some((row) => row.value.length > 0)
-  return <form className="space-y-2 rounded-md border border-[var(--milo-border-default)] p-3" onSubmit={(event) => void submit(event)}>
+  return <form className="space-y-2 rounded-md border border-[var(--damiao-border-default)] p-3" onSubmit={(event) => void submit(event)}>
     {!server ? <>
       <label className="block">服务名称<input className={field} name="name" required /></label>
       <label className="block">传输类型<select className={field} value={transport} onChange={(event) => setTransport(event.target.value === 'stdio' ? 'stdio' : 'streamable-http')}>
         <option value="stdio">stdio</option><option value="streamable-http">Remote HTTP / SSE（自动协商）</option>
       </select></label>
-    </> : <p className="text-[var(--milo-text-secondary)]">编辑 {server.name}。留空保留原值，新增内容会替换该字段。</p>}
+    </> : <p className="text-[var(--damiao-text-secondary)]">编辑 {server.name}。留空保留原值，新增内容会替换该字段。</p>}
     {transport === 'stdio' ? <>
       <label className="block">启动命令<input className={field} name="command" required={!server} /></label>
       <label className="block">启动参数（每行一个）<textarea className={field} name="args" rows={3} /></label>
@@ -141,13 +141,13 @@ export function McpSettingsPanel({ api, assistantName = defaultAssistantName }: 
   const snapshot = query.data
   return <div className="space-y-4 text-xs" data-testid="mcp-settings-panel">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="text-[var(--milo-text-secondary)]">修改后更新连接状态；工具配置从下一次 Pi 会话生效。重扫读取本机配置。</p>
+      <p className="text-[var(--damiao-text-secondary)]">修改后更新连接状态；工具配置从下一次 Pi 会话生效。重扫读取本机配置。</p>
       <Button variant="outline" size="xs" disabled={query.isFetching || pending} onClick={() => void query.refetch()}>
         <RefreshCw className="size-3.5" />{query.isFetching ? '扫描中...' : '重扫本机配置'}
       </Button>
     </div>
     {query.error || mutation.error ? <p role="alert">{formatApiError(query.error ?? mutation.error)}</p> : null}
-    {snapshot?.warnings.map((warning) => <p key={warning} className="break-all text-[var(--milo-text-secondary)]">{warning}</p>)}
+    {snapshot?.warnings.map((warning) => <p key={warning} className="break-all text-[var(--damiao-text-secondary)]">{warning}</p>)}
     {query.isPending ? <p role="status">正在读取 MCP…</p> : null}
     {snapshot ? <>
       <Card>
@@ -155,14 +155,14 @@ export function McpSettingsPanel({ api, assistantName = defaultAssistantName }: 
         <CardContent className="space-y-3">
           <Button variant="outline" size="xs" disabled={pending} onClick={() => { mutation.reset(); setEditor('add') }}><Plus className="size-3.5" />新增 MCP</Button>
           {editor === 'add' ? <McpEditor key="new" pending={pending} save={save} close={closeEditor} /> : null}
-          {!snapshot.configuredMcp.length ? <p className="text-[var(--milo-text-muted)]">还没有配置服务。</p> : null}
-          {snapshot.configuredMcp.map((server) => <div className="space-y-2 rounded-md border border-[var(--milo-border-default)] p-3" key={server.name}>
+          {!snapshot.configuredMcp.length ? <p className="text-[var(--damiao-text-muted)]">还没有配置服务。</p> : null}
+          {snapshot.configuredMcp.map((server) => <div className="space-y-2 rounded-md border border-[var(--damiao-border-default)] p-3" key={server.name}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <strong>{server.name}</strong>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-1.5"><input type="checkbox" checked={server.enabled} disabled={pending}
                   aria-label={`启用 ${server.name}`} onChange={(event) => mutation.mutate({ action: 'edit', name: server.name, enabled: event.target.checked })} />启用</label>
-                <select className="milo-field rounded border p-1" aria-label={`${server.name} 的工具可见性`} value={server.exposure} disabled={pending}
+                <select className="damiao-field rounded border p-1" aria-label={`${server.name} 的工具可见性`} value={server.exposure} disabled={pending}
                   onChange={(event) => mutation.mutate({ action: 'edit', name: server.name, exposure: event.target.value as McpSummary['exposure'] })}>
                   <option value="deferred">deferred</option><option value="direct">direct</option><option value="hidden">hidden</option>
                 </select>
@@ -183,8 +183,8 @@ export function McpSettingsPanel({ api, assistantName = defaultAssistantName }: 
       <Card>
         <CardHeader><CardTitle>本机发现的 MCP（待导入）</CardTitle><CardDescription>查看脱敏预览后再导入。导入的服务默认关闭，原始配置保持不变。</CardDescription></CardHeader>
         <CardContent className="space-y-2">
-          {!snapshot.discoveredMcp.length ? <p className="text-[var(--milo-text-muted)]">未发现本机 MCP 服务。</p> : null}
-          {snapshot.discoveredMcp.map((server) => <details key={`${server.source}:${server.name}`} className="space-y-2 rounded-md border border-[var(--milo-border-default)] p-3">
+          {!snapshot.discoveredMcp.length ? <p className="text-[var(--damiao-text-muted)]">未发现本机 MCP 服务。</p> : null}
+          {snapshot.discoveredMcp.map((server) => <details key={`${server.source}:${server.name}`} className="space-y-2 rounded-md border border-[var(--damiao-border-default)] p-3">
             <summary className="cursor-pointer font-medium">{server.name} · {server.imported ? `${assistantName} 存在同名配置` : '未导入'}</summary>
             <McpDetails server={server} />
             <Button size="xs" variant="outline" disabled={server.imported || pending}
