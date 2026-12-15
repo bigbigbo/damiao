@@ -202,7 +202,7 @@ test('core tables use WAL and foreign keys, and store transactions publish only 
       'ambient_fragments', 'ambient_fragments_fts', 'ambient_fragments_fts_config',
       'ambient_fragments_fts_data', 'ambient_fragments_fts_docsize', 'ambient_fragments_fts_idx',
       'client_requests', 'client_state', 'decisions', 'events', 'evidence', 'habits', 'herdr_events', 'herdr_sessions', 'herdr_workers',
-      'legacy_focus_reminders', 'loop_objects', 'loops', 'messages', 'proactive_activity_days', 'proactive_decision_logs', 'proactive_deferred',
+      'legacy_focus_reminders', 'loop_continuations', 'loop_objects', 'loops', 'messages', 'proactive_activity_days', 'proactive_decision_logs', 'proactive_deferred',
       'proactive_facts', 'proactive_notifications', 'proactive_presence',
       'proactive_rechecks', 'proactive_token_usage', 'schedule_runs', 'schedules', 'threads', 'touches', 'world_facts',
     ])

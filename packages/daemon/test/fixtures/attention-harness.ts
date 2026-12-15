@@ -9,7 +9,8 @@ import type { AttentionCardOption, AttentionMoment } from '@damiao/contracts'
 import { Effect, Layer } from 'effect'
 import { AttentionService, type AttentionOptions } from '../../src/contexts/attention/infra.js'
 import type { ProbeCommand } from '../../src/contexts/attention/probes/index.js'
-import { BrainInference, InferenceError, type InferenceRequest } from '../../src/contexts/brain/domain.js'
+import { BrainInference, type InferenceRequest } from '../../src/contexts/brain/domain.js'
+import { settleOnInterrupt } from '../../src/contexts/brain/infra.js'
 import type { NewAmbientFragmentInput } from '../../src/contexts/connectors/domain.js'
 import { ingestAmbientFragmentsInTx } from '../../src/contexts/connectors/sqlite.js'
 import { startDaemon } from '../../src/edge/server.js'
@@ -122,12 +123,9 @@ export async function createAttentionHarness(context: TestContext, focus: string
           catch { return { text: '', tokens, costUsd: 0, ok: false } }
         },
         capsOutput: () => Effect.sync(() => options.capsOutput?.() ?? true),
-        infer: (request) => Effect.tryPromise({
-          try: async () => {
-            requests.push(request)
-            return await options.infer?.(request) ?? '{}'
-          },
-          catch: (error) => new InferenceError({ message: error instanceof Error ? error.message : String(error) }),
+        infer: (request) => settleOnInterrupt(Boolean(request.scheduledQuery) || request.sessionMode === 'ephemeral', async () => {
+          requests.push(request)
+          return await options.infer?.(request) ?? '{}'
         }),
       }),
       connectors: { autoPoll: false },

@@ -23,6 +23,8 @@ export const DEFAULT_WRAP_HOUR = 18
 export const PREP_MAX_TOKENS = 8_000
 export const DEFAULT_PREP_DAILY_CAP = 20_000
 export const PREP_STOP_RATIO = 0.7
+export const DEFAULT_CONTINUATION_DAILY_CAP = 40_000
+export const CONTINUATION_MAX_TOKENS = 16_000
 export const LOGICAL_DAY_ANCHOR_MINUTES = 240
 
 export const digestOf = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
@@ -398,6 +400,12 @@ export interface CandidateTrace {
 // --- 0-token explanations -----------------------------------------------------------------------------------------
 
 const SENTENCES: Record<ReasonCode, string> = {
+  continuation_running: '只读探针已唤醒后台核实。',
+  continuation_waiting: '已记录本轮进度，等待下一次核实。',
+  continuation_done: '后台已核实完成。',
+  continuation_escalated: '后台核实已暂停，需要你查看。',
+  continuation_limit: '后台核实已达到轮数或时长上限。',
+  continuation_budget_stopped: '后台核实已达到用量上限。',
   tier0_fulfillment: '你之前让我盯着这件事，现在有结果了。',
   tier1_deadline: '快到截止时间了，提前提醒你一下。',
   tier2_blocking: '这件事卡着后续进度，越早确认越省事。',

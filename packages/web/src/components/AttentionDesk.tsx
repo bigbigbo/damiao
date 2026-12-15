@@ -1,5 +1,5 @@
 import type {
-  AttentionHabit, AttentionLedger, AttentionLoop, AttentionOnboarding, AttentionWrap, UpdateAttentionHabitInput, UpdateAttentionLoopInput,
+  AttentionHabit, AttentionLedger, AttentionLoop, AttentionOnboarding, AttentionWrap, LoopContinuationStatus, UpdateAttentionHabitInput, UpdateAttentionLoopInput,
 } from '@damiao/contracts'
 import { useMutation } from '@tanstack/react-query'
 import { Archive, BookCheck, ChevronDown, CircleDashed, Inbox, NotebookTabs, Pin, RotateCcw, ScanSearch, Sunset } from 'lucide-react'
@@ -28,6 +28,10 @@ interface LoopAction {
   readonly icon?: ReactNode
 }
 
+const CONTINUATION_LABELS: Record<LoopContinuationStatus, string> = {
+  armed: '等探针确认', running: '后台核实中', waiting: '等下一次核实', done: '后台已核实', escalated: '后台核实已暂停', cancelled: '后台核实已停止',
+}
+
 function LoopRow({ loop, detail, actions, onUpdateLoop, showFacts = false, priority = false }: {
   readonly loop: AttentionLoop
   readonly detail?: string
@@ -42,6 +46,8 @@ function LoopRow({ loop, detail, actions, onUpdateLoop, showFacts = false, prior
   const snoozed = loop.surfaceAfter && Date.parse(loop.surfaceAfter) > now
   const objects = [...new Set([loop.sourceKey, ...loop.objectKeys])].filter((key): key is string => Boolean(key?.trim()))
   const inlineFacts = showFacts && !priority
+  const continuation = loop.continuation
+  const rowActions = continuation?.canExtend ? [{ label: '继续盯 5 轮', input: { action: 'extend_continuation' } } as const, ...actions] : actions
   return (
     <li data-testid={`attention-loop-${loop.id}`} className={cn(
       'flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3 py-2.5 sm:px-4',
@@ -60,11 +66,16 @@ function LoopRow({ loop, detail, actions, onUpdateLoop, showFacts = false, prior
           {loop.deferCount > 0 ? <span>已延后 {loop.deferCount} 次</span> : null}
           {objects.map((object) => <Badge key={object} className="max-w-full wrap-anywhere" title={object}>{object}</Badge>)}
         </div> : null}
+        {continuation ? <p className="basis-full wrap-anywhere text-xs leading-5 text-[var(--damiao-text-secondary)]">
+          {CONTINUATION_LABELS[continuation.status]}（{continuation.hopsUsed}/{continuation.maxHops}）
+          {continuation.stageNote ? ` · ${continuation.stageNote}` : ''}
+          {continuation.nextCheckAt ? ` · ${formatFocusTime(continuation.nextCheckAt)}复查` : ''}
+        </p> : null}
         {detail ? <p className="wrap-anywhere text-xs leading-5 text-[var(--damiao-text-secondary)]">{detail}</p> : null}
         {update.isError ? <p role="alert" className="basis-full text-xs text-[var(--damiao-danger-text)]">{formatApiError(update.error)}</p> : null}
       </div>
       <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-        {actions.map((action) => {
+        {rowActions.map((action: LoopAction) => {
           const done = action.input.action === 'done'
           const confirm = done && loop.state === 'presumed_done'
           return (
@@ -358,6 +369,7 @@ export function AttentionDesk({
           <h2 className="text-sm font-semibold">今日智能额度</h2>
           <p className="tabular-nums text-[var(--damiao-text-secondary)]">
             今日智能额度已用 {budgetPercent(budget.spentTokens, budget.tokenCap)}%（{budget.spentTokens}/{budget.tokenCap} tokens） · 提前整理 {budget.prepTokens}/{budget.prepCap} tokens
+            {budget.continuationCap !== undefined ? ` · 后台核实 ${budget.continuationTokens ?? 0}/${budget.continuationCap} tokens` : ''}
           </p>
           {today.nextUp ? <p className="wrap-anywhere text-[var(--damiao-text-secondary)]">下一项：{today.nextUp}</p> : null}
         </div>

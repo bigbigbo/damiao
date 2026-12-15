@@ -83,6 +83,7 @@ export interface InferenceTokenUsage {
 export interface BackgroundReadOnlyGuard {
   readonly allowFullTools: boolean
   readonly allowedWritePaths: readonly string[]
+  readonly unattended?: boolean
   readonly onReadOnlyInspection?: () => void
 }
 
