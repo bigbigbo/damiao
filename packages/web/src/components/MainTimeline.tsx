@@ -9,8 +9,9 @@ import {
   type ThreadId,
 } from '@damiao/contracts'
 import { ChevronUp } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
+import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
 import type { StreamingDraft } from '../queries/keys.js'
@@ -20,6 +21,7 @@ import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
 import { Button } from './ui/button.js'
 
@@ -84,19 +86,22 @@ export function MainTimeline({
   onLoadAppPreview,
   attention,
 }: MainTimelineProps) {
-  const bottomRef = useRef<HTMLDivElement | null>(null)
-  const lastSeqRef = useRef<number>(0)
   const shareId = useRef(0)
   const [share, setShare] = useState<ShareCardSelection | null>(null)
   const session = useResolvedComposerSession(composerSession)
-
-  const latestSeq = messages.at(-1)?.seq ?? 0
-  useEffect(() => {
-    if (latestSeq > lastSeqRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: lastSeqRef.current === 0 ? 'auto' : 'smooth' })
-    }
-    lastSeqRef.current = latestSeq
-  }, [latestSeq, streamingDrafts.length])
+  const {
+    scrollRef,
+    contentRef,
+    bottomRef,
+    showJumpButton,
+    unreadCount,
+    handleScroll,
+    scrollToLatest,
+  } = useTimelineScroll({
+    laneKey: 'main',
+    messages,
+    streamingCount: streamingDrafts.length,
+  })
 
   const assetsByReply = mapAssetsToReplies(messages, assets)
   const decisionById = new Map(pendingDecisions.map((decision) => [decision.id, decision]))
@@ -113,8 +118,13 @@ export function MainTimeline({
 
   return (
     <div data-conversation-lane="main" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]">
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6">
-        <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        data-testid="main-timeline-scroll"
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6"
+      >
+        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
           {hasOlderMessages ? (
             <div className="flex justify-center pb-2">
               <Button
@@ -206,6 +216,11 @@ export function MainTimeline({
       </div>
 
       <div className="damiao-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--damiao-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
+        <ScrollToLatestButton
+          visible={showJumpButton}
+          unreadCount={unreadCount}
+          onClick={() => scrollToLatest()}
+        />
         <div className="mx-auto w-full max-w-3xl">
           <Composer
             placeholder="交代任务、追问进展，或随手记下一件事..."
