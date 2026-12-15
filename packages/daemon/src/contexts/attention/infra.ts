@@ -29,7 +29,7 @@ import { AmbientContextService } from '../connectors/domain.js'
 import { postAssistantMessage, postUserMessage } from '../conversation/infra.js'
 import { readBackgroundLimits, readAttentionConfig, writeAttentionConfig, type EffectiveAttentionConfig } from './config.js'
 import {
-  afterProbeRun, applyClosureMatrix, confirmObservation, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow,
+  afterProbeRun, applyClosureMatrix, confirmObservation, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow, isEntityObjectKey,
   logicalDay, logicalDayBounds, MIN_VERIFY_MS, nextArrival, P3_SILENT_PROBES, parseProbeArgs, PREP_STOP_RATIO, probeTargetKey, PROBE_BROKEN_AFTER_FAILURES, PROBE_MAX_LEVEL, safeHttpUrl,
   saidGoodbye, saidPhaseDone, UNDO_WINDOW_MS, waitingSince, wrapLine,
   type CandidateTrace, type LoopView, type Observation, type ProbeArgs,
@@ -40,7 +40,7 @@ import { normalizeObjectKey, planFocusImport, projectOf, type LoopDraft } from '
 import {
   emptyHint, INTERRUPTED_HINT, publicOnboarding, readOnboarding, scanLocal, writeOnboarding, type OnboardingState,
 } from './onboarding.js'
-import { cleanPrep, prepFacts, prepForDigest, prepRequest, prepsByLoop } from './prep.js'
+import { cleanPrep, prepFacts, prepRequest, prepsByLoop } from './prep.js'
 import { bindSourceProbe, sourceProbeEligibleSql } from './probe-binding.js'
 import { dryRunProbe, inferProbeFromObjectKeys, runProbe, sensorProbeArgs, type ProbeCommand, type ProbeDeps } from './probes/index.js'
 import { jiraProbeKind } from './probes/kinds.js'
@@ -61,15 +61,17 @@ import {
   type ClassifyCase, type FrozenBatch, type JudgeDelivery,
 } from './judge.js'
 import { compactInboundText, deskActivity, filteredInbound, inboundOf, rescueInbound } from './inbound.js'
-import { arrivalLines, handoffDigest, handoffPool, inHandIds, momentEnabled, overnightRisks, phraseHandoff, wrapLines,
-  type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender } from './handoff.js'
+import {
+  arrivalExtras, handoffDigest, handoffPool, hasFreshProbe, inHandIds, latestDeliveryEvidence, momentEnabled,
+  overnightRisks, pendingCompletion, phraseHandoff, resolveDeliveryFacts, VERIFY_CACHE_MS, wrapLines,
+  type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender, type HandoffTurnContext,
+} from './handoff.js'
 
 export { readAttentionConfig } from './config.js'
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 const STALE_RETURN_COOLDOWN_MS = 2 * HOUR
-const VERIFY_CACHE_MS = 60_000
 const DELIVERY_TIMEOUT_MS = 5_000
 const PROMPT_INDEX_SIZE = 12
 /** Tray actions that take a loop on; only these count as "tell me sooner". */
@@ -223,6 +225,10 @@ const circuitOpen = (db: Connection, kind: ProbeKind | null) => kind !== null &&
 /** What the audit shows for a touch, frozen when it happened so later changes cannot rewrite history. */
 interface TouchMeta {
   readonly handoff?: true
+  readonly skipped?: true
+  readonly skipRevision?: string
+  readonly arrivalMarker?: string
+  readonly extraFactKeys?: readonly string[]
   readonly staleReturn?: true
   readonly replyMessageId?: MessageId
   readonly courtObserved?: LoopCourt
@@ -439,26 +445,6 @@ function disputedByRevert(db: Connection, loopId: string, observation: Observati
 
 type ProbeResult = { readonly ok: true; readonly observation: Observation } | { readonly ok: false; readonly reason: string }
 
-function latestDeliveryEvidence(db: Connection, id: string, target?: ProbeArgs) {
-  const params = target ? [id, target.kind, probeTargetKey(target)] : [id]
-  return db.prepare<string[], {
-    seq: number; summary: string; observedAt: string; digest: string; verdict: EvidenceVerdict; probe: string; objectKey: string
-  }>(`SELECT rowid AS seq, summary, observed_at AS observedAt, digest, verdict, probe, object_key AS objectKey FROM evidence
-    WHERE loop_id = ? AND level >= 1 ${target ? 'AND probe = ? AND object_key = ?' : ''}
-    ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(...params)
-}
-
-/** A first-hand completion on the probe's own object is a request for E3, not permission to claim completion. */
-function pendingCompletion(db: Connection, row: LoopRow): boolean {
-  const args = probeArgsOf(row)
-  if (!args) return false
-  const fact = db.prepare<[string, string], { verdict: EvidenceVerdict; observedAt: string }>(`SELECT verdict, observed_at AS observedAt
-    FROM evidence WHERE loop_id = ? AND object_key = ? AND probe = 'sensor_fact' AND level >= 2
-    ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(row.id, probeTargetKey(args))
-  return fact?.verdict === 'done' && (!row.last_verified_at || fact.observedAt > row.last_verified_at
-    || fact.observedAt === row.last_verified_at && row.next_verify_at !== null && row.next_verify_at <= row.last_verified_at)
-}
-
 function deliveryRevision(db: Connection, row: LoopRow) {
   const target = probeArgsOf(row)
   return JSON.stringify([row.state, row.court, row.title, row.ask_digest, row.ask_line, row.surface_after, row.due_at, row.source_url,
@@ -468,6 +454,7 @@ function deliveryRevision(db: Connection, row: LoopRow) {
 
 interface DeliveryCheck {
   readonly revision: string
+  readonly skipRevision: string
   readonly court: LoopCourt
   readonly state: LoopState
   readonly done: boolean
@@ -1115,6 +1102,7 @@ interface TurnHandoffPlan {
   readonly pending: string | null
   readonly items: readonly HandoffItem[]
   readonly extras: readonly string[]
+  readonly extraFactKeys?: readonly string[]
 }
 
 export interface AttentionServiceShape {
@@ -1239,6 +1227,19 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         return start
       })
 
+      const readActiveWorkContext = (db: Connection): Pick<HandoffTurnContext, 'activeWork' | 'activeSessions'> => {
+        const activeWork = db.prepare<[], { title: string }>(`SELECT title FROM loops
+          WHERE state = 'open' AND court = 'me' ORDER BY updated_at DESC, id LIMIT 8`).all()
+          .map(({ title }) => compactInboundText(title, 80)).filter(Boolean)
+        const activeSessions = db.prepare<[], { goal: string }>(`SELECT goal FROM herdr_sessions
+          WHERE status = 'active' ORDER BY updated_at DESC, id LIMIT 4`).all()
+          .map(({ goal }) => compactInboundText(goal, 100)).filter(Boolean)
+        return {
+          ...(activeWork.length ? { activeWork } : {}),
+          ...(activeSessions.length ? { activeSessions } : {}),
+        }
+      }
+
       const finishHandoffTurn: AttentionServiceShape['finishHandoffTurn'] = (source, start, progress, newHandoff, phaseTexts, reply, replyMessageId) => {
         const plan = (db: Connection, current: AttentionConfig, now: Date): TurnHandoffPlan | null => {
           if (source.threadId !== null || source.role !== 'user' || current.mutedUntil && Date.parse(current.mutedUntil) > +now) return null
@@ -1257,7 +1258,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           const arrivalId = `handoff_arrival_${returned ? digestOf(pending) : day}`
           const wrapWindow = inWrapWindow(now, current.wrapHour)
           const wrap = (bye || wrapWindow) && !checked.get(wrapId)
-          const arrival = !bye && !wrapWindow && (firstAtDesk || returned) && !checked.get(arrivalId)
+          const unfinalizedArrival = !checked.get(arrivalId) && Boolean(db.prepare<[string], { one: number }>(`SELECT 1 AS one FROM touches
+            WHERE json_extract(meta_json, '$.arrivalMarker') = ? LIMIT 1`).get(arrivalId))
+          const arrival = !bye && !wrapWindow && (firstAtDesk || returned || unfinalizedArrival) && !checked.get(arrivalId)
           const after = progress.size ? inHandIds(db, now) : null
           const handedOff = newHandoff || Boolean(db.prepare(`SELECT 1 FROM herdr_sessions WHERE origin_message_id = ?
             AND thread_id IS NULL AND status <> 'cancelled' AND needs_attention = 0 LIMIT 1`).get(source.id))
@@ -1270,21 +1273,34 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
 
           const pool = handoffPool(db, now)
           const turnTexts = [...lines, reply].map((text) => ({ text, normalized: normalizeText(text) }))
-          const alreadyInTurn = ({ id, title, ref }: { id: string; title: string; ref: string }) => {
-            if (progress.has(id)) return true
-            const matchesTitle = compileWholeTitleMatcher(title, normalizeText(title))
-            const matchesRef = compileCanonicalKeyMatcher(ref)
+          // Current-turn only: suppress inferred candidates sharing an entity key with any loop
+          // touched/closed/updated in this turn's `progress` (while `handoffPool` strictly checks `state = 'open'`).
+          const progressEntityKeys = progress.size > 0
+            ? new Set(db.prepare<[string], { object_key: string }>(`SELECT DISTINCT loop_objects.object_key
+                FROM loop_objects JOIN loops ON loops.id = loop_objects.loop_id
+                WHERE loop_objects.loop_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...progress]))
+                .map(({ object_key }) => object_key.toLowerCase()).filter(isEntityObjectKey))
+            : new Set<string>()
+          const loopObjects = progressEntityKeys.size > 0
+            ? db.prepare<[string], { object_key: string }>('SELECT object_key FROM loop_objects WHERE loop_id = ?') : null
+          const alreadyInTurn = (item: Pick<HandoffItem, 'id' | 'title' | 'ref' | 'intake'>) => {
+            if (progress.has(item.id)) return true
+            if (item.intake && loopObjects && loopObjects.all(item.id).some(({ object_key }) =>
+              isEntityObjectKey(object_key) && progressEntityKeys.has(object_key.toLowerCase()))) return true
+            const matchesTitle = compileWholeTitleMatcher(item.title, normalizeText(item.title))
+            const matchesRef = compileCanonicalKeyMatcher(item.ref)
             return turnTexts.some(({ text, normalized }) => matchesTitle(text, normalized) || matchesRef.test(text))
           }
           const freshReturns = pool.returned.filter((item) => !alreadyInTurn(item))
-          const finish = (moment: TurnMoment, items: HandoffItem[], extras: string[] = []): TurnHandoffPlan | null => {
+          const finish = (moment: TurnMoment, items: HandoffItem[], extras: readonly string[] = [], extraFactKeys?: readonly string[]): TurnHandoffPlan | null => {
             if (!items.length && !extras.length) return null
-            return { moment, items, extras, pending: returned ? pending : null,
+            return { moment, items, extras: [...extras], ...(extraFactKeys?.length ? { extraFactKeys } : {}), pending: returned ? pending : null,
               marker: moment === 'arrival' ? arrivalId : moment === 'wrap' ? wrapId : null }
           }
           if (wrap && (bye || !handedOff && !phaseDone)) {
             const enabled = current.moments.wrap.work || current.moments.wrap.personal
-            const risks = overnightRisks(pool.inHand.filter((item) => momentEnabled(current, 'wrap', item.lane) && !alreadyInTurn(item)), now, current.arrivalHour)
+            const risks = overnightRisks(pool.inHand.filter((item) => momentEnabled(current, 'wrap', item.lane)
+              && !alreadyInTurn(item) && !pool.recentlySkipped(item)), now, current.arrivalHour)
             const candidates = pool.candidates.filter((item) => momentEnabled(current, 'wrap', item.lane) && !alreadyInTurn(item)
               && pool.freshCandidate(item)).slice(0, 2)
             const note = finish('wrap', [...risks, ...candidates], wrapLines(db, now, dayStart, enabled))
@@ -1297,8 +1313,13 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               && pool.freshCandidate(item))
             const alreadyAligned = db.prepare(`SELECT 1 FROM touches WHERE id LIKE 'handoff_arrival_%' AND at >= ? LIMIT 1`).get(dayStart)
             if (alreadyAligned && !returned.length && !candidates.length) return null
-            return finish('arrival', [...returned, ...candidates.slice(0, 1)],
-              arrivalLines(db, now, current.moments.arrival.work || current.moments.arrival.personal))
+            const publishedFactKeys = new Set(db.prepare<[string], { keys: string }>(`SELECT json_extract(meta_json, '$.extraFactKeys') AS keys
+              FROM touches WHERE id LIKE 'handoff_arrival_extra_%' AND json_extract(meta_json, '$.arrivalMarker') = ?`)
+              .all(arrivalId).flatMap(({ keys }) => {
+                try { return JSON.parse(keys) as string[] } catch { return [] }
+              }))
+            const extras = arrivalExtras(db, now, current.moments.arrival.work || current.moments.arrival.personal, publishedFactKeys)
+            return finish('arrival', [...returned, ...candidates.slice(0, 1)], extras.lines, extras.factKeys)
           }
           if (!handedOff && !phaseDone) return null
           const moment = handedOff ? 'shift' : 'ps'
@@ -1308,18 +1329,68 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               && momentEnabled(current, moment, item.lane) && pool.freshCandidate(item)) : undefined)
           return top ? finish(moment, [top]) : null
         }
+        const stalePendingArrival = (db: Connection, current: AttentionConfig, now: Date): { readonly marker: string; readonly pending: string | null } | null => {
+          if (source.threadId !== null || source.role !== 'user' || current.mutedUntil && Date.parse(current.mutedUntil) > +now) return null
+          const lines = [source.content, ...phaseTexts]
+          if (lines.some(saidGoodbye) || lines.some(saidPhaseDone) || inWrapWindow(now, current.wrapHour)) return null
+          const after = progress.size ? inHandIds(db, now) : null
+          const handedOff = newHandoff || Boolean(db.prepare(`SELECT 1 FROM herdr_sessions WHERE origin_message_id = ?
+            AND thread_id IS NULL AND status <> 'cancelled' AND needs_attention = 0 LIMIT 1`).get(source.id))
+            || db.prepare(`SELECT 1 FROM touches WHERE rowid > ? AND moment = 'shift' AND posture IN ('quiet', 'silent_close')
+              AND json_extract(meta_json, '$.state') IS NOT NULL LIMIT 1`).get(start.shiftCursor) !== undefined
+            || after !== null && [...progress].some((id) => start.inHand.has(id) && !after.has(id))
+          if (handedOff) return null
+          const day = logicalDay(now)
+          const [dayStart] = logicalDayBounds(now)
+          const pending = db.prepare<[], { at: string | null }>('SELECT return_pending_since AS at FROM proactive_presence WHERE id = 1').get()!.at
+          const returned = pending !== null && pending >= dayStart && pending <= now.toISOString()
+          const arrivalId = `handoff_arrival_${returned ? digestOf(pending) : day}`
+          if (db.prepare('SELECT 1 FROM touches WHERE id = ?').get(arrivalId)) return null
+          const hasPending = db.prepare<[string], { one: number }>(`SELECT 1 AS one FROM touches
+            WHERE json_extract(meta_json, '$.arrivalMarker') = ? LIMIT 1`).get(arrivalId)
+          return hasPending ? { marker: arrivalId, pending: returned ? pending : null } : null
+        }
         // Serialize only background notes, so the next turn picks again before spending on expression.
         return background(handoffQueue.withPermit(Effect.gen(function* () {
           const current = yield* config
           const now = liveClock()
-          const selected = yield* orDie(store.read((db) => plan(db, current, now)))
+          const selected = yield* orDie(store.read((db) => {
+            const planned = plan(db, current, now)
+            if (!planned) {
+              const emptyArrival = stalePendingArrival(db, current, now)
+              return emptyArrival ? { planned: null, emptyArrival } : null
+            }
+            const userMessage = compactInboundText([source.content, ...phaseTexts].join(' '), 240)
+            const assistantReply = compactInboundText(reply, 320)
+            const turnContext: HandoffTurnContext = {
+              ...(userMessage ? { userMessage } : {}),
+              ...(assistantReply ? { assistantReply } : {}),
+              ...readActiveWorkContext(db),
+            }
+            return { planned, turnContext }
+          }))
           if (!selected) return
-          const rendered = yield* Effect.forEach(selected.items, (item) => Effect.gen(function* () {
+          if (!selected.planned) {
+            const latest = yield* config
+            yield* orDie(store.write((tx) => {
+              const at = liveClock()
+              if (plan(tx.db, latest, at)) return
+              const emptyArrival = stalePendingArrival(tx.db, latest, at)
+              if (!emptyArrival) return
+              if (emptyArrival.pending) {
+                tx.db.prepare('UPDATE proactive_presence SET return_pending_since = NULL WHERE id = 1 AND return_pending_since = ?').run(emptyArrival.pending)
+              }
+              insertTouch(tx.db, { id: emptyArrival.marker, at, loopId: null, moment: 'arrival', posture: 'quiet', reasonCodes: [], meta: { replyMessageId } })
+            }))
+            return
+          }
+          const { planned: initialPlan, turnContext } = selected
+          const rendered = yield* Effect.forEach(initialPlan.items, (item) => Effect.gen(function* () {
             const verified = yield* verifyBeforeDelivery(item.id, now, current)
             if (!verified || verified.done || verified.state !== 'open' || verified.court !== 'you') return { id: item.id, verified, line: null }
-            const nextStep = selected.moment === 'wrap'
+            const nextStep = initialPlan.moment === 'wrap'
               ? item.intake ? '这件要记进待办，还是明天再看？' : '今晚要先看一下这件吗？' : undefined
-            const line = yield* express({ ...verified.facts, ...(nextStep && { nextStep }) }, selected.moment)
+            const line = yield* express({ ...verified.facts, ...(nextStep && { nextStep }), turnContext }, initialPlan.moment)
             return { id: item.id, verified, line }
           }), { concurrency: 2 })
           const latest = yield* config
@@ -1329,22 +1400,67 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const clearPending = (pending: string | null) => {
               if (pending) tx.db.prepare('UPDATE proactive_presence SET return_pending_since = NULL WHERE id = 1 AND return_pending_since = ?').run(pending)
             }
-            if (selected.moment === 'arrival' && selected.items.length && !selected.extras.length
-              && selected.items.every(({ id }) => {
-                const row = readLoop(tx.db, id)
-                const checked = rendered.find((entry) => entry.id === id)?.verified
-                return !row || row.state !== 'open' || row.court !== 'you' || checked?.done && deliveryUnchanged(tx.db, id, checked)
-              })) clearPending(selected.pending)
-            if (!planned || planned.moment !== selected.moment || planned.marker !== selected.marker) return []
+            const finalizeUnfinishedArrival = (marker: string | null) => {
+              if (!marker || tx.db.prepare('SELECT 1 FROM touches WHERE id = ?').get(marker)) return
+              if (tx.db.prepare<[string], { one: number }>(`SELECT 1 AS one FROM touches
+                WHERE json_extract(meta_json, '$.arrivalMarker') = ? LIMIT 1`).get(marker)) {
+                insertTouch(tx.db, { id: marker, at, loopId: null, moment: 'arrival', posture: 'quiet', reasonCodes: [], meta: { replyMessageId } })
+              }
+            }
+            if (!planned) {
+              if (initialPlan.moment === 'arrival' && initialPlan.items.length && !initialPlan.extras.length
+                && initialPlan.items.every(({ id }) => {
+                  const row = readLoop(tx.db, id)
+                  const entry = rendered.find((candidate) => candidate.id === id)
+                  const checked = entry?.verified
+                  return !row || row.state !== 'open' || row.court !== 'you'
+                    || Boolean(checked?.done && deliveryUnchanged(tx.db, id, checked))
+                })) {
+                clearPending(initialPlan.pending)
+                finalizeUnfinishedArrival(initialPlan.marker)
+              }
+              return []
+            }
+            if (planned.moment !== initialPlan.moment || planned.marker !== initialPlan.marker) return []
             const { moment } = planned
             const reason = { shift: 'shift_whisper', ps: 'ps_attached', arrival: 'arrival_aligned', wrap: 'wrap_prompted' } as const
-            const notes = planned.items.flatMap((item) => {
+            const notes: { item: HandoffItem; line: HandoffRender; touchId: string }[] = []
+            const skipped: { item: HandoffItem; line: HandoffRender; skipRevision: string }[] = []
+            for (const item of planned.items) {
               const result = rendered.find((entry) => entry.id === item.id)
-              return result?.line && result.verified && deliveryUnchanged(tx.db, item.id, result.verified)
-                ? [{ item, line: result.line, touchId: `touch_${randomUUID()}` }] : []
-            })
+              if (!result?.line || !result.verified || !deliveryUnchanged(tx.db, item.id, result.verified)) continue
+              if (result.line.skipped) skipped.push({ item, line: result.line, skipRevision: result.verified.skipRevision })
+              else notes.push({ item, line: result.line, touchId: `touch_${randomUUID()}` })
+            }
+            for (const { item, line, skipRevision } of skipped) {
+              insertTouch(tx.db, {
+                at, loopId: item.id, moment, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
+                digest: handoffDigest(item), renderedBy: line.renderedBy,
+                meta: { ...line.meta, skipped: true, skipRevision, title: item.title, replyMessageId },
+              })
+            }
+            const markArrivalPending = (marker: string | null) => {
+              if (!marker) return
+              const pendingMarker = `handoff_arrival_pending_${digestOf(marker)}`
+              if (!tx.db.prepare('SELECT 1 FROM touches WHERE id = ?').get(pendingMarker)) {
+                insertTouch(tx.db, { id: pendingMarker, at, loopId: null, moment: 'arrival', posture: 'quiet', reasonCodes: [],
+                  meta: { arrivalMarker: marker, replyMessageId } })
+              }
+            }
+            const allItemsSettled = notes.length + skipped.length === planned.items.length
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
-            if (!text) return []
+            if (!text) {
+              if (moment === 'arrival' && planned.items.length > 0) {
+                if (allItemsSettled) {
+                  clearPending(planned.pending)
+                  finalizeUnfinishedArrival(planned.marker)
+                } else if (!planned.pending) {
+                  // Preserve firstAtDesk arrival eligibility across the next turn when unsettled items remain.
+                  markArrivalPending(planned.marker)
+                }
+              }
+              return []
+            }
             const first = notes[0]
             const ref: AttentionPsRef | null = first
               ? { kind: 'attention_ps', touchId: first.touchId, loopId: first.item.id as LoopId, line: text, options: [] } : null
@@ -1354,12 +1470,26 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                 digest: handoffDigest(item), renderedBy: line.renderedBy,
                 meta: { ...line.meta, handoff: true, title: item.title, messageId: message.id, replyMessageId } })
             }
-            for (const id of [`handoff_reply_${replyMessageId}`, planned.marker]) if (id) insertTouch(tx.db, {
-              id, at, loopId: null, moment, posture: 'quiet', reasonCodes: id === planned.marker && !notes.length ? [reason[moment]] : [],
-              ...(!notes.length && id === planned.marker && { renderedBy: 'template' as const }),
-              meta: { messageId: message.id, replyMessageId, ...(!notes.length && id === planned.marker && { handoff: true as const }) },
-            })
-            clearPending(planned.pending)
+            // Mark an arrival complete and consume return_pending_since only after every item in the recomputed plan settled.
+            const completeMarker = planned.marker && (moment !== 'arrival' || allItemsSettled) ? planned.marker : null
+            const extraMarker = !completeMarker && moment === 'arrival' && planned.marker && planned.extras.length
+              ? `handoff_arrival_extra_${digestOf([planned.marker, ...(planned.extraFactKeys ?? []), ...planned.extras])}` : null
+            for (const id of [`handoff_reply_${replyMessageId}`, completeMarker, extraMarker]) if (id) {
+              const extraOnly = (id === completeMarker || id === extraMarker) && !notes.length
+              insertTouch(tx.db, {
+                id, at, loopId: null, moment, posture: 'quiet', reasonCodes: extraOnly ? [reason[moment]] : [],
+                ...(extraOnly && { renderedBy: 'template' as const }),
+                meta: {
+                  messageId: message.id, replyMessageId,
+                  ...(extraOnly && { handoff: true as const }),
+                  ...(id === extraMarker && { arrivalMarker: planned.marker!, extraFactKeys: [...(planned.extraFactKeys ?? [])] }),
+                },
+              })
+            }
+            if (moment === 'arrival' && !allItemsSettled && !extraMarker && !planned.pending) {
+              markArrivalPending(planned.marker)
+            }
+            if (moment !== 'arrival' || allItemsSettled) clearPending(planned.pending)
             ledgerChanged(tx, 'return')
             return [message]
           })).pipe(Effect.tap((messages) => Effect.sync(() => speak(messages))))
@@ -1377,17 +1507,26 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           return handoffPool(db, now).returned.find((item) => !inRestWindow(now, item.lane)
             && momentEnabled(current, 'shift', item.lane) && (checkedId ? item.id === checkedId : Date.parse(item.externalAt!) < staleBefore))
         }
-        const selected = yield* orDie(store.read((db) => pick(db, clock(), current)))
+        const selected = yield* orDie(store.read((db) => {
+          const item = pick(db, clock(), current)
+          return item ? { item, turnContext: readActiveWorkContext(db) } : null
+        }))
         if (!selected) return { delivery: null, outcome: null }
-        const verified = yield* verifyBeforeDelivery(selected.id, clock(), current)
+        const verified = yield* verifyBeforeDelivery(selected.item.id, clock(), current)
         const outcome = verified?.outcome ?? null
         if (!verified || verified.done || verified.state !== 'open' || verified.court !== 'you') return { delivery: null, outcome }
-        const line = yield* express(verified.facts, 'staleReturn')
+        const line = yield* express({ ...verified.facts, turnContext: selected.turnContext }, 'staleReturn')
         const latest = yield* config
         const delivery = yield* orDie(store.write((tx) => {
           const now = clock()
-          const top = pick(tx.db, now, latest, selected.id)
+          const top = pick(tx.db, now, latest, selected.item.id)
           if (!top || !deliveryUnchanged(tx.db, top.id, verified)) return null
+          if (line.skipped) {
+            insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
+              digest: handoffDigest(top), renderedBy: line.renderedBy,
+              meta: { ...line.meta, skipped: true, skipRevision: verified.skipRevision, title: top.title } })
+            return null
+          }
           const message = postAssistantMessage(tx, null, line.text, [], { quiet: true })
           const touchId = insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['stale_return_reminded'],
             digest: handoffDigest(top), renderedBy: line.renderedBy,
@@ -1517,30 +1656,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         lifecycleSignal: lifecycle.signal,
       })
 
-      const hasFreshProbe = (row: LoopRow, now: Date, maxCacheAgeMs: number) => {
-        const age = row.last_verified_at ? +now - Date.parse(row.last_verified_at) : Infinity
-        return row.probe_kind !== null && row.probe_status === 'ok' && row.probe_failures === 0 && age >= 0 && age < maxCacheAgeMs
-      }
-      const readDelivery = (db: Connection, row: LoopRow, now: Date, maxCacheAgeMs: number, outcome: EvidenceOutcome | null, freshlyRead = false): DeliveryCheck => {
-        const latest = latestDeliveryEvidence(db, row.id)
-        const target = probeArgsOf(row)
-        const awaitingCompletion = pendingCompletion(db, row)
-        const currentProbe = target && !awaitingCompletion && hasFreshProbe(row, now, maxCacheAgeMs) ? latestDeliveryEvidence(db, row.id, target) : undefined
-        const probeEvidence = currentProbe && (freshlyRead || !latest || latest.seq === currentProbe.seq || latest.observedAt < row.last_verified_at!)
-          ? currentProbe : undefined
-        const evidence = probeEvidence ?? latest
-        const latestDigest = evidence?.digest ?? row.ask_digest
-        const prep = prepForDigest(db, row.id, latestDigest)
-        return {
-          revision: deliveryRevision(db, row), state: row.state, court: row.court,
-          done: awaitingCompletion || evidence?.verdict === 'done' && !!target
-            && evidence.probe === target.kind && evidence.objectKey === probeTargetKey(target),
-          facts: {
-            title: row.title, summary: evidence?.summary ?? row.ask_line, verified: !!probeEvidence,
-            observedAt: (probeEvidence ? row.last_verified_at : evidence?.observedAt) ?? row.created_at,
-            sourceUrl: safeHttpUrl(row.source_url), ...(prep && { prep }),
-          }, outcome,
-        }
+      const readDelivery = (db: Connection, row: LoopRow, now: Date, maxCacheAgeMs: number, outcome: EvidenceOutcome | null): DeliveryCheck => {
+        const { done, facts, skipRevision } = resolveDeliveryFacts(db, row, now, maxCacheAgeMs)
+        return { revision: deliveryRevision(db, row), skipRevision, state: row.state, court: row.court, done, facts, outcome }
       }
       const deliveryUnchanged = (db: Connection, id: string, check: DeliveryCheck) => {
         const row = readLoop(db, id)
@@ -1613,7 +1731,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             ledgerChanged(tx, 'evidence', row.id)
           }
           if (!after) return null
-          const check = readDelivery(tx.db, after, now, maxCacheAgeMs, settled, result.ok)
+          const check = readDelivery(tx.db, after, now, maxCacheAgeMs, settled)
           return result.ok && result.observation.verdict === 'done' ? { ...check, done: true } : check
         }))
         if (checked instanceof Date) return yield* verifyLatest(id, checked, current, maxCacheAgeMs, cancellation, false)
@@ -2129,8 +2247,10 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         const original = booking.candidates.find(({ id }) => id === ruling.loopId)
         const checked = yield* verifyBeforeDelivery(ruling.loopId, clock(), current)
         if (!original || !checked || checked.done || checked.state !== 'open' || checked.court !== original.court) return null
+        // Booked patrol / hard-deadline deliveries are outside the phrase model's SKIP veto.
         const line = yield* express({
           ...checked.facts,
+          allowSkip: false,
           ...(worldDeadlineAt && { summary: `${checked.facts.summary ? `${checked.facts.summary}；` : ''}关联死线为 ${localWorldDeadline(worldDeadlineAt)}` }),
         }, 'arrival')
         const latestConfig = yield* config
@@ -2381,6 +2501,26 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             if (url) tx.db.prepare('UPDATE loops SET source_url = ? WHERE id = ?').run(url, id)
             const { outcome } = observe(tx.db, before, dry.observation, now, silent)
             if (outcome?.reason !== 'jit_court_moved') broadcastAutoClose(tx, before, readLoop(tx.db, id))
+          }
+          const captured = readLoop(tx.db, id)!
+          const entityKeys = keys.filter(isEntityObjectKey)
+          if (captured.state === 'open' && captured.trust === 'explicit' && entityKeys.length > 0) {
+            const duplicates = tx.db.prepare<[string, string], { id: string; sourceUrl: string | null }>(`SELECT DISTINCT loops.id, loops.source_url AS sourceUrl
+              FROM loops JOIN loop_objects ON loop_objects.loop_id = loops.id
+              WHERE loops.id <> ? AND loops.state = 'open' AND loops.trust = 'inferred' AND loops.source_key LIKE 'sensor:%' AND loops.engaged_at IS NULL
+                AND loop_objects.object_key IN (SELECT value FROM json_each(?))
+              ORDER BY loops.updated_at DESC, loops.id`).all(id, JSON.stringify(entityKeys))
+            if (duplicates.length > 0) {
+              const retire = tx.db.prepare(`UPDATE loops SET state = 'dropped', closed_by = 'you', closed_at = ?,
+                close_note = ?, next_verify_at = NULL, updated_at = ? WHERE id = ?`)
+              const closeNote = `已由「${compactInboundText(input.title, 80) || id}」接管`
+              let inheritedUrl: string | null = null
+              for (const duplicate of duplicates) {
+                retire.run(iso, closeNote, iso, duplicate.id)
+                if (!inheritedUrl) inheritedUrl = safeHttpUrl(duplicate.sourceUrl)
+              }
+              if (inheritedUrl) tx.db.prepare('UPDATE loops SET source_url = COALESCE(source_url, ?) WHERE id = ?').run(inheritedUrl, id)
+            }
           }
           if (dry && !dry.ok) insertTouch(tx.db, { at: now, loopId: id, moment: null, posture: 'quiet', reasonCodes: ['probe_dry_run_failed'] })
           // The draft is written against the evidence as it stands now; new evidence retires it.

@@ -340,6 +340,14 @@ export const sensorKey = (source: string) => `sensor:${encodeURIComponent(source
 export const senderKey = (source: string, sender: string) => `sender:${encodeURIComponent(source)}:${encodeURIComponent(sender)}`.toLowerCase()
 export const threadKey = (source: string, threadId: string) => `${sensorKey(source)}:${encodeURIComponent(threadId)}`
 
+const LEDGER_METADATA_KEY = /^(?:sensor|sender|thread):/i
+const VALID_ENTITY_KEY = /^[a-z][\w-]*:.*[^:\s]$/i
+/** Pure ledger-internal metadata keys (`sensor:*`, `sender:*`, `thread:*`) and empty-id keys are not business entities. */
+export const isEntityObjectKey = (key: string): boolean => {
+  const value = key.trim()
+  return VALID_ENTITY_KEY.test(value) && !LEDGER_METADATA_KEY.test(value)
+}
+
 export interface LoopView {
   readonly id: string
   readonly sourceKey?: string | null
@@ -438,6 +446,7 @@ const SENTENCES: Record<ReasonCode, string> = {
   arrival_aligned: '在你回来时，随主对话的回复交代了需要留意的事。',
   wrap_prompted: '在收口时，随主对话的回复提了需要确认的事。',
   stale_return_reminded: '这件事有新进展后一直没顾上看，已发过一条提醒。',
+  llm_skipped_in_turn: '这件事和刚聊的内容或正在推进的工作重合，本轮先不重复提醒。',
   moment_off_tray: '你关掉了这个时段的提醒，先放在稍后列表。',
   muted_tray: '目前处于静音时段，只提醒你明确交代的事和紧急到期项。',
   cooldown_tray: '半小时内刚提醒过一条，这条先放稍后列表。',

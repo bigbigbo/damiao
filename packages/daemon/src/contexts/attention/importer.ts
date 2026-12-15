@@ -39,7 +39,7 @@ export function normalizeObjectKey(raw: string): string | null {
   if (pr) return `gh:pr:${pr[1]}#${pr[2]}`.toLowerCase()
   const jira = JIRA.exec(value)
   if (jira) return `jira:${jira[1]}`.toLowerCase()
-  return /^[a-z][\w-]*:/i.test(value) ? value.toLowerCase() : null
+  return /^[a-z][\w-]*:.*[^:\s]$/i.test(value) ? value.toLowerCase() : null
 }
 
 /** Object references a done-when may name: PR URLs (ending at any separator or the next URL), `owner/repo#N`, bare `#N` and Jira keys. */
