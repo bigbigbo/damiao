@@ -288,13 +288,21 @@ export class HerdrCoordinator {
         const current = activeHerdrSession(db, id)!
         if (inferred && !outcome.advanced && !current.needsAttention) {
           const roster = sessionWorkers(db, id)
-          const observing = outcome.noted && !outcome.rejected && roster.some(({ state, questionMessageId }) =>
-            !questionMessageId && (state === 'working' || state === 'starting'))
+          const awaitingInput = events.some(({ type, workerId }) => (type === 'needs_input' || type === 'user_reply')
+            && roster.some((row) => row.id === workerId && row.status === 'live' && !row.questionMessageId
+              && (row.state === 'starting' || row.state === 'needs_input')))
+          const waitingOnUser = !events.some(({ type }) => type === 'user_reply')
+            && roster.some(({ state, questionMessageId }) => state !== 'exited' && questionMessageId)
+            && roster.every((row) => row.questionMessageId || isSettled(row))
+          const watchingWorker = !outcome.rejected && roster.some(({ state, questionMessageId }) => state === 'working' && !questionMessageId)
+          const observing = outcome.noted && !awaitingInput && (waitingOnUser || watchingWorker)
           if (!observing && (roster.every(isSettled) || !db.prepare(`SELECT 1 FROM herdr_events e WHERE e.session_id = ? AND handled_at IS NULL
-            AND e.seq NOT IN (SELECT value FROM json_each(?))
+            AND e.created_at <= ? AND e.seq NOT IN (SELECT value FROM json_each(?))
+            AND NOT (e.type IN ('milestone', 'needs_input') AND json_extract(e.detail_json, '$.reason') IS 'recheck')
             AND (e.type <> 'needs_input' OR EXISTS (SELECT 1 FROM herdr_workers w WHERE w.id = e.worker_id
               AND w.session_id = e.session_id AND w.status = 'live' AND w.question_message_id IS NULL
-              AND w.state IN ('starting', 'needs_input'))) LIMIT 1`).get(id, JSON.stringify(events.map(({ seq }) => seq))))) return false
+              AND w.state IN ('starting', 'needs_input'))) LIMIT 1`)
+            .get(id, new Date().toISOString(), JSON.stringify(events.map(({ seq }) => seq))))) return false
         }
         const handled = db.prepare('UPDATE herdr_events SET handled_at = ? WHERE session_id = ? AND seq = ?')
         for (const event of events) handled.run(new Date().toISOString(), id, event.seq)
