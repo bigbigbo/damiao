@@ -45,6 +45,11 @@ const replySchema = Schema.Union([
   Schema.Struct({ worker, ...herdrInput[1].fields }),
 ])
 const selectEvents = 'SELECT seq, worker_id AS workerId, type, detail_json AS detail FROM herdr_events'
+const isRecheck = ({ type, detail }: HerdrEvent) => (type === 'milestone' || type === 'needs_input') && JSON.parse(detail).reason === 'recheck'
+const isSettled = ({ state, questionMessageId }: WorkerRow) => !questionMessageId && (state === 'completed' || state === 'exited')
+const retryLimit = 4
+type TurnOutcome = { advanced: boolean; noted: boolean; rejected: boolean }
+class UnsettledHerdrTurn extends Error {}
 const refuse = (message: string) => { throw new HerdrCommandFailure('rejected', message) }
 const escaped = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex')
@@ -72,7 +77,7 @@ function requestHerdrAttention(tx: WriteTransaction, session: HerdrSession, reas
   const names = roster.map(({ agentName, state }) => `${agentName}（${labels[state]}）`).join('、') || '无在册工位'
   const text = reason === 'budget'
     ? `本段协调已用完 ${session.turnLimit} 轮。当前工位：${names}。要继续协调吗？`
-    : `后台协调连续 4 次失败，暂时无法继续。当前工位：${names}。你可以答复工位，或等模型恢复后让我继续。`
+    : `后台协调连续 ${retryLimit} 次失败，暂时无法继续。当前工位：${names}。你可以答复工位，或等模型恢复后让我继续。`
   return postHerdrQuestion(tx, session, workers, text, [], 'session')
 }
 
@@ -206,24 +211,33 @@ export class HerdrCoordinator {
       return row
     }
     const anchors = new Map<string, string>()
+    const outcome: TurnOutcome = { advanced: false, noted: false, rejected: false }
+    const retrying = this.failures.get(id)?.epoch === session.epoch
+    let inferred = false
     try {
-      const recheck = events.some(({ type, detail }) => (type === 'milestone' || type === 'needs_input') && JSON.parse(detail).reason === 'recheck')
+      const recheck = events.some(isRecheck)
       const observed = workers.filter((row) => row.status === 'live' && !row.questionMessageId && row.state !== 'exited'
         && (recheck || events.some((event) => event.workerId === row.id && (['completed', 'milestone', 'user_reply'].includes(event.type)
           || event.type === 'needs_input' && ['starting', 'needs_input'].includes(row.state)))))
       if (observed.length || events.some(({ type }) => type !== 'needs_input')) {
         const hour = new Date(now - 3_600_000).toISOString()
+        const onlyRechecks = recheck && events.every(isRecheck)
+        const routine = onlyRechecks && !retrying && !workers.every(isSettled)
         const attempt = await this.write((db, tx) => {
           fence(db)
           if (session.turnCount >= session.turnLimit) {
             return { allowed: false, notice: requestHerdrAttention(tx, session, 'budget') }
           }
-          const recent = db.prepare(`SELECT count(*) FROM herdr_events WHERE session_id = ? AND type = 'action'
-            AND worker_id IS NULL AND created_at > ?`).pluck().get(id, hour) as number
-          if (recent >= 30) {
-            const earliest = db.prepare(`SELECT MIN(created_at) FROM herdr_events WHERE session_id = ?
-              AND type = 'action' AND worker_id IS NULL AND created_at > ?`).pluck().get(id, hour) as string
-            db.prepare('UPDATE herdr_sessions SET wake_at = ? WHERE id = ?').run(Date.parse(earliest) + 3_600_001, id)
+          const cutoff = db.prepare<[string, string, number], { created_at: string }>(`SELECT created_at FROM herdr_events
+            WHERE session_id = ? AND type = 'action' AND worker_id IS NULL AND created_at > ?
+            ORDER BY created_at DESC LIMIT 1 OFFSET ?`).get(id, hour, 30 - (routine ? retryLimit : 0) - 1)
+          if (cutoff) {
+            const ready = Date.parse(cutoff.created_at) + 3_600_001
+            // Defer only the rechecks so a new worker event can use the reserved slots.
+            if (onlyRechecks) {
+              const defer = db.prepare('UPDATE herdr_events SET created_at = ? WHERE session_id = ? AND seq = ?')
+              for (const { seq } of events) defer.run(new Date(ready).toISOString(), id, seq)
+            } else db.prepare('UPDATE herdr_sessions SET wake_at = ? WHERE id = ?').run(ready, id)
             return { allowed: false }
           }
           db.prepare('UPDATE herdr_sessions SET turn_count = turn_count + 1 WHERE id = ?').run(id)
@@ -247,7 +261,7 @@ export class HerdrCoordinator {
         const messages = [context.message, ...context.history]
         const documents = [session.goal, preferences, ...docs]
         const atTurnLimit = session.turnCount + 1 >= session.turnLimit
-        const tools = this.tools(session, events, messages, documents, preferences, select, fence, signal, atTurnLimit, posted)
+        const tools = this.tools(session, events, messages, documents, preferences, select, fence, signal, atTurnLimit, posted, outcome)
         const screenEvidence = screens.map(({ worker, screen }) => {
           if (!screen) return ''
           const { recent, nextAnchor } = recentHerdrDelta(screen.recent, this.screenAnchors.get(worker))
@@ -256,6 +270,7 @@ export class HerdrCoordinator {
         }).join('\n')
         const prompt = [
           atTurnLimit ? '本段协调预算已达上限。若仍有卡点，调用 escalate_to_user 询问用户是否继续。' : '',
+          retrying ? '上轮未能结算。本轮必须调用 deliver_final、escalate_to_user 或能推进下一步的工具；不要只输出自由文本。' : '',
           `目标及便签：${JSON.stringify({ goal: session.goal, notes: session.notes })}`,
           `事件：${JSON.stringify(events)}\n动作流水：${JSON.stringify(actions)}`,
           `工位：${JSON.stringify(workers.map(({ id, agentName, kind, state, control, cwd, worktreePath, branch, updatedAt, questionMessageId, autoStreak }) =>
@@ -265,15 +280,28 @@ export class HerdrCoordinator {
         ].filter(Boolean).join('\n\n')
         await this.options.infer({ cwd: directory, instructions: herdrCoordinatorGuidance, context, tools, customToolsOnly: true,
           sessionMode: 'ephemeral', coordinationPrompt: { prompt }, onDelta() {} }, signal)
+        inferred = true
       }
-      collect(await this.write((db, tx) => {
+      const settlement = await this.write((db, tx) => {
         if (!isCurrent(db)) return
         signal.throwIfAborted()
+        const current = activeHerdrSession(db, id)!
+        if (inferred && !outcome.advanced && !current.needsAttention) {
+          const roster = sessionWorkers(db, id)
+          const observing = outcome.noted && !outcome.rejected && roster.some(({ state, questionMessageId }) =>
+            !questionMessageId && (state === 'working' || state === 'starting'))
+          if (!observing && (roster.every(isSettled) || !db.prepare(`SELECT 1 FROM herdr_events e WHERE e.session_id = ? AND handled_at IS NULL
+            AND e.seq NOT IN (SELECT value FROM json_each(?))
+            AND (e.type <> 'needs_input' OR EXISTS (SELECT 1 FROM herdr_workers w WHERE w.id = e.worker_id
+              AND w.session_id = e.session_id AND w.status = 'live' AND w.question_message_id IS NULL
+              AND w.state IN ('starting', 'needs_input'))) LIMIT 1`).get(id, JSON.stringify(events.map(({ seq }) => seq))))) return false
+        }
         const handled = db.prepare('UPDATE herdr_events SET handled_at = ? WHERE session_id = ? AND seq = ?')
         for (const event of events) handled.run(new Date().toISOString(), id, event.seq)
-        const current = activeHerdrSession(db, id)!
         if (current.turnCount >= current.turnLimit && !current.needsAttention) return requestHerdrAttention(tx, current, 'budget')
-      }))
+      })
+      if (settlement === false) throw new UnsettledHerdrTurn()
+      collect(settlement)
       for (const [worker, anchor] of anchors) this.screenAnchors.set(worker, anchor)
       for (const event of events) if (event.type === 'exited' && event.workerId) this.screenAnchors.delete(event.workerId)
       this.failures.delete(id)
@@ -283,14 +311,20 @@ export class HerdrCoordinator {
       const count = (previousFailures?.epoch === session.epoch ? previousFailures.count : 0) + 1
       const retry = await this.write((db, tx) => {
         if (!isCurrent(db)) return
-        if (count >= 4) return { notice: requestHerdrAttention(tx, session, 'inference') }
+        const current = activeHerdrSession(db, id)!
+        if (current.needsAttention) return
+        if (count >= retryLimit) return { notice: requestHerdrAttention(tx, current, 'inference') }
+        if (error instanceof UnsettledHerdrTurn && current.turnCount >= current.turnLimit) {
+          return { notice: requestHerdrAttention(tx, current, 'budget') }
+        }
         db.prepare('UPDATE herdr_sessions SET wake_at = ? WHERE id = ?').run(Date.now() + 4000 * 2 ** (count - 1), id)
         return {}
       })
       if (!retry) return
       this.failures.set(id, { epoch: session.epoch, count })
       collect(retry.notice)
-      if (count >= 4) console.error('[HerdrCoordinator] retry limit reached', id, error instanceof Error ? error.name : 'unknown')
+      if (error instanceof UnsettledHerdrTurn) console.warn('[HerdrCoordinator] turn did not advance', id, count)
+      else if (count >= retryLimit) console.error('[HerdrCoordinator] retry limit reached', id, error instanceof Error ? error.name : 'unknown')
     } finally {
       await this.write((db) => db.prepare('UPDATE herdr_sessions SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND lease_owner = ?')
         .run(id, lease))
@@ -298,11 +332,16 @@ export class HerdrCoordinator {
   }
 
   private tools(session: HerdrSession, events: readonly HerdrEvent[], messages: readonly Message[], documents: readonly string[],
-    preferences: string, select: (db: Connection, id: string) => WorkerRow, fence: (db: Connection) => void, attemptSignal: AbortSignal, atTurnLimit: boolean, posted: Message[]) {
+    preferences: string, select: (db: Connection, id: string) => WorkerRow, fence: (db: Connection) => void, attemptSignal: AbortSignal,
+    atTurnLimit: boolean, posted: Message[], outcome: TurnOutcome) {
     const { directory, gateway } = this.options
     const batch = events.map(({ seq }) => seq)
     let calls = 0
     let toolTail = Promise.resolve()
+    const reject = (name: string) => {
+      outcome.rejected = true
+      console.warn('[HerdrCoordinator] tool rejected or unconfirmed', session.id, name)
+    }
     const tool = <S extends Schema.ConstraintDecoder<unknown, never>>(name: string, description: string, parameters: S,
       execute: (input: S['Type'], signal: AbortSignal) => Promise<JsonValue>): BrainTool => ({
       name, description, parameters,
@@ -313,8 +352,11 @@ export class HerdrCoordinator {
             const active = signal ? AbortSignal.any([signal, attemptSignal]) : attemptSignal
             active.throwIfAborted()
             await this.read(fence)
-            return await execute(Schema.decodeUnknownSync(parameters, strict)(raw), active)
+            const result = await execute(Schema.decodeUnknownSync(parameters, strict)(raw), active)
+            if (['answer_worker', 'prompt_worker', 'escalate_to_user', 'deliver_final'].includes(name)) outcome.advanced = true
+            return result
           } catch (error) {
+            reject(name)
             return { status: 'rejected', reason: error instanceof HerdrCommandFailure ? error.message : '操作未确认，请重新核对现场。' }
           }
         })
@@ -438,7 +480,11 @@ export class HerdrCoordinator {
       tool('spawn_worker', 'Launch a downstream worker or a replacement in this session’s authorized workspace.', spawnWorkerSchema,
         async (input, signal) => {
           if (atTurnLimit) return refuse('协调额度已用完，请向用户求助。')
-          return this.options.orchestration.spawnForCoordination(input, session.id, preferences, fence, signal)
+          const result = await this.options.orchestration.spawnForCoordination(input, session.id, preferences, fence, signal)
+          if (result && typeof result === 'object' && 'status' in result
+            && (result.status === 'dispatched' || result.status === 'blocked_after_prompt')) outcome.advanced = true
+          else reject('spawn_worker')
+          return result
         }),
       tool('note', 'Save a silent note and optionally schedule a recheck.', noteSchema, async ({ text, recheckAfterSec }) => {
         await this.write((db) => {
@@ -448,6 +494,8 @@ export class HerdrCoordinator {
           if (recheckAfterSec) recordHerdrEvent(db, { id: null, sessionId: session.id }, 'milestone', `recheck:${randomUUID()}`,
             { reason: 'recheck' }, Date.now(), Date.now() + recheckAfterSec * 1000)
         })
+        if (recheckAfterSec) outcome.advanced = true
+        else outcome.noted = true
         return { status: 'saved' }
       }),
       tool('escalate_to_user', 'Ask the user in the originating chat and park the specified workers. For an observation-only worker, ask the user to act in the terminal.', questionSchema, async ({ workers, message, options }) => {

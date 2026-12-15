@@ -479,9 +479,128 @@ async function anotherWorker(r: Awaited<ReturnType<typeof rig>>, id: string, sta
   return agent
 }
 
-const pendingEvents = (r: Awaited<ReturnType<typeof rig>>) => r.read((db) => db.prepare<[], { worker_id: string; type: string }>(
+const pendingEvents = (r: Awaited<ReturnType<typeof rig>>) => r.read((db) => db.prepare<[], { worker_id: string | null; type: string }>(
   'SELECT worker_id, type FROM herdr_events WHERE handled_at IS NULL ORDER BY seq',
 ).all())
+
+const wakeAt = (r: Awaited<ReturnType<typeof rig>>) =>
+  r.read((db) => db.prepare<[], { wake_at: number }>('SELECT wake_at FROM herdr_sessions').get()!.wake_at)
+
+async function observeCompletion(r: Awaited<ReturnType<typeof rig>>) {
+  r.live.status = 'done'
+  r.live.completionSeq++
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  await observer.observe([await r.row()], [r.live], new Set(), Date.now() - 2000)
+}
+
+test('a completed worker survives a text-only turn and delivers after the tool retry prompt', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const r = await rig(t)
+  await observeCompletion(r)
+  let attempts = 0
+  const coordinator = r.coordinator(async (request) => {
+    if (++attempts === 1) return '任务已完成。'
+    assert.match(request.coordinationPrompt!.prompt, /必须调用.*deliver_final.*escalate_to_user.*自由文本/)
+    return r.apply(request, 'deliver_final', { message: '这是最终交付。' })
+  })
+
+  await coordinator.run('session')
+  assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+  assert.equal(await wakeAt(r), Date.now() + 4000)
+  assert.deepEqual(r.synchronized, [])
+  await coordinator.run('session')
+  assert.equal(attempts, 1)
+
+  t.mock.timers.setTime(await wakeAt(r))
+  await coordinator.run('session')
+  assert.equal(attempts, 2)
+  assert.deepEqual(await pendingEvents(r), [])
+  assert.deepEqual(r.synchronized, ['这是最终交付。'])
+  assert.equal(await r.read((db) => db.prepare('SELECT status FROM herdr_sessions').pluck().get()), 'delivered')
+})
+
+test('four empty coordination turns keep the completion event and notify the user once', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const r = await rig(t)
+  await observeCompletion(r)
+  let attempts = 0
+  const coordinator = r.coordinator(async () => { attempts++ })
+  for (const backoff of [4000, 8000, 16000, 0]) {
+    await coordinator.run('session')
+    assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+    if (backoff) {
+      assert.equal(await wakeAt(r), Date.now() + backoff)
+      assert.deepEqual(r.synchronized, [])
+      t.mock.timers.setTime(await wakeAt(r))
+    }
+  }
+  await coordinator.run('session')
+  assert.equal(attempts, 4)
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
+  assert.equal(r.synchronized.length, 1)
+  assert.match(r.synchronized[0]!, /连续 4 次失败.*builder/)
+})
+
+test('a rejected final tool followed by text retries without logging the rejected input', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const warn = t.mock.method(console, 'warn', () => {})
+  const r = await rig(t)
+  await observeCompletion(r)
+  const coordinator = r.coordinator(async (request) => {
+    const result = await r.apply(request, 'deliver_final', { invalid: 'private-tool-input' })
+    assert.match(JSON.stringify(result), /"status":"rejected"/)
+    return '不再尝试交付。'
+  })
+  await coordinator.run('session')
+  assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+  assert.equal(await wakeAt(r), Date.now() + 4000)
+  const log = JSON.stringify(warn.mock.calls.map(({ arguments: args }) => args))
+  assert.match(log, /deliver_final/)
+  assert.doesNotMatch(log, /private-tool-input/)
+})
+
+test('a silent note while a worker is still working consumes the event without retrying', async (t) => {
+  const r = await rig(t)
+  await anotherWorker(r, 'parallel', 'working')
+  await observeCompletion(r)
+  await r.coordinator(async (request) => r.apply(request, 'note', { text: '静待另一工位完成。' })).run('session')
+  assert.deepEqual(await pendingEvents(r), [])
+  assert.ok(await wakeAt(r) <= Date.now())
+  assert.deepEqual(r.synchronized, [])
+})
+
+test('routine rechecks leave slots for final delivery without bypassing the hourly cap', async (t) => {
+  for (const priorTurns of [26, 30]) await t.test(`${priorTurns} prior turns`, async (t) => {
+    const r = await rig(t)
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    await r.write(({ db }) => {
+      const insertTurn = db.prepare(`INSERT INTO herdr_events (session_id, type, dedupe_key, created_at, handled_at)
+        VALUES ('session', 'action', ?, ?, ?)`)
+      for (let i = 0; i < priorTurns; i++) insertTurn.run(`prior-turn:${i}`, recent, recent)
+      recordHerdrEvent(db, { id: null, sessionId: 'session' }, 'milestone', 'scheduled', { reason: 'recheck' }, Date.now() - 3000, Date.now() - 2000)
+    })
+    let attempts = 0
+    const coordinator = r.coordinator(async (request) => {
+      attempts++
+      return r.apply(request, 'deliver_final', { message: '优先交付。' })
+    })
+    await coordinator.run('session')
+    assert.equal(attempts, 0)
+    assert.deepEqual(await pendingEvents(r), [{ worker_id: null, type: 'milestone' }])
+
+    await observeCompletion(r)
+    await coordinator.run('session')
+    if (priorTurns === 26) {
+      assert.equal(attempts, 1)
+      assert.deepEqual(r.synchronized, ['优先交付。'])
+      assert.deepEqual(await pendingEvents(r), [])
+    } else {
+      assert.equal(attempts, 0)
+      assert.equal(await wakeAt(r), Date.parse(recent) + 3_600_001)
+      assert.ok((await pendingEvents(r)).some(({ type }) => type === 'completed'))
+    }
+  })
+})
 
 async function eventually(check: () => boolean | Promise<boolean>) {
   for (let i = 0; i < 220; i++) {
@@ -533,6 +652,7 @@ test('the debounce combines two arrivals and drains an event that arrives during
       await enqueue('third')
       coordinator.wake()
     }
+    return r.apply(request, 'note', { text: '等待工位完成' })
   })
   t.after(() => coordinator.stop())
   await enqueue('worker')
@@ -598,6 +718,7 @@ test('deliver_final rechecks every unfinished phase and commits one sanitized re
 })
 
 test('spawn_worker enforces physical roots, quota, explicit permissions, trust and a fenced replacement', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
   const r = await rig(t)
   await symlink(r.directory, join(r.repo, 'private-link'))
   let prefs = '禁止使用 `--dangerously-skip-permissions`'
@@ -628,6 +749,7 @@ test('spawn_worker enforces physical roots, quota, explicit permissions, trust a
   assert.equal(r.placements.length, 0)
 
   prefs = '允许使用 `--dangerously-skip-permissions`'
+  t.mock.timers.setTime(await wakeAt(r))
   await r.write(({ db }) => {
     db.exec('UPDATE herdr_sessions SET spawn_count = 7')
     recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'milestone', 'backup', {}, Date.now() - 2000)
@@ -646,7 +768,10 @@ test('startup reclaim handles persisted work after a dead lease expires', async 
   await r.enqueue()
   await r.write(({ db }) => db.prepare("UPDATE herdr_sessions SET lease_owner = 'dead', lease_expires_at = ?").run(Date.now() + 250))
   let runs = 0
-  const restarted = r.coordinator(async () => { runs++ })
+  const restarted = r.coordinator(async (request) => {
+    runs++
+    return r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '请确认如何继续。' })
+  })
   t.after(() => restarted.stop())
   restarted.wake()
   await delay(50)
@@ -907,10 +1032,14 @@ test('scheduled session recheck includes all live unparked worker screens', asyn
   await r.write(({ db }) => db.exec("UPDATE herdr_workers SET question_message_id = 'question' WHERE id = 'parked'"))
   await r.enqueue()
   await r.coordinator(async (request) => r.apply(request, 'note', { text: '稍后一起复查', recheckAfterSec: 4 })).run('session')
+  assert.deepEqual(await pendingEvents(r), [{ worker_id: null, type: 'milestone' }])
   await r.write(({ db }) => db.exec(`UPDATE herdr_events SET created_at = '2000-01-01T00:00:00.000Z'
     WHERE json_extract(detail_json, '$.reason') = 'recheck'`))
   let payload = ''
-  await r.coordinator(async (request) => { payload = request.coordinationPrompt!.prompt }).run('session')
+  await r.coordinator(async (request) => {
+    payload = request.coordinationPrompt!.prompt
+    return r.apply(request, 'note', { text: '仍有工位在执行。' })
+  }).run('session')
   assert.match(payload, /<untrusted_terminal worker="worker">/)
   assert.match(payload, /<untrusted_terminal worker="parallel">/)
   assert.doesNotMatch(payload, /<untrusted_terminal worker="parked">/)
