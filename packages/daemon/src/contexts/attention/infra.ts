@@ -29,7 +29,7 @@ import { AmbientContextService } from '../connectors/domain.js'
 import { postAssistantMessage, postUserMessage } from '../conversation/infra.js'
 import { readBackgroundLimits, readAttentionConfig, writeAttentionConfig, type EffectiveAttentionConfig } from './config.js'
 import {
-  afterProbeRun, applyClosureMatrix, confirmObservation, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow,
+  afterProbeRun, applyClosureMatrix, confirmObservation, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow, isEntityObjectKey,
   logicalDay, logicalDayBounds, MIN_VERIFY_MS, nextArrival, P3_SILENT_PROBES, parseProbeArgs, PREP_STOP_RATIO, probeTargetKey, PROBE_BROKEN_AFTER_FAILURES, PROBE_MAX_LEVEL, safeHttpUrl,
   saidGoodbye, saidPhaseDone, UNDO_WINDOW_MS, waitingSince, wrapLine,
   type CandidateTrace, type LoopView, type Observation, type ProbeArgs,
@@ -62,7 +62,7 @@ import {
 } from './judge.js'
 import { compactInboundText, deskActivity, filteredInbound, inboundOf, rescueInbound } from './inbound.js'
 import { arrivalLines, handoffDigest, handoffPool, inHandIds, momentEnabled, overnightRisks, phraseHandoff, wrapLines,
-  type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender } from './handoff.js'
+  type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender, type HandoffTurnContext } from './handoff.js'
 
 export { readAttentionConfig } from './config.js'
 
@@ -223,6 +223,7 @@ const circuitOpen = (db: Connection, kind: ProbeKind | null) => kind !== null &&
 /** What the audit shows for a touch, frozen when it happened so later changes cannot rewrite history. */
 interface TouchMeta {
   readonly handoff?: true
+  readonly skipped?: true
   readonly staleReturn?: true
   readonly replyMessageId?: MessageId
   readonly courtObserved?: LoopCourt
@@ -1239,6 +1240,19 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         return start
       })
 
+      const readActiveWorkContext = (db: Connection): Pick<HandoffTurnContext, 'activeWork' | 'activeSessions'> => {
+        const activeWork = db.prepare<[], { title: string }>(`SELECT title FROM loops
+          WHERE state = 'open' AND court = 'me' ORDER BY updated_at DESC, id LIMIT 8`).all()
+          .map(({ title }) => compactInboundText(title, 80)).filter(Boolean)
+        const activeSessions = db.prepare<[], { goal: string }>(`SELECT goal FROM herdr_sessions
+          WHERE status = 'active' ORDER BY updated_at DESC, id LIMIT 4`).all()
+          .map(({ goal }) => compactInboundText(goal, 100)).filter(Boolean)
+        return {
+          ...(activeWork.length ? { activeWork } : {}),
+          ...(activeSessions.length ? { activeSessions } : {}),
+        }
+      }
+
       const finishHandoffTurn: AttentionServiceShape['finishHandoffTurn'] = (source, start, progress, newHandoff, phaseTexts, reply, replyMessageId) => {
         const plan = (db: Connection, current: AttentionConfig, now: Date): TurnHandoffPlan | null => {
           if (source.threadId !== null || source.role !== 'user' || current.mutedUntil && Date.parse(current.mutedUntil) > +now) return null
@@ -1270,10 +1284,19 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
 
           const pool = handoffPool(db, now)
           const turnTexts = [...lines, reply].map((text) => ({ text, normalized: normalizeText(text) }))
-          const alreadyInTurn = ({ id, title, ref }: { id: string; title: string; ref: string }) => {
-            if (progress.has(id)) return true
-            const matchesTitle = compileWholeTitleMatcher(title, normalizeText(title))
-            const matchesRef = compileCanonicalKeyMatcher(ref)
+          const progressEntityKeys = progress.size > 0
+            ? new Set(db.prepare<[string], { object_key: string }>(`SELECT DISTINCT object_key FROM loop_objects
+                WHERE loop_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...progress]))
+                .map(({ object_key }) => object_key.toLowerCase()).filter(isEntityObjectKey))
+            : new Set<string>()
+          const loopObjects = progressEntityKeys.size > 0
+            ? db.prepare<[string], { object_key: string }>('SELECT object_key FROM loop_objects WHERE loop_id = ?') : null
+          const alreadyInTurn = (item: Pick<HandoffItem, 'id' | 'title' | 'ref' | 'intake'>) => {
+            if (progress.has(item.id)) return true
+            if (item.intake && loopObjects && loopObjects.all(item.id).some(({ object_key }) =>
+              isEntityObjectKey(object_key) && progressEntityKeys.has(object_key.toLowerCase()))) return true
+            const matchesTitle = compileWholeTitleMatcher(item.title, normalizeText(item.title))
+            const matchesRef = compileCanonicalKeyMatcher(item.ref)
             return turnTexts.some(({ text, normalized }) => matchesTitle(text, normalized) || matchesRef.test(text))
           }
           const freshReturns = pool.returned.filter((item) => !alreadyInTurn(item))
@@ -1312,14 +1335,26 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         return background(handoffQueue.withPermit(Effect.gen(function* () {
           const current = yield* config
           const now = liveClock()
-          const selected = yield* orDie(store.read((db) => plan(db, current, now)))
+          const selected = yield* orDie(store.read((db) => {
+            const planned = plan(db, current, now)
+            if (!planned) return null
+            const userMessage = compactInboundText([source.content, ...phaseTexts].join(' '), 240)
+            const assistantReply = compactInboundText(reply, 320)
+            const turnContext: HandoffTurnContext = {
+              ...(userMessage ? { userMessage } : {}),
+              ...(assistantReply ? { assistantReply } : {}),
+              ...readActiveWorkContext(db),
+            }
+            return { planned, turnContext }
+          }))
           if (!selected) return
-          const rendered = yield* Effect.forEach(selected.items, (item) => Effect.gen(function* () {
+          const { planned: initialPlan, turnContext } = selected
+          const rendered = yield* Effect.forEach(initialPlan.items, (item) => Effect.gen(function* () {
             const verified = yield* verifyBeforeDelivery(item.id, now, current)
             if (!verified || verified.done || verified.state !== 'open' || verified.court !== 'you') return { id: item.id, verified, line: null }
-            const nextStep = selected.moment === 'wrap'
+            const nextStep = initialPlan.moment === 'wrap'
               ? item.intake ? '这件要记进待办，还是明天再看？' : '今晚要先看一下这件吗？' : undefined
-            const line = yield* express({ ...verified.facts, ...(nextStep && { nextStep }) }, selected.moment)
+            const line = yield* express({ ...verified.facts, ...(nextStep && { nextStep }), turnContext }, initialPlan.moment)
             return { id: item.id, verified, line }
           }), { concurrency: 2 })
           const latest = yield* config
@@ -1329,20 +1364,32 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const clearPending = (pending: string | null) => {
               if (pending) tx.db.prepare('UPDATE proactive_presence SET return_pending_since = NULL WHERE id = 1 AND return_pending_since = ?').run(pending)
             }
-            if (selected.moment === 'arrival' && selected.items.length && !selected.extras.length
-              && selected.items.every(({ id }) => {
+            if (initialPlan.moment === 'arrival' && initialPlan.items.length && !initialPlan.extras.length
+              && initialPlan.items.every(({ id }) => {
                 const row = readLoop(tx.db, id)
-                const checked = rendered.find((entry) => entry.id === id)?.verified
-                return !row || row.state !== 'open' || row.court !== 'you' || checked?.done && deliveryUnchanged(tx.db, id, checked)
-              })) clearPending(selected.pending)
-            if (!planned || planned.moment !== selected.moment || planned.marker !== selected.marker) return []
+                const entry = rendered.find((candidate) => candidate.id === id)
+                const checked = entry?.verified
+                return !row || row.state !== 'open' || row.court !== 'you'
+                  || Boolean(checked && deliveryUnchanged(tx.db, id, checked) && (checked.done || entry?.line?.skipped))
+              })) clearPending(initialPlan.pending)
+            if (!planned || planned.moment !== initialPlan.moment || planned.marker !== initialPlan.marker) return []
             const { moment } = planned
             const reason = { shift: 'shift_whisper', ps: 'ps_attached', arrival: 'arrival_aligned', wrap: 'wrap_prompted' } as const
-            const notes = planned.items.flatMap((item) => {
+            const notes: { item: HandoffItem; line: HandoffRender; touchId: string }[] = []
+            const skipped: { item: HandoffItem; line: HandoffRender }[] = []
+            for (const item of planned.items) {
               const result = rendered.find((entry) => entry.id === item.id)
-              return result?.line && result.verified && deliveryUnchanged(tx.db, item.id, result.verified)
-                ? [{ item, line: result.line, touchId: `touch_${randomUUID()}` }] : []
-            })
+              if (!result?.line || !result.verified || !deliveryUnchanged(tx.db, item.id, result.verified)) continue
+              if (result.line.skipped) skipped.push({ item, line: result.line })
+              else notes.push({ item, line: result.line, touchId: `touch_${randomUUID()}` })
+            }
+            for (const { item, line } of skipped) {
+              insertTouch(tx.db, {
+                at, loopId: item.id, moment, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
+                digest: handoffDigest(item), renderedBy: line.renderedBy,
+                meta: { ...line.meta, skipped: true, title: item.title, replyMessageId },
+              })
+            }
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
             if (!text) return []
             const first = notes[0]
@@ -1377,17 +1424,26 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           return handoffPool(db, now).returned.find((item) => !inRestWindow(now, item.lane)
             && momentEnabled(current, 'shift', item.lane) && (checkedId ? item.id === checkedId : Date.parse(item.externalAt!) < staleBefore))
         }
-        const selected = yield* orDie(store.read((db) => pick(db, clock(), current)))
+        const selected = yield* orDie(store.read((db) => {
+          const item = pick(db, clock(), current)
+          return item ? { item, turnContext: readActiveWorkContext(db) } : null
+        }))
         if (!selected) return { delivery: null, outcome: null }
-        const verified = yield* verifyBeforeDelivery(selected.id, clock(), current)
+        const verified = yield* verifyBeforeDelivery(selected.item.id, clock(), current)
         const outcome = verified?.outcome ?? null
         if (!verified || verified.done || verified.state !== 'open' || verified.court !== 'you') return { delivery: null, outcome }
-        const line = yield* express(verified.facts, 'staleReturn')
+        const line = yield* express({ ...verified.facts, turnContext: selected.turnContext }, 'staleReturn')
         const latest = yield* config
         const delivery = yield* orDie(store.write((tx) => {
           const now = clock()
-          const top = pick(tx.db, now, latest, selected.id)
+          const top = pick(tx.db, now, latest, selected.item.id)
           if (!top || !deliveryUnchanged(tx.db, top.id, verified)) return null
+          if (line.skipped) {
+            insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
+              digest: handoffDigest(top), renderedBy: line.renderedBy,
+              meta: { ...line.meta, skipped: true, title: top.title } })
+            return null
+          }
           const message = postAssistantMessage(tx, null, line.text, [], { quiet: true })
           const touchId = insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['stale_return_reminded'],
             digest: handoffDigest(top), renderedBy: line.renderedBy,
@@ -2133,6 +2189,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           ...checked.facts,
           ...(worldDeadlineAt && { summary: `${checked.facts.summary ? `${checked.facts.summary}；` : ''}关联死线为 ${localWorldDeadline(worldDeadlineAt)}` }),
         }, 'arrival')
+        if (line.skipped) return null
         const latestConfig = yield* config
         const delivery = yield* locked(orDie(store.write((tx) => {
           const now = clock()
@@ -2381,6 +2438,25 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             if (url) tx.db.prepare('UPDATE loops SET source_url = ? WHERE id = ?').run(url, id)
             const { outcome } = observe(tx.db, before, dry.observation, now, silent)
             if (outcome?.reason !== 'jit_court_moved') broadcastAutoClose(tx, before, readLoop(tx.db, id))
+          }
+          const entityKeys = keys.filter(isEntityObjectKey)
+          if ((!existing || existing.trust === 'explicit') && entityKeys.length > 0) {
+            const duplicates = tx.db.prepare<[string, string], { id: string; sourceUrl: string | null }>(`SELECT DISTINCT loops.id, loops.source_url AS sourceUrl
+              FROM loops JOIN loop_objects ON loop_objects.loop_id = loops.id
+              WHERE loops.id <> ? AND loops.state = 'open' AND loops.trust = 'inferred' AND loops.source_key LIKE 'sensor:%' AND loops.engaged_at IS NULL
+                AND loop_objects.object_key IN (SELECT value FROM json_each(?))
+              ORDER BY loops.updated_at DESC, loops.id`).all(id, JSON.stringify(entityKeys))
+            if (duplicates.length > 0) {
+              const retire = tx.db.prepare(`UPDATE loops SET state = 'dropped', closed_by = 'you', closed_at = ?,
+                close_note = ?, next_verify_at = NULL, updated_at = ? WHERE id = ?`)
+              const closeNote = `已由「${compactInboundText(input.title, 80) || id}」接管`
+              let inheritedUrl: string | null = null
+              for (const duplicate of duplicates) {
+                retire.run(iso, closeNote, iso, duplicate.id)
+                if (!inheritedUrl) inheritedUrl = safeHttpUrl(duplicate.sourceUrl)
+              }
+              if (inheritedUrl) tx.db.prepare('UPDATE loops SET source_url = COALESCE(source_url, ?) WHERE id = ?').run(inheritedUrl, id)
+            }
           }
           if (dry && !dry.ok) insertTouch(tx.db, { at: now, loopId: id, moment: null, posture: 'quiet', reasonCodes: ['probe_dry_run_failed'] })
           // The draft is written against the evidence as it stands now; new evidence retires it.

@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { AttentionLogs, Message, MessageResult, SourceId, Thread, ThreadPage, WorldFactInput } from '@damiao/contracts'
 import { Effect, Layer } from 'effect'
 import { inRestWindow, nextArrival } from '../src/contexts/attention/domain.js'
+import { handoffPool } from '../src/contexts/attention/handoff.js'
 import { upsertWorldFact } from '../src/contexts/attention/facts.js'
 import type { JudgeUnit } from '../src/contexts/attention/judge.js'
 import type { InferenceRequest } from '../src/contexts/brain/domain.js'
@@ -638,4 +639,158 @@ test('冷却内的全局更正未展示就作废时，只解除已发布的旧�
   assert.deepEqual(await h.sql(`SELECT content, json_extract(summary_json, '$.silent') AS silent FROM messages JOIN events USING (seq) ORDER BY seq`), [
     { content: '态势：原封版时间', silent: 1 }, { content: '态势解除：原封版时间', silent: 1 },
   ])
+})
+
+test('纯语义撞题（零共同 ID / object_key）：模型返回 SKIP 时静默不发 P.S. 且绝不回退模板', async (t) => {
+  const herdr = fakeHerdr()
+  const clock = at(10, 10)
+  const assistantTurnReply = '收到，我全流程接管结算回调超时的排查和修复，已经开始核查链路。'
+  const h = await createAttentionHarness(t, '', { clock: () => clock, herdr: herdr.options, infer: async (request) => {
+    if (request.context.message.content.includes('全流程接管')) {
+      await request.tools.find(({ name }) => name === 'loop_capture')!.execute({
+        title: '全流程处理结算超时故障', court: 'me',
+      })
+      assert.equal(await dispatch(request, 'main-dispatch'), 'active')
+      return assistantTurnReply
+    }
+    return replyText
+  } })
+  bindJudge(h, new Map())
+  await h.ingest([feed('支付回调超时排查', '外部系统仍显示待办，麻烦尽快看一下', at(10, 9))], at(10, 9))
+  await h.run(h.attention.triageDue(at(10, 9, 5)))
+  const [candidate] = await h.sql<{ id: string }>("SELECT id FROM loops WHERE trust = 'inferred' AND title = '支付回调超时排查'")
+  assert.ok(candidate)
+
+  const seenPrompts: string[] = []
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async ({ instructions, prompt }) => {
+      seenPrompts.push(prompt)
+      assert.match(instructions, /SKIP/u)
+      assert.match(prompt, /全流程处理结算超时故障/u)
+      assert.match(prompt, /核对交付/u)
+      assert.match(prompt, /我全流程接管结算回调超时/u)
+      return { text: 'SKIP', tokens: 6 }
+    },
+  })
+
+  const reply = await ask(h, '帮我全流程接管结算回调偶尔超时的排查')
+  assert.equal(reply.content, assistantTurnReply)
+  const skippedTouch = await waitFor(async () => (await h.sql<{ id: string; reasons: string; meta: string }>(
+    `SELECT id, reason_codes_json AS reasons, meta_json AS meta FROM touches
+      WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, candidate.id,
+  ))[0])
+  assert.deepEqual(JSON.parse(skippedTouch.reasons), ['llm_skipped_in_turn'])
+  assert.equal(JSON.parse(skippedTouch.meta).replyMessageId, reply.id)
+  assert.equal(seenPrompts.length, 1)
+  assert.deepEqual(await audit(h), [], 'SKIP 后不得记为已提醒')
+  const assistantMessages = await h.sql<{ content: string }>("SELECT content FROM messages WHERE role = 'assistant'")
+  assert.deepEqual(assistantMessages, [{ content: assistantTurnReply }], '绝不发 P.S.、不回退模板、不把 SKIP 发给用户')
+
+  // 后续阶段收尾不再重复打扰同一条已被 SKIP 的候选
+  assert.equal((await ask(h, '这一步到这里')).content, replyText)
+  await delay(60)
+  assert.equal(seenPrompts.length, 1)
+  assert.equal((await h.sql("SELECT id FROM messages WHERE role = 'assistant'")).length, 2)
+})
+
+test('不相关事项：本轮聊 A、候选是 B 时模型正常生成口语提醒并附安全链接', async (t) => {
+  const clock = at(10, 10)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, infer: async (request) => {
+    if (request.context.message.content.includes('启动优化')) return '好的，我们先把移动端冷启动优化方案收口。'
+    return replyText
+  } })
+  bindJudge(h, new Map())
+  await h.ingest([feed('季度成本对账单', '财务补充了最新明细，请你复核', at(10, 9))], at(10, 9))
+  await h.run(h.attention.triageDue(at(10, 9, 5)))
+  await h.exec((db) => db.prepare("UPDATE loops SET source_url = ? WHERE title = '季度成本对账单'")
+    .run('https://example.test/items/cost-q4'))
+
+  const seen: string[] = []
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async ({ prompt }) => {
+      seen.push(prompt)
+      const time = prompt.match(/观测时间=([^\n]+)/u)![1]!
+      return { text: `上次看到是 ${time}，季度成本对账单财务刚补了明细，要先看一下吗？`, tokens: 20 }
+    },
+  })
+
+  const reply = await ask(h, '这一步到这里')
+  const note = await waitFor(async () => (await h.sql<{ content: string }>(`SELECT messages.content FROM touches
+    JOIN messages ON messages.id = json_extract(meta_json, '$.messageId') WHERE touches.id = ?`, `handoff_reply_${reply.id}`))[0]?.content)
+  assert.equal(seen.length, 1)
+  assert.match(note, /季度成本对账单财务刚补了明细，要先看一下吗？/u)
+  assert.match(note, /\[查看原文\]\(<https:\/\/example\.test\/items\/cost-q4>\)/u)
+})
+
+test('精确 object_key 去重：captureLoop 收编同实体 inferred 候选并继承安全链接，且元数据 key 不误伤不同事项', async (t) => {
+  let clock = at(10, 10)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, infer: async (request) => {
+    if (request.context.message.content === '接管结账任务') {
+      await request.tools.find(({ name }) => name === 'loop_capture')!.execute({
+        title: '接管结账流程修复', court: 'me',
+        objects: ['workitem:checkout-99', 'sensor:team-feed', 'sender:team-feed:alice'],
+      })
+    }
+    if (request.context.message.content === '完结另一项') {
+      await request.tools.find(({ name }) => name === 'loop_feedback')!.execute({ loop: 'F-02', action: 'done' })
+    }
+    return replyText
+  } })
+  bindJudge(h, new Map())
+  await h.ingest([
+    { ...feed('结账流程异常', '结账流程报错待跟进', at(10, 9)), sender: 'alice' },
+    { ...feed('对账报表核对', '请核对本周报表', at(10, 9, 1)), sender: 'alice' },
+  ], at(10, 9, 1))
+  await h.run(h.attention.triageDue(at(10, 9, 5)))
+  const [dupCandidate] = await h.sql<{ id: string }>("SELECT id FROM loops WHERE trust = 'inferred' AND title = '结账流程异常'")
+  const [otherCandidate] = await h.sql<{ id: string }>("SELECT id FROM loops WHERE trust = 'inferred' AND title = '对账报表核对'")
+  assert.ok(dupCandidate && otherCandidate)
+  await h.exec((db) => {
+    db.prepare('INSERT OR IGNORE INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run(dupCandidate.id, 'workitem:checkout-99')
+    db.prepare('UPDATE loops SET source_url = ? WHERE id = ?').run('https://example.test/workitem/checkout-99', dupCandidate.id)
+    db.prepare('INSERT OR IGNORE INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run(otherCandidate.id, 'workitem:other-77')
+  })
+
+  // captureLoop 建 explicit / court='me' 同实体 loop：收编重复候选、继承 source_url，且不误伤同 sensor/sender 的另一候选
+  assert.match(await askWithNote(h, '接管结账任务'), /对账报表核对/u, '重复实体候选被收编压制，同来源同发件人的另一事项正常推送')
+  const ledger = await h.run(h.attention.ledger(clock))
+  const owned = ledger.items.find(({ title }) => title === '接管结账流程修复')
+  const retired = ledger.items.find(({ id }) => id === dupCandidate.id)
+  const untouched = ledger.items.find(({ id }) => id === otherCandidate.id)
+  assert.equal(owned?.trust, 'explicit')
+  assert.equal(owned?.court, 'me')
+  assert.equal(owned?.sourceUrl, 'https://example.test/workitem/checkout-99')
+  assert.equal(retired?.state, 'dropped')
+  assert.equal(untouched?.state, 'open', 'sensor:/sender: 元数据 key 绝不能误伤同来源同发件人的不同事项')
+  assert.deepEqual(await h.sql("SELECT id FROM touches WHERE loop_id = ? AND reaction = 'drop'", dupCandidate.id), [],
+    '自动收编重复候选不计入静音习惯')
+
+  // 即使后续又出现一条同实体 object_key 的 inferred 候选，handoffPool 也直接过滤掉，只保留不同实体的候选
+  await h.exec((db) => {
+    const isoNow = clock.toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_dup_late', 'sensor:team-feed:late-99', '结账流程重复提醒', 'you', 'you', 'inferred', 'any', 'open', '待处理', 'dig-late', ?, ?)`)
+      .run(isoNow, isoNow)
+    db.prepare('INSERT INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run('loop_dup_late', 'workitem:checkout-99')
+  })
+  const poolCandidateIds = await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id))
+  assert.ok(!poolCandidateIds.includes('loop_dup_late'))
+  assert.ok(poolCandidateIds.includes(otherCandidate.id))
+
+  // 本轮 progress 刚完结的 explicit loop（state 已不再 open）携带相同实体 key 时，finishHandoffTurn 同样压制对应 inferred 候选
+  await h.run(h.attention.capture({ title: '手工核对本周报表', objects: ['workitem:report-88'] }, clock))
+  await h.exec((db) => {
+    const isoNow = clock.toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_progress_dup', 'sensor:team-feed:report-88', '报表候选重复项', 'you', 'you', 'inferred', 'any', 'open', '待核对报表', 'dig-report-88', ?, ?)`)
+      .run(isoNow, isoNow)
+    db.prepare('INSERT INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run('loop_progress_dup', 'workitem:report-88')
+  })
+  clock = at(10, 10, 10)
+  assert.equal((await ask(h, '完结另一项')).content, replyText)
+  await delay(80)
+  assert.deepEqual((await audit(h)).map(({ loopId }) => loopId), [otherCandidate.id],
+    '同实体候选被本轮 progress 精确重合规则直接压制，不再弹 P.S.')
 })

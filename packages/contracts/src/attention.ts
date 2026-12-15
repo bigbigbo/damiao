@@ -90,7 +90,7 @@ export const ReasonCode = Schema.Literals([
   'rendered_by_llm', 'quota_tray', 'render_failed_tray', 'on_demand', 'defer_escalated', 'silent_scope',
   'foreground_busy', 'shift_tray',
   'shift_whisper', 'ps_attached', 'moment_off_tray', 'muted_tray', 'cooldown_tray', 'source_quiet_tray', 'prep_ready', 'prep_failed',
-  'arrival_aligned', 'wrap_prompted', 'stale_return_reminded',
+  'arrival_aligned', 'wrap_prompted', 'stale_return_reminded', 'llm_skipped_in_turn',
   'tray_pull', 'missed_mention', 'auto_quieted', 'louder_proposed',
 ])
 export type ReasonCode = typeof ReasonCode.Type
