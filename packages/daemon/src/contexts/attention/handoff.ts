@@ -1,6 +1,6 @@
 import type { AttentionConfig, LoopLane, SwitchableMoment } from '@damiao/contracts'
 import type { Connection } from '../../platform/sqlite-store.js'
-import { isEntityObjectKey, logicalDayBounds, nextArrival, rhythmLane, safeHttpUrl, sensorKey, senderKey, threadKey } from './domain.js'
+import { digestOf, isEntityObjectKey, logicalDayBounds, nextArrival, rhythmLane, safeHttpUrl, sensorKey, senderKey, threadKey } from './domain.js'
 import { listActiveWorldFacts } from './facts.js'
 import { quietSources } from './habits.js'
 import { compactInboundText, filteredInbound } from './inbound.js'
@@ -34,9 +34,17 @@ export function inHandIds(db: Connection, now: Date): Set<string> {
     .all(now.toISOString()).map(({ id }) => id))
 }
 
+const SKIP_COOLDOWN_MS = 2 * 3_600_000
+
+/** Fact-revision fingerprint for contextual skips so new evidence or updates immediately re-open evaluation. */
+export const handoffSkipRevision = (item: Pick<HandoffItem, 'askDigest' | 'digest' | 'externalAt' | 'title'>) =>
+  digestOf([item.askDigest, item.digest, item.externalAt, item.title])
+
 /** One current external change per loop. A poll that merely re-reads the state must not restart its clock. */
 export function handoffPool(db: Connection, now: Date) {
   const iso = now.toISOString()
+  const [dayStart] = logicalDayBounds(now)
+  const skipSince = new Date(Math.max(Date.parse(dayStart), now.getTime() - SKIP_COOLDOWN_MS)).toISOString()
   const muted = quietSources(db, now)
   const rows = db.prepare<[string, string, string], HandoffItem>(`SELECT loops.id, title, lane, source_key AS sourceKey,
     CASE WHEN source_key LIKE 'focus:F-%' THEN substr(source_key, 7) ELSE loops.id END AS ref,
@@ -63,17 +71,24 @@ export function handoffPool(db: Connection, now: Date) {
     FROM loop_objects JOIN loops ON loops.id = loop_objects.loop_id
     WHERE loops.state = 'open' AND (loops.trust = 'explicit' OR loops.court = 'me')`).all()
     .map(({ object_key }) => object_key.toLowerCase()).filter(isEntityObjectKey))
+  // Truly delivered reminders stay distinct from temporary contextual skips.
   const alreadyTold = db.prepare<[string, string], { one: number }>(`SELECT 1 AS one FROM touches
     WHERE loop_id = ? AND digest = ? AND shadow = 0
-      AND (posture = 'card' OR json_extract(meta_json, '$.handoff') IS 1 OR json_extract(meta_json, '$.skipped') IS 1) LIMIT 1`)
+      AND (posture = 'card' OR json_extract(meta_json, '$.handoff') IS 1) LIMIT 1`)
+  const recentlySkippedStmt = db.prepare<[string, string, string, string], { one: number }>(`SELECT 1 AS one FROM touches
+    WHERE loop_id = ? AND shadow = 0 AND json_extract(meta_json, '$.skipped') IS 1
+      AND json_extract(meta_json, '$.skipRevision') = ? AND at >= ? AND at <= ? LIMIT 1`)
+  const recentlySkipped = (item: HandoffItem) =>
+    recentlySkippedStmt.get(item.id, handoffSkipRevision(item), skipSince, iso) !== undefined
   const visible = rows.filter(({ id, sourceKey }) => !muted.has(sourceKey?.toLowerCase() ?? '')
     && !(muted.size && keysOf(id).some((key) => muted.has(key))))
   const untold = (item: HandoffItem, digest: string) => item.toldDigest !== digest && !alreadyTold.get(item.id, digest)
   const returned = visible.filter((item) => !item.intake && item.digest && item.externalAt
-    && (!item.touchedAt || item.touchedAt < item.externalAt) && untold(item, item.digest))
+    && (!item.touchedAt || item.touchedAt < item.externalAt) && untold(item, item.digest) && !recentlySkipped(item))
   const candidates = visible.filter((item) => item.intake
-    && !(ownedEntityKeys.size && keysOf(item.id).some((key) => isEntityObjectKey(key) && ownedEntityKeys.has(key))))
-  return { returned, inHand: visible.filter(({ intake }) => !intake), candidates,
+    && !(ownedEntityKeys.size && keysOf(item.id).some((key) => isEntityObjectKey(key) && ownedEntityKeys.has(key)))
+    && !recentlySkipped(item))
+  return { returned, inHand: visible.filter(({ intake }) => !intake), candidates, recentlySkipped,
     freshCandidate: (item: HandoffItem) => untold(item, item.askDigest ?? item.digest ?? item.id) }
 }
 
@@ -118,6 +133,8 @@ export interface HandoffFacts {
   readonly prep?: string
   readonly nextStep?: string
   readonly turnContext?: HandoffTurnContext
+  /** Explicit gate for SKIP veto; defaults to true only when contextual `turnContext` is present. */
+  readonly allowSkip?: boolean
 }
 
 const baseInstructions = [
@@ -138,14 +155,13 @@ export interface HandoffRender {
 }
 
 const legacyReminder = /有新进展[，, ]*等你处理[。！!]?/gu
-const STRICT_SKIP = /^[*`"'「【(\s]*SKIP[*`"'」】)\s。.!！]*$/iu
-const PREFIXED_SKIP = /^[*`"'「【(\s]*SKIP[*`"'」】)]*(?:\s*[:：\-—\n])/iu
+const SKIP_OPEN_WRAPPERS = /^[\s*`"'‘’“”「『【《（(\[<]+/u
+const SKIP_MARKER = /^SKIP[*`"'‘’“”」』】》）)\]>]*(?:[ \t]*$|[ \t]*[。.!！:：\-—,;，；\r\n])/iu
 
-function isSkipReply(raw: string, time: string): boolean {
+function isSkipReply(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed) return false
-  if (STRICT_SKIP.test(trimmed)) return true
-  return PREFIXED_SKIP.test(trimmed) && !trimmed.includes(time)
+  return SKIP_MARKER.test(trimmed.replace(SKIP_OPEN_WRAPPERS, ''))
 }
 
 function compactTurnContext(context: HandoffTurnContext | undefined) {
@@ -165,13 +181,14 @@ function compactTurnContext(context: HandoffTurnContext | undefined) {
 
 export async function phraseHandoff(facts: HandoffFacts, moment: HandoffMoment, call: PhraseLine | undefined, signal: AbortSignal): Promise<HandoffRender> {
   const { verified } = facts
+  const currentContext = compactTurnContext(facts.turnContext)
   const canSkip = moment !== 'commitment' && moment !== 'courtSync'
+    && facts.allowSkip !== false && (facts.allowSkip === true || currentContext !== undefined)
   const instructions = canSkip ? [...baseInstructions, skipInstruction].join('\n') : baseInstructions.join('\n')
   const time = timeOf(facts.observedAt)
   const title = text(facts.title, 64)
   const summary = text((facts.summary ?? '').replace(legacyReminder, ''), 120).replace(/[。！？]+$/u, '')
   const subject = summary ? `${title && !summary.includes(title) ? `「${title}」：` : ''}${summary}` : `「${title || '这件事'}」`
-  const currentContext = compactTurnContext(facts.turnContext)
   const context = JSON.stringify({
     title: facts.title.slice(0, 160), summary: facts.summary?.slice(0, 280), prep: facts.prep?.slice(0, 480), nextStep: facts.nextStep,
     ...(currentContext ? { currentContext } : {}),
@@ -183,13 +200,13 @@ export async function phraseHandoff(facts: HandoffFacts, moment: HandoffMoment, 
     instructions, prompt, maxOutputTokens, reserve: Buffer.byteLength(instructions + prompt) + maxOutputTokens + 256,
   }, signal).catch(() => null) : null
   const raw = result && !signal.aborted && result.ok !== false && !result.budgetExhausted ? result.text : ''
-  if (canSkip && isSkipReply(raw, time)) {
+  const skipMarked = isSkipReply(raw)
+  if (canSkip && skipMarked) {
     return { text: '', renderedBy: 'llm', skipped: true, meta: { verified, hasSourceUrl: false } }
   }
   const clean = raw ? compactInboundText(withoutLinks(raw), 300) : ''
   const freshClaim = /刚.{0,6}[核查确认]/u.test(clean)
-  const llm = clean.includes(time) && clean.replace(legacyReminder, '') === clean && !/[<>\[\]`\\]/u.test(clean)
-    && !/^SKIP\b/iu.test(clean)
+  const llm = !skipMarked && !isSkipReply(clean) && clean.includes(time) && clean.replace(legacyReminder, '') === clean && !/[<>\[\]`\\]/u.test(clean)
     && (verified ? freshClaim : !freshClaim && /上次|看到|当时/u.test(clean))
     && (moment === 'courtSync' ? !/[？?]/u.test(clean) && /不用|不需要|不必|无需/u.test(clean)
       : verified || /[？?]$/u.test(clean))

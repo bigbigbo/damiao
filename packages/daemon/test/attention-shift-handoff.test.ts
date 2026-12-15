@@ -696,8 +696,14 @@ test('纯语义撞题（零共同 ID / object_key）：模型返回 SKIP 时静�
 
 test('不相关事项：本轮聊 A、候选是 B 时模型正常生成口语提醒并附安全链接', async (t) => {
   const clock = at(10, 10)
+  const topicAReply = '好的，我来全流程跟进移动端冷启动优化方案。'
   const h = await createAttentionHarness(t, '', { clock: () => clock, infer: async (request) => {
-    if (request.context.message.content.includes('启动优化')) return '好的，我们先把移动端冷启动优化方案收口。'
+    if (request.context.message.content.includes('冷启动优化')) {
+      await request.tools.find(({ name }) => name === 'loop_capture')!.execute({
+        title: '移动端冷启动优化', court: 'me',
+      })
+      return topicAReply
+    }
     return replyText
   } })
   bindJudge(h, new Map())
@@ -711,12 +717,16 @@ test('不相关事项：本轮聊 A、候选是 B 时模型正常生成口语提
     activeTurns: () => 0,
     phrase: async ({ prompt }) => {
       seen.push(prompt)
+      assert.match(prompt, /帮我跟进移动端冷启动优化方案/u)
+      assert.match(prompt, /我来全流程跟进移动端冷启动优化方案/u)
+      assert.match(prompt, /移动端冷启动优化/u)
       const time = prompt.match(/观测时间=([^\n]+)/u)![1]!
       return { text: `上次看到是 ${time}，季度成本对账单财务刚补了明细，要先看一下吗？`, tokens: 20 }
     },
   })
 
-  const reply = await ask(h, '这一步到这里')
+  const reply = await ask(h, '帮我跟进移动端冷启动优化方案')
+  assert.equal(reply.content, topicAReply)
   const note = await waitFor(async () => (await h.sql<{ content: string }>(`SELECT messages.content FROM touches
     JOIN messages ON messages.id = json_extract(meta_json, '$.messageId') WHERE touches.id = ?`, `handoff_reply_${reply.id}`))[0]?.content)
   assert.equal(seen.length, 1)
@@ -793,4 +803,134 @@ test('精确 object_key 去重：captureLoop 收编同实体 inferred 候选并�
   await delay(80)
   assert.deepEqual((await audit(h)).map(({ loopId }) => loopId), [otherCandidate.id],
     '同实体候选被本轮 progress 精确重合规则直接压制，不再弹 P.S.')
+  // 当轮 progress 压制不永久隐藏该候选；F-02 已关闭（非 open），后续无 progress 时 handoffPool 仍保留该 open 候选
+  const afterClosePool = await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id))
+  assert.ok(afterClosePool.includes('loop_progress_dup'), 'handoffPool 仅按 open loop 去重，progress 压制仅限当轮')
+})
+
+test('patrolDue 硬截止期预约投递不受 SKIP 否决，即使 phrase 返回 SKIP 仍按模板发出提醒', async (t) => {
+  const clock = at(10, 15, 30)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, withoutInference: true })
+  const { loop } = await h.run(h.attention.capture({ title: '版本封版前回归验收', court: 'you' }, at(10, 9)))
+  await h.exec((db) => {
+    upsertWorldFact(db, {
+      factKey: 'release-freeze-hard', impact: 'global', summary: '17:00 正式封版',
+      deadlineAt: iso(10, 17), expiresAt: iso(10, 19),
+    }, at(10, 9))
+  })
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    patrol: async () => ({ text: JSON.stringify({ loopId: loop.id, reason: '封版硬死线临近' }), tokens: 5 }),
+    phrase: async ({ instructions }) => {
+      assert.doesNotMatch(instructions, /\bSKIP\b/u, 'patrolDue 不向 phrase model 开放 SKIP 否决权')
+      return { text: '「SKIP」：12/10 15:30 刚核过，无需提醒', tokens: 5 }
+    },
+  })
+  const touchId = await h.run(h.attention.patrolDue(() => clock))
+  assert.ok(touchId, '硬截止期提醒绝不能被 SKIP 静默吞掉')
+  const [card] = await h.sql<{ content: string; posture: string }>(`SELECT messages.content, touches.posture
+    FROM touches JOIN messages ON messages.id = json_extract(touches.meta_json, '$.messageId')
+    WHERE touches.id = ?`, touchId)
+  assert.equal(card?.posture, 'card')
+  assert.match(card?.content ?? '', /版本封版前回归验收.*关联死线/u)
+  assert.doesNotMatch(card?.content ?? '', /SKIP/iu)
+})
+
+test('上下文 SKIP 不永久压制新证据或次日提醒，且连续 wrap 轮次不会反复落盘重复 skip touch', async (t) => {
+  let clock = at(10, 10)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, infer: () => replyText })
+  bindJudge(h, new Map())
+  await h.ingest([feed('待确认接口方案', '对方提了第一版接口建议', at(10, 9))], at(10, 9))
+  await h.run(h.attention.triageDue(at(10, 9, 5)))
+  const [candidate] = await h.sql<{ id: string }>("SELECT id FROM loops WHERE trust = 'inferred' AND title = '待确认接口方案'")
+  assert.ok(candidate)
+
+  let phraseCalls = 0
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async () => {
+      phraseCalls++
+      return { text: 'SKIP', tokens: 4 }
+    },
+  })
+
+  // 第 1 轮（10:10）被上下文 SKIP
+  assert.equal((await ask(h, '这一步到这里')).content, replyText)
+  await waitFor(async () => (await h.sql(
+    `SELECT id FROM touches WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, candidate.id,
+  ))[0])
+  assert.equal(phraseCalls, 1)
+
+  // 同修订版短期内被压制
+  clock = at(10, 10, 15)
+  assert.deepEqual(await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id)), [])
+
+  // 新外部证据到来（即便 ask_digest 未变），修订版变化立即重新开放评估
+  clock = at(10, 10, 20)
+  await h.exec((db) => db.prepare(`INSERT INTO evidence (id, object_key, loop_id, probe, level, verdict, actor_is_self, summary, digest, observed_at)
+    VALUES ('ev_new_fact', 'workitem:api-spec', ?, 'sensor_fact', 2, 'progressed', 0, '对方补充了鉴权变更', 'dig-new-fact', ?)`)
+    .run(candidate.id, clock.toISOString()))
+  assert.deepEqual(await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id)), [candidate.id],
+    '新证据到来后旧上下文 SKIP 立即失效')
+
+  // 再次 SKIP 后，跨过次日逻辑日也不会被永久饿死
+  assert.equal((await ask(h, '这一步到这里')).content, replyText)
+  await waitFor(async () => (await h.sql(
+    `SELECT id FROM touches WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, candidate.id,
+  )).length === 2 || undefined)
+  clock = at(11, 10)
+  assert.deepEqual(await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id)), [candidate.id],
+    '跨天后上下文 SKIP 过期，候选重新可见')
+
+  // 连续两轮 wrap 面对同一过夜风险：第 1 轮落 1 条 skip touch，第 2 轮直接过滤不再重复调用模型或落盘
+  clock = at(11, 18, 10)
+  const { loop: risk } = await h.run(h.attention.capture({ title: '明早截止的发布单', court: 'you', dueAt: iso(12, 9) }, at(11, 10)))
+  // 先清除候选避免 wrap 同时选入候选
+  await h.run(h.attention.updateLoop(candidate.id, { action: 'drop' }, clock))
+  const callsBeforeWrap = phraseCalls
+  assert.equal((await ask(h, '先看下进展')).content, replyText)
+  await waitFor(async () => (await h.sql(
+    `SELECT id FROM touches WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, risk.id,
+  ))[0])
+  assert.equal(phraseCalls, callsBeforeWrap + 1)
+
+  clock = at(11, 18, 20)
+  assert.equal((await ask(h, '再确认一下')).content, replyText)
+  await delay(80)
+  assert.equal(phraseCalls, callsBeforeWrap + 1, '连续 wrap 轮次不对同一过夜风险重复调用 phrase')
+  assert.equal((await h.sql(
+    `SELECT id FROM touches WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, risk.id,
+  )).length, 1, '连续 wrap 轮次不重复落盘 skip touch')
+})
+
+test('capture 拒绝空标识符实体 key 且非 open（someday）explicit loop 绝不误收编 open 候选', async (t) => {
+  const clock = at(10, 10)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, withoutInference: true })
+  await h.exec((db) => {
+    const isoNow = clock.toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, source_url, title, court, close_by, trust, lane, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_empty_key_cand', 'sensor:team-feed:empty', 'https://example.test/unrelated', '不相关候选', 'you', 'you', 'inferred', 'any', 'open', '待看', 'd-empty', ?, ?)`)
+      .run(isoNow, isoNow)
+    db.prepare('INSERT INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run('loop_empty_key_cand', 'workitem:')
+
+    db.prepare(`INSERT INTO loops (id, source_key, source_url, title, court, close_by, trust, lane, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_someday_cand', 'sensor:team-feed:someday', 'https://example.test/someday-cand', '活跃待办候选', 'you', 'you', 'inferred', 'any', 'open', '待看', 'd-someday', ?, ?)`)
+      .run(isoNow, isoNow)
+    db.prepare('INSERT INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run('loop_someday_cand', 'workitem:someday-1')
+  })
+
+  // 1) 空标识符 key `workitem:` 不应匹配、drop 或继承不相关候选的 URL
+  const { loop: emptyCaptured } = await h.run(h.attention.capture({
+    title: '新事项', court: 'me', objects: ['workitem:'],
+  }, clock))
+  assert.equal(emptyCaptured.sourceUrl, null)
+  assert.deepEqual(emptyCaptured.objectKeys, [])
+  assert.equal((await h.sql<{ state: string }>('SELECT state FROM loops WHERE id = ?', 'loop_empty_key_cand'))[0]?.state, 'open')
+
+  // 2) 更新 state = 'someday' 的 explicit loop 绝不能吞掉同实体 key 的 open 候选
+  const { loop: parked } = await h.run(h.attention.capture({ title: '以后再说的任务', court: 'you' }, clock))
+  await h.run(h.attention.updateLoop(parked.id, { action: 'someday' }, clock))
+  await h.run(h.attention.capture({ loopId: parked.id, title: '以后再说的任务（补充对象）', objects: ['workitem:someday-1'] }, clock))
+  assert.equal((await h.sql<{ state: string }>('SELECT state FROM loops WHERE id = ?', 'loop_someday_cand'))[0]?.state, 'open',
+    'someday explicit loop 绝不能收编 open 传感器候选')
 })

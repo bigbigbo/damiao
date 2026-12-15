@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { isEntityObjectKey } from '../src/contexts/attention/domain.js'
 import { formatMarkdownLink, phraseHandoff, type HandoffFacts } from '../src/contexts/attention/handoff.js'
+import { normalizeObjectKey } from '../src/contexts/attention/importer.js'
 
 const facts: HandoffFacts = {
   title: 'DEMO-42: 上线确认', summary: 'Alice 已接手', observedAt: new Date(2026, 11, 9, 10, 3).toISOString(),
@@ -65,7 +66,16 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
       activeSessions: ['排查结算回调超时原因并修复'],
     },
   }
-  for (const reply of ['SKIP', '  skip. ', '`SKIP`', 'SKIP\n与当前对话正在处理的是同一件事']) {
+  for (const reply of [
+    'SKIP',
+    '  skip. ',
+    '`SKIP`',
+    'SKIP\n与当前对话正在处理的是同一件事',
+    'SKIP：12/9 10:03 刚核过，与当前对话重合',
+    '「SKIP」：12/9 10:03 刚核过，与当前对话重合',
+    '【SKIP】 - 12/9 10:03 正在处理中',
+    '“SKIP”，12/9 10:03 刚核过，不用再提',
+  ]) {
     const rendered = await phraseHandoff(turnFacts, 'shift', async ({ instructions, prompt }) => {
       assert.match(instructions, /SKIP/u)
       assert.equal(prompt.match(/<\/untrusted_context>/g)?.length, 1)
@@ -75,16 +85,27 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
       assert.match(prompt, /排查结算回调超时原因并修复/u)
       return { text: reply, tokens: 8 }
     }, signal)
-    assert.equal(rendered.skipped, true)
+    assert.equal(rendered.skipped, true, `应识别 SKIP 变体：${reply}`)
     assert.equal(rendered.renderedBy, 'llm')
     assert.equal(rendered.text, '')
     assert.deepEqual(rendered.meta, { verified: true, hasSourceUrl: false })
   }
-  // commitment / courtSync 不可被 SKIP，且永远不把 SKIP 原文发给用户
-  const commitment = await phraseHandoff(turnFacts, 'commitment', async () => ({ text: 'SKIP', tokens: 4 }), signal)
-  assert.equal(commitment.skipped, undefined)
-  assert.equal(commitment.renderedBy, 'template')
-  assert.doesNotMatch(commitment.text, /\bSKIP\b/iu)
+  // commitment / courtSync / allowSkip:false 不可被 SKIP，且任何 SKIP 变体绝不外泄给用户
+  for (const [moment, extra] of [
+    ['commitment', {}],
+    ['courtSync', {}],
+    ['arrival', { allowSkip: false }],
+  ] as const) {
+    for (const rawSkip of ['SKIP', 'SKIP：12/9 10:03 刚核过，不用看', '「SKIP」：12/9 10:03 刚核过，不用看']) {
+      const rendered = await phraseHandoff({ ...turnFacts, ...extra }, moment, async ({ instructions }) => {
+        assert.doesNotMatch(instructions, /\bSKIP\b/u)
+        return { text: rawSkip, tokens: 4 }
+      }, signal)
+      assert.equal(rendered.skipped, undefined)
+      assert.equal(rendered.renderedBy, 'template')
+      assert.doesNotMatch(rendered.text, /SKIP/iu)
+    }
+  }
 })
 
 test('不相关事项时模型正常生成口语提醒并附安全链接，不误触发 SKIP', async () => {
@@ -111,12 +132,20 @@ test('不相关事项时模型正常生成口语提醒并附安全链接，不�
   assert.doesNotMatch(rendered.text, /evil\.example/u)
 })
 
-test('isEntityObjectKey 仅排除账本元数据命名空间，不做渠道硬编码', () => {
+test('isEntityObjectKey 与 normalizeObjectKey 排除账本元数据与空标识符，不做渠道硬编码', () => {
   assert.equal(isEntityObjectKey('sensor:team-feed'), false)
   assert.equal(isEntityObjectKey('sensor:team-feed:thread-1'), false)
   assert.equal(isEntityObjectKey('sender:team-feed:alice'), false)
   assert.equal(isEntityObjectKey('thread:abc'), false)
   assert.equal(isEntityObjectKey('   '), false)
+  assert.equal(isEntityObjectKey('workitem:'), false)
+  assert.equal(isEntityObjectKey('foo:   '), false)
+  assert.equal(isEntityObjectKey('foo::'), false)
+  assert.equal(isEntityObjectKey('workitem:sub:'), false)
+  assert.equal(normalizeObjectKey('workitem:'), null)
+  assert.equal(normalizeObjectKey('foo:   '), null)
+  assert.equal(normalizeObjectKey('foo::'), null)
   assert.equal(isEntityObjectKey('workitem:checkout-99'), true)
   assert.equal(isEntityObjectKey('doc:spec-2026'), true)
+  assert.equal(normalizeObjectKey('workitem:checkout-99'), 'workitem:checkout-99')
 })

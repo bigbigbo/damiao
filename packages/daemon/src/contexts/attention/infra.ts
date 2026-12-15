@@ -61,7 +61,7 @@ import {
   type ClassifyCase, type FrozenBatch, type JudgeDelivery,
 } from './judge.js'
 import { compactInboundText, deskActivity, filteredInbound, inboundOf, rescueInbound } from './inbound.js'
-import { arrivalLines, handoffDigest, handoffPool, inHandIds, momentEnabled, overnightRisks, phraseHandoff, wrapLines,
+import { arrivalLines, handoffDigest, handoffPool, handoffSkipRevision, inHandIds, momentEnabled, overnightRisks, phraseHandoff, wrapLines,
   type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender, type HandoffTurnContext } from './handoff.js'
 
 export { readAttentionConfig } from './config.js'
@@ -224,6 +224,7 @@ const circuitOpen = (db: Connection, kind: ProbeKind | null) => kind !== null &&
 interface TouchMeta {
   readonly handoff?: true
   readonly skipped?: true
+  readonly skipRevision?: string
   readonly staleReturn?: true
   readonly replyMessageId?: MessageId
   readonly courtObserved?: LoopCourt
@@ -1284,9 +1285,12 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
 
           const pool = handoffPool(db, now)
           const turnTexts = [...lines, reply].map((text) => ({ text, normalized: normalizeText(text) }))
+          // Current-turn only: suppress inferred candidates sharing an entity key with any loop
+          // touched/closed/updated in this turn's `progress` (while `handoffPool` strictly checks `state = 'open'`).
           const progressEntityKeys = progress.size > 0
-            ? new Set(db.prepare<[string], { object_key: string }>(`SELECT DISTINCT object_key FROM loop_objects
-                WHERE loop_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...progress]))
+            ? new Set(db.prepare<[string], { object_key: string }>(`SELECT DISTINCT loop_objects.object_key
+                FROM loop_objects JOIN loops ON loops.id = loop_objects.loop_id
+                WHERE loop_objects.loop_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...progress]))
                 .map(({ object_key }) => object_key.toLowerCase()).filter(isEntityObjectKey))
             : new Set<string>()
           const loopObjects = progressEntityKeys.size > 0
@@ -1307,7 +1311,8 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           }
           if (wrap && (bye || !handedOff && !phaseDone)) {
             const enabled = current.moments.wrap.work || current.moments.wrap.personal
-            const risks = overnightRisks(pool.inHand.filter((item) => momentEnabled(current, 'wrap', item.lane) && !alreadyInTurn(item)), now, current.arrivalHour)
+            const risks = overnightRisks(pool.inHand.filter((item) => momentEnabled(current, 'wrap', item.lane)
+              && !alreadyInTurn(item) && !pool.recentlySkipped(item)), now, current.arrivalHour)
             const candidates = pool.candidates.filter((item) => momentEnabled(current, 'wrap', item.lane) && !alreadyInTurn(item)
               && pool.freshCandidate(item)).slice(0, 2)
             const note = finish('wrap', [...risks, ...candidates], wrapLines(db, now, dayStart, enabled))
@@ -1387,7 +1392,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               insertTouch(tx.db, {
                 at, loopId: item.id, moment, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
                 digest: handoffDigest(item), renderedBy: line.renderedBy,
-                meta: { ...line.meta, skipped: true, title: item.title, replyMessageId },
+                meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(item), title: item.title, replyMessageId },
               })
             }
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
@@ -1441,7 +1446,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           if (line.skipped) {
             insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
               digest: handoffDigest(top), renderedBy: line.renderedBy,
-              meta: { ...line.meta, skipped: true, title: top.title } })
+              meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(top), title: top.title } })
             return null
           }
           const message = postAssistantMessage(tx, null, line.text, [], { quiet: true })
@@ -2185,11 +2190,12 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         const original = booking.candidates.find(({ id }) => id === ruling.loopId)
         const checked = yield* verifyBeforeDelivery(ruling.loopId, clock(), current)
         if (!original || !checked || checked.done || checked.state !== 'open' || checked.court !== original.court) return null
+        // Booked patrol / hard-deadline deliveries are outside the phrase model's SKIP veto.
         const line = yield* express({
           ...checked.facts,
+          allowSkip: false,
           ...(worldDeadlineAt && { summary: `${checked.facts.summary ? `${checked.facts.summary}；` : ''}关联死线为 ${localWorldDeadline(worldDeadlineAt)}` }),
         }, 'arrival')
-        if (line.skipped) return null
         const latestConfig = yield* config
         const delivery = yield* locked(orDie(store.write((tx) => {
           const now = clock()
@@ -2439,8 +2445,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const { outcome } = observe(tx.db, before, dry.observation, now, silent)
             if (outcome?.reason !== 'jit_court_moved') broadcastAutoClose(tx, before, readLoop(tx.db, id))
           }
+          const captured = readLoop(tx.db, id)!
           const entityKeys = keys.filter(isEntityObjectKey)
-          if ((!existing || existing.trust === 'explicit') && entityKeys.length > 0) {
+          if (captured.state === 'open' && captured.trust === 'explicit' && entityKeys.length > 0) {
             const duplicates = tx.db.prepare<[string, string], { id: string; sourceUrl: string | null }>(`SELECT DISTINCT loops.id, loops.source_url AS sourceUrl
               FROM loops JOIN loop_objects ON loop_objects.loop_id = loops.id
               WHERE loops.id <> ? AND loops.state = 'open' AND loops.trust = 'inferred' AND loops.source_key LIKE 'sensor:%' AND loops.engaged_at IS NULL

@@ -341,10 +341,11 @@ export const senderKey = (source: string, sender: string) => `sender:${encodeURI
 export const threadKey = (source: string, threadId: string) => `${sensorKey(source)}:${encodeURIComponent(threadId)}`
 
 const LEDGER_METADATA_KEY = /^(?:sensor|sender|thread):/i
-/** Pure ledger-internal metadata keys (`sensor:*`, `sender:*`, `thread:*`) are not business entities. */
+const VALID_ENTITY_KEY = /^[a-z][\w-]*:.*[^:\s]$/i
+/** Pure ledger-internal metadata keys (`sensor:*`, `sender:*`, `thread:*`) and empty-id keys are not business entities. */
 export const isEntityObjectKey = (key: string): boolean => {
   const value = key.trim()
-  return value.length > 0 && !LEDGER_METADATA_KEY.test(value)
+  return VALID_ENTITY_KEY.test(value) && !LEDGER_METADATA_KEY.test(value)
 }
 
 export interface LoopView {
