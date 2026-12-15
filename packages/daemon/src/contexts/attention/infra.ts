@@ -62,7 +62,7 @@ import {
 } from './judge.js'
 import { compactInboundText, deskActivity, filteredInbound, inboundOf, rescueInbound } from './inbound.js'
 import {
-  arrivalLines, handoffDigest, handoffPool, hasFreshProbe, inHandIds, latestDeliveryEvidence, momentEnabled,
+  arrivalExtras, handoffDigest, handoffPool, hasFreshProbe, inHandIds, latestDeliveryEvidence, momentEnabled,
   overnightRisks, pendingCompletion, phraseHandoff, resolveDeliveryFacts, VERIFY_CACHE_MS, wrapLines,
   type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender, type HandoffTurnContext,
 } from './handoff.js'
@@ -228,7 +228,7 @@ interface TouchMeta {
   readonly skipped?: true
   readonly skipRevision?: string
   readonly arrivalMarker?: string
-  readonly extraLines?: readonly string[]
+  readonly extraFactKeys?: readonly string[]
   readonly staleReturn?: true
   readonly replyMessageId?: MessageId
   readonly courtObserved?: LoopCourt
@@ -1102,6 +1102,7 @@ interface TurnHandoffPlan {
   readonly pending: string | null
   readonly items: readonly HandoffItem[]
   readonly extras: readonly string[]
+  readonly extraFactKeys?: readonly string[]
 }
 
 export interface AttentionServiceShape {
@@ -1291,9 +1292,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             return turnTexts.some(({ text, normalized }) => matchesTitle(text, normalized) || matchesRef.test(text))
           }
           const freshReturns = pool.returned.filter((item) => !alreadyInTurn(item))
-          const finish = (moment: TurnMoment, items: HandoffItem[], extras: string[] = []): TurnHandoffPlan | null => {
+          const finish = (moment: TurnMoment, items: HandoffItem[], extras: readonly string[] = [], extraFactKeys?: readonly string[]): TurnHandoffPlan | null => {
             if (!items.length && !extras.length) return null
-            return { moment, items, extras, pending: returned ? pending : null,
+            return { moment, items, extras: [...extras], ...(extraFactKeys?.length ? { extraFactKeys } : {}), pending: returned ? pending : null,
               marker: moment === 'arrival' ? arrivalId : moment === 'wrap' ? wrapId : null }
           }
           if (wrap && (bye || !handedOff && !phaseDone)) {
@@ -1312,14 +1313,13 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               && pool.freshCandidate(item))
             const alreadyAligned = db.prepare(`SELECT 1 FROM touches WHERE id LIKE 'handoff_arrival_%' AND at >= ? LIMIT 1`).get(dayStart)
             if (alreadyAligned && !returned.length && !candidates.length) return null
-            const publishedExtras = new Set(db.prepare<[string], { extras: string }>(`SELECT json_extract(meta_json, '$.extraLines') AS extras
+            const publishedFactKeys = new Set(db.prepare<[string], { keys: string }>(`SELECT json_extract(meta_json, '$.extraFactKeys') AS keys
               FROM touches WHERE id LIKE 'handoff_arrival_extra_%' AND json_extract(meta_json, '$.arrivalMarker') = ?`)
-              .all(arrivalId).flatMap(({ extras }) => {
-                try { return JSON.parse(extras) as string[] } catch { return [] }
+              .all(arrivalId).flatMap(({ keys }) => {
+                try { return JSON.parse(keys) as string[] } catch { return [] }
               }))
-            const extras = arrivalLines(db, now, current.moments.arrival.work || current.moments.arrival.personal)
-              .filter((line) => !publishedExtras.has(line))
-            return finish('arrival', [...returned, ...candidates.slice(0, 1)], extras)
+            const extras = arrivalExtras(db, now, current.moments.arrival.work || current.moments.arrival.personal, publishedFactKeys)
+            return finish('arrival', [...returned, ...candidates.slice(0, 1)], extras.lines, extras.factKeys)
           }
           if (!handedOff && !phaseDone) return null
           const moment = handedOff ? 'shift' : 'ps'
@@ -1329,13 +1329,37 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               && momentEnabled(current, moment, item.lane) && pool.freshCandidate(item)) : undefined)
           return top ? finish(moment, [top]) : null
         }
+        const stalePendingArrival = (db: Connection, current: AttentionConfig, now: Date): { readonly marker: string; readonly pending: string | null } | null => {
+          if (source.threadId !== null || source.role !== 'user' || current.mutedUntil && Date.parse(current.mutedUntil) > +now) return null
+          const lines = [source.content, ...phaseTexts]
+          if (lines.some(saidGoodbye) || lines.some(saidPhaseDone) || inWrapWindow(now, current.wrapHour)) return null
+          const after = progress.size ? inHandIds(db, now) : null
+          const handedOff = newHandoff || Boolean(db.prepare(`SELECT 1 FROM herdr_sessions WHERE origin_message_id = ?
+            AND thread_id IS NULL AND status <> 'cancelled' AND needs_attention = 0 LIMIT 1`).get(source.id))
+            || db.prepare(`SELECT 1 FROM touches WHERE rowid > ? AND moment = 'shift' AND posture IN ('quiet', 'silent_close')
+              AND json_extract(meta_json, '$.state') IS NOT NULL LIMIT 1`).get(start.shiftCursor) !== undefined
+            || after !== null && [...progress].some((id) => start.inHand.has(id) && !after.has(id))
+          if (handedOff) return null
+          const day = logicalDay(now)
+          const [dayStart] = logicalDayBounds(now)
+          const pending = db.prepare<[], { at: string | null }>('SELECT return_pending_since AS at FROM proactive_presence WHERE id = 1').get()!.at
+          const returned = pending !== null && pending >= dayStart && pending <= now.toISOString()
+          const arrivalId = `handoff_arrival_${returned ? digestOf(pending) : day}`
+          if (db.prepare('SELECT 1 FROM touches WHERE id = ?').get(arrivalId)) return null
+          const hasPending = db.prepare<[string], { one: number }>(`SELECT 1 AS one FROM touches
+            WHERE json_extract(meta_json, '$.arrivalMarker') = ? LIMIT 1`).get(arrivalId)
+          return hasPending ? { marker: arrivalId, pending: returned ? pending : null } : null
+        }
         // Serialize only background notes, so the next turn picks again before spending on expression.
         return background(handoffQueue.withPermit(Effect.gen(function* () {
           const current = yield* config
           const now = liveClock()
           const selected = yield* orDie(store.read((db) => {
             const planned = plan(db, current, now)
-            if (!planned) return null
+            if (!planned) {
+              const emptyArrival = stalePendingArrival(db, current, now)
+              return emptyArrival ? { planned: null, emptyArrival } : null
+            }
             const userMessage = compactInboundText([source.content, ...phaseTexts].join(' '), 240)
             const assistantReply = compactInboundText(reply, 320)
             const turnContext: HandoffTurnContext = {
@@ -1346,6 +1370,20 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             return { planned, turnContext }
           }))
           if (!selected) return
+          if (!selected.planned) {
+            const latest = yield* config
+            yield* orDie(store.write((tx) => {
+              const at = liveClock()
+              if (plan(tx.db, latest, at)) return
+              const emptyArrival = stalePendingArrival(tx.db, latest, at)
+              if (!emptyArrival) return
+              if (emptyArrival.pending) {
+                tx.db.prepare('UPDATE proactive_presence SET return_pending_since = NULL WHERE id = 1 AND return_pending_since = ?').run(emptyArrival.pending)
+              }
+              insertTouch(tx.db, { id: emptyArrival.marker, at, loopId: null, moment: 'arrival', posture: 'quiet', reasonCodes: [], meta: { replyMessageId } })
+            }))
+            return
+          }
           const { planned: initialPlan, turnContext } = selected
           const rendered = yield* Effect.forEach(initialPlan.items, (item) => Effect.gen(function* () {
             const verified = yield* verifyBeforeDelivery(item.id, now, current)
@@ -1401,6 +1439,14 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                 meta: { ...line.meta, skipped: true, skipRevision, title: item.title, replyMessageId },
               })
             }
+            const markArrivalPending = (marker: string | null) => {
+              if (!marker) return
+              const pendingMarker = `handoff_arrival_pending_${digestOf(marker)}`
+              if (!tx.db.prepare('SELECT 1 FROM touches WHERE id = ?').get(pendingMarker)) {
+                insertTouch(tx.db, { id: pendingMarker, at, loopId: null, moment: 'arrival', posture: 'quiet', reasonCodes: [],
+                  meta: { arrivalMarker: marker, replyMessageId } })
+              }
+            }
             const allItemsSettled = notes.length + skipped.length === planned.items.length
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
             if (!text) {
@@ -1408,13 +1454,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                 if (allItemsSettled) {
                   clearPending(planned.pending)
                   finalizeUnfinishedArrival(planned.marker)
-                } else if (!planned.pending && planned.marker) {
+                } else if (!planned.pending) {
                   // Preserve firstAtDesk arrival eligibility across the next turn when unsettled items remain.
-                  const pendingMarker = `handoff_arrival_pending_${digestOf(planned.marker)}`
-                  if (!tx.db.prepare('SELECT 1 FROM touches WHERE id = ?').get(pendingMarker)) {
-                    insertTouch(tx.db, { id: pendingMarker, at, loopId: null, moment, posture: 'quiet', reasonCodes: [],
-                      meta: { arrivalMarker: planned.marker, replyMessageId } })
-                  }
+                  markArrivalPending(planned.marker)
                 }
               }
               return []
@@ -1431,7 +1473,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             // Mark an arrival complete and consume return_pending_since only after every item in the recomputed plan settled.
             const completeMarker = planned.marker && (moment !== 'arrival' || allItemsSettled) ? planned.marker : null
             const extraMarker = !completeMarker && moment === 'arrival' && planned.marker && planned.extras.length
-              ? `handoff_arrival_extra_${digestOf([planned.marker, ...planned.extras])}` : null
+              ? `handoff_arrival_extra_${digestOf([planned.marker, ...(planned.extraFactKeys ?? []), ...planned.extras])}` : null
             for (const id of [`handoff_reply_${replyMessageId}`, completeMarker, extraMarker]) if (id) {
               const extraOnly = (id === completeMarker || id === extraMarker) && !notes.length
               insertTouch(tx.db, {
@@ -1440,9 +1482,12 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                 meta: {
                   messageId: message.id, replyMessageId,
                   ...(extraOnly && { handoff: true as const }),
-                  ...(id === extraMarker && { arrivalMarker: planned.marker!, extraLines: [...planned.extras] }),
+                  ...(id === extraMarker && { arrivalMarker: planned.marker!, extraFactKeys: [...(planned.extraFactKeys ?? [])] }),
                 },
               })
+            }
+            if (moment === 'arrival' && !allItemsSettled && !extraMarker && !planned.pending) {
+              markArrivalPending(planned.marker)
             }
             if (moment !== 'arrival' || allItemsSettled) clearPending(planned.pending)
             ledgerChanged(tx, 'return')

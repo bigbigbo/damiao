@@ -352,15 +352,28 @@ export async function phraseHandoff(facts: HandoffFacts, moment: HandoffMoment, 
     renderedBy: llm ? 'llm' : 'template', meta: { verified, hasSourceUrl: link !== null } }
 }
 
-export function arrivalLines(db: Connection, now: Date, includeFacts: boolean): string[] {
+export interface ArrivalExtras {
+  readonly lines: readonly string[]
+  readonly factKeys: readonly string[]
+}
+
+const arrivalFactKey = (fact: { readonly id: string; readonly summary: string; readonly deadlineAt: string | null; readonly expiresAt: string }) =>
+  digestOf([fact.id, fact.summary, fact.deadlineAt, fact.expiresAt])
+
+export function arrivalExtras(db: Connection, now: Date, includeFacts: boolean, excludeFactKeys?: ReadonlySet<string>): ArrivalExtras {
   const end = Date.parse(logicalDayBounds(now)[1])
   const facts = includeFacts ? listActiveWorldFacts(db, now).filter((fact) => {
     const edge = Date.parse(fact.deadlineAt ?? fact.expiresAt)
-    return fact.impact === 'global' && edge > +now && edge < end
+    return fact.impact === 'global' && edge > +now && edge < end && !excludeFactKeys?.has(arrivalFactKey(fact))
   }).slice(0, 2) : []
-  return [
-    ...(facts.length ? [`今天的安排留意${facts.map(({ summary }) => `「${text(summary)}」`).join('、')}。`] : []),
-  ]
+  return {
+    lines: facts.length ? [`今天的安排留意${facts.map(({ summary }) => `「${text(summary)}」`).join('、')}。`] : [],
+    factKeys: facts.map(arrivalFactKey),
+  }
+}
+
+export function arrivalLines(db: Connection, now: Date, includeFacts: boolean): string[] {
+  return [...arrivalExtras(db, now, includeFacts).lines]
 }
 
 export function overnightRisks(items: HandoffItem[], now: Date, arrivalHour: number): HandoffItem[] {
