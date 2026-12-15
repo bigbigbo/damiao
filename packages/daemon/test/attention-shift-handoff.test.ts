@@ -989,3 +989,128 @@ test('归来异步 phrasing 候选 A 期间候选 B 反超且 A 返回 SKIP 时�
   assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'), [{ pending: null }])
   assert.equal(calls.length, 2)
 })
+
+test('定时文件探针复核把摘要从传感器报告切换为探针结果时，旧 SKIP 冷却立即失效', async (t) => {
+  let clock = at(10, 9)
+  let fileReadable = true
+  const h = await createAttentionHarness(t, '', {
+    clock: () => clock,
+    probes: {
+      readFile: async (path) => {
+        assert.equal(path, '/tmp/release-ready.txt')
+        if (!fileReadable) throw new Error('temporary read failure')
+        return 'STILL_PENDING'
+      },
+    },
+    infer: () => replyText,
+  })
+  const { loop } = await h.run(h.attention.capture({
+    title: '明早封版检查文件', court: 'you', dueAt: iso(11, 9),
+    probe: { kind: 'file', args: { path: '/tmp/release-ready.txt', contains: 'READY' } },
+  }, clock))
+  // 传感器在 10:30 上报了更新的说明（比 09:00 探针观测更新）
+  clock = at(10, 10, 30)
+  await h.run(h.attention.ingestSignals([{
+    objectKey: 'file:/tmp/release-ready.txt', probe: 'sensor_fact', level: 2, verdict: 'progressed',
+    summary: '传感器提示文件尚未更新', actor: 'Alice', observedAt: clock.toISOString(),
+  }], clock))
+  // 18:10 进入 wrap，此时文件探针短暂不可读，phrasing 看到的是传感器摘要并返回 SKIP
+  fileReadable = false
+  clock = at(10, 18, 10)
+  const seenPrompts: string[] = []
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async ({ prompt }) => {
+      seenPrompts.push(prompt)
+      if (prompt.includes('传感器提示文件尚未更新')) return { text: 'SKIP', tokens: 4 }
+      const time = prompt.match(/观测时间=([^\n]+)/u)![1]!
+      return { text: `刚核过（${time}），明早封版检查文件仍未出现 READY，今晚要先看一下这件吗？`, tokens: 18 }
+    },
+  })
+  assert.equal((await ask(h, '先看下进展')).content, replyText)
+  await waitFor(async () => (await h.sql(
+    `SELECT id FROM touches WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, loop.id,
+  ))[0])
+  assert.equal(seenPrompts.length, 1)
+  assert.match(seenPrompts[0]!, /传感器提示文件尚未更新/u)
+
+  // 18:12 未复核前仍受旧 SKIP 冷却压制
+  clock = at(10, 18, 12)
+  assert.equal(await h.exec((db) => {
+    const pool = handoffPool(db, clock)
+    const item = pool.inHand.find(({ id }) => id === loop.id)!
+    return pool.recentlySkipped(item)
+  }), true)
+
+  // 18:21 退避窗结束后，定时探针复核恢复可读并读到与初始相同的未就绪状态（不新增通用 evidence 行，但切换为 bound probe 结果）
+  fileReadable = true
+  clock = at(10, 18, 21)
+  await h.run(h.attention.verifyDue(clock))
+  // 无论在探针缓存内（18:21）还是缓存过期后（18:23），旧 SKIP 冷却都已立即失效
+  for (const checkAt of [at(10, 18, 21), at(10, 18, 23)]) {
+    assert.equal(await h.exec((db) => {
+      const pool = handoffPool(db, checkAt)
+      const item = pool.inHand.find(({ id }) => id === loop.id)!
+      return pool.recentlySkipped(item)
+    }), false, 'bound probe 结果生效后旧 SKIP 冷却必须失效')
+  }
+  clock = at(10, 18, 23)
+  const wrapNote = await askWithNote(h, '再确认下今晚收口')
+  assert.match(wrapNote, /明早封版检查文件仍未出现 READY/u)
+  assert.equal(seenPrompts.length, 2)
+  assert.doesNotMatch(seenPrompts[1]!, /传感器提示文件尚未更新/u)
+})
+
+test('归来并发反超叠加全局态势 extra 时，局部发布 extra 不提前消费归来，下一轮送达 B 且不重复发 extra', { timeout: 10_000 }, async (t) => {
+  const clock = at(10, 13)
+  let enter!: () => void
+  let release!: () => void
+  const entered = new Promise<void>((resolve) => { enter = resolve })
+  const resume = new Promise<void>((resolve) => { release = resolve })
+  t.after(release)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, infer: () => replyText })
+  await h.exec((db) => {
+    const isoAt = at(10, 11).toISOString()
+    upsertWorldFact(db, todayFact, clock)
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, blocking, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_arrival_extra_a', 'sensor:team-feed:ea', '普通候选甲', 'you', 'you', 'inferred', 'work', 0, 'open', '甲件待确认', 'dig-ea', ?, ?)`)
+      .run(isoAt, isoAt)
+    db.prepare('UPDATE proactive_presence SET return_pending_since = ? WHERE id = 1').run(clock.toISOString())
+  })
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async ({ prompt }) => {
+      if (prompt.includes('普通候选甲')) {
+        enter()
+        await resume
+        return { text: 'SKIP', tokens: 4 }
+      }
+      const time = prompt.match(/观测时间=([^\n]+)/u)![1]!
+      return { text: `上次看到是 ${time}，紧急候选乙卡着上线，要先看一下吗？`, tokens: 16 }
+    },
+  })
+
+  // 第 1 轮：异步 phrasing A 期间 B 反超且 A 返回 SKIP，仅先发布全局态势 extra
+  const firstReply = await ask(h, '回到工作台')
+  assert.equal(firstReply.content, replyText)
+  await entered
+  await h.exec((db) => {
+    const isoAt = at(10, 12).toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, blocking, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_arrival_extra_b', 'sensor:team-feed:eb', '紧急候选乙', 'you', 'you', 'inferred', 'work', 1, 'open', '乙件阻塞上线', 'dig-eb', ?, ?)`)
+      .run(isoAt, isoAt)
+  })
+  release()
+  const extraNote = await waitFor(async () => (await h.sql<{ content: string }>(`SELECT messages.content FROM touches
+    JOIN messages ON messages.id = json_extract(meta_json, '$.messageId') WHERE touches.id = ?`, `handoff_reply_${firstReply.id}`))[0]?.content)
+  assert.equal(extraNote, '今天的安排留意「今天 17:00 封版」。')
+  // B 尚未结算，绝不能提前清理 return_pending_since
+  assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'),
+    [{ pending: clock.toISOString() }])
+
+  // 第 2 轮普通对话：继续送达 B，不再重复发已发过的 extra，且全部结算后清理 return_pending_since
+  const secondNote = await askWithNote(h, '继续聊今天的工作')
+  assert.match(secondNote, /紧急候选乙卡着上线/u)
+  assert.doesNotMatch(secondNote, /今天 17:00 封版/u, '已发布的 extra 绝不能在下一轮重复推送')
+  assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'), [{ pending: null }])
+})

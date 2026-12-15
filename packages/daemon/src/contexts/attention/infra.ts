@@ -40,7 +40,7 @@ import { normalizeObjectKey, planFocusImport, projectOf, type LoopDraft } from '
 import {
   emptyHint, INTERRUPTED_HINT, publicOnboarding, readOnboarding, scanLocal, writeOnboarding, type OnboardingState,
 } from './onboarding.js'
-import { cleanPrep, prepFacts, prepForDigest, prepRequest, prepsByLoop } from './prep.js'
+import { cleanPrep, prepFacts, prepRequest, prepsByLoop } from './prep.js'
 import { bindSourceProbe, sourceProbeEligibleSql } from './probe-binding.js'
 import { dryRunProbe, inferProbeFromObjectKeys, runProbe, sensorProbeArgs, type ProbeCommand, type ProbeDeps } from './probes/index.js'
 import { jiraProbeKind } from './probes/kinds.js'
@@ -61,15 +61,17 @@ import {
   type ClassifyCase, type FrozenBatch, type JudgeDelivery,
 } from './judge.js'
 import { compactInboundText, deskActivity, filteredInbound, inboundOf, rescueInbound } from './inbound.js'
-import { arrivalLines, handoffDigest, handoffPool, handoffSkipRevision, inHandIds, momentEnabled, overnightRisks, phraseHandoff, wrapLines,
-  type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender, type HandoffTurnContext } from './handoff.js'
+import {
+  arrivalLines, handoffDigest, handoffPool, hasFreshProbe, inHandIds, latestDeliveryEvidence, momentEnabled,
+  overnightRisks, pendingCompletion, phraseHandoff, resolveDeliveryFacts, VERIFY_CACHE_MS, wrapLines,
+  type HandoffFacts, type HandoffItem, type HandoffMoment, type HandoffRender, type HandoffTurnContext,
+} from './handoff.js'
 
 export { readAttentionConfig } from './config.js'
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 const STALE_RETURN_COOLDOWN_MS = 2 * HOUR
-const VERIFY_CACHE_MS = 60_000
 const DELIVERY_TIMEOUT_MS = 5_000
 const PROMPT_INDEX_SIZE = 12
 /** Tray actions that take a loop on; only these count as "tell me sooner". */
@@ -225,6 +227,8 @@ interface TouchMeta {
   readonly handoff?: true
   readonly skipped?: true
   readonly skipRevision?: string
+  readonly arrivalMarker?: string
+  readonly extraLines?: readonly string[]
   readonly staleReturn?: true
   readonly replyMessageId?: MessageId
   readonly courtObserved?: LoopCourt
@@ -441,26 +445,6 @@ function disputedByRevert(db: Connection, loopId: string, observation: Observati
 
 type ProbeResult = { readonly ok: true; readonly observation: Observation } | { readonly ok: false; readonly reason: string }
 
-function latestDeliveryEvidence(db: Connection, id: string, target?: ProbeArgs) {
-  const params = target ? [id, target.kind, probeTargetKey(target)] : [id]
-  return db.prepare<string[], {
-    seq: number; summary: string; observedAt: string; digest: string; verdict: EvidenceVerdict; probe: string; objectKey: string
-  }>(`SELECT rowid AS seq, summary, observed_at AS observedAt, digest, verdict, probe, object_key AS objectKey FROM evidence
-    WHERE loop_id = ? AND level >= 1 ${target ? 'AND probe = ? AND object_key = ?' : ''}
-    ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(...params)
-}
-
-/** A first-hand completion on the probe's own object is a request for E3, not permission to claim completion. */
-function pendingCompletion(db: Connection, row: LoopRow): boolean {
-  const args = probeArgsOf(row)
-  if (!args) return false
-  const fact = db.prepare<[string, string], { verdict: EvidenceVerdict; observedAt: string }>(`SELECT verdict, observed_at AS observedAt
-    FROM evidence WHERE loop_id = ? AND object_key = ? AND probe = 'sensor_fact' AND level >= 2
-    ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(row.id, probeTargetKey(args))
-  return fact?.verdict === 'done' && (!row.last_verified_at || fact.observedAt > row.last_verified_at
-    || fact.observedAt === row.last_verified_at && row.next_verify_at !== null && row.next_verify_at <= row.last_verified_at)
-}
-
 function deliveryRevision(db: Connection, row: LoopRow) {
   const target = probeArgsOf(row)
   return JSON.stringify([row.state, row.court, row.title, row.ask_digest, row.ask_line, row.surface_after, row.due_at, row.source_url,
@@ -470,6 +454,7 @@ function deliveryRevision(db: Connection, row: LoopRow) {
 
 interface DeliveryCheck {
   readonly revision: string
+  readonly skipRevision: string
   readonly court: LoopCourt
   readonly state: LoopState
   readonly done: boolean
@@ -1325,8 +1310,14 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               && pool.freshCandidate(item))
             const alreadyAligned = db.prepare(`SELECT 1 FROM touches WHERE id LIKE 'handoff_arrival_%' AND at >= ? LIMIT 1`).get(dayStart)
             if (alreadyAligned && !returned.length && !candidates.length) return null
-            return finish('arrival', [...returned, ...candidates.slice(0, 1)],
-              arrivalLines(db, now, current.moments.arrival.work || current.moments.arrival.personal))
+            const publishedExtras = new Set(db.prepare<[string], { extras: string }>(`SELECT json_extract(meta_json, '$.extraLines') AS extras
+              FROM touches WHERE id LIKE 'handoff_arrival_extra_%' AND json_extract(meta_json, '$.arrivalMarker') = ?`)
+              .all(arrivalId).flatMap(({ extras }) => {
+                try { return JSON.parse(extras) as string[] } catch { return [] }
+              }))
+            const extras = arrivalLines(db, now, current.moments.arrival.work || current.moments.arrival.personal)
+              .filter((line) => !publishedExtras.has(line))
+            return finish('arrival', [...returned, ...candidates.slice(0, 1)], extras)
           }
           if (!handedOff && !phaseDone) return null
           const moment = handedOff ? 'shift' : 'ps'
@@ -1384,23 +1375,24 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const { moment } = planned
             const reason = { shift: 'shift_whisper', ps: 'ps_attached', arrival: 'arrival_aligned', wrap: 'wrap_prompted' } as const
             const notes: { item: HandoffItem; line: HandoffRender; touchId: string }[] = []
-            const skipped: { item: HandoffItem; line: HandoffRender }[] = []
+            const skipped: { item: HandoffItem; line: HandoffRender; skipRevision: string }[] = []
             for (const item of planned.items) {
               const result = rendered.find((entry) => entry.id === item.id)
               if (!result?.line || !result.verified || !deliveryUnchanged(tx.db, item.id, result.verified)) continue
-              if (result.line.skipped) skipped.push({ item, line: result.line })
+              if (result.line.skipped) skipped.push({ item, line: result.line, skipRevision: result.verified.skipRevision })
               else notes.push({ item, line: result.line, touchId: `touch_${randomUUID()}` })
             }
-            for (const { item, line } of skipped) {
+            for (const { item, line, skipRevision } of skipped) {
               insertTouch(tx.db, {
                 at, loopId: item.id, moment, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
                 digest: handoffDigest(item), renderedBy: line.renderedBy,
-                meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(tx.db, item.id), title: item.title, replyMessageId },
+                meta: { ...line.meta, skipped: true, skipRevision, title: item.title, replyMessageId },
               })
             }
+            const allItemsSettled = notes.length + skipped.length === planned.items.length
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
             if (!text) {
-              if (moment === 'arrival' && planned.items.length > 0 && skipped.length === planned.items.length) {
+              if (moment === 'arrival' && planned.items.length > 0 && allItemsSettled) {
                 clearPending(planned.pending)
               }
               return []
@@ -1414,12 +1406,23 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                 digest: handoffDigest(item), renderedBy: line.renderedBy,
                 meta: { ...line.meta, handoff: true, title: item.title, messageId: message.id, replyMessageId } })
             }
-            for (const id of [`handoff_reply_${replyMessageId}`, planned.marker]) if (id) insertTouch(tx.db, {
-              id, at, loopId: null, moment, posture: 'quiet', reasonCodes: id === planned.marker && !notes.length ? [reason[moment]] : [],
-              ...(!notes.length && id === planned.marker && { renderedBy: 'template' as const }),
-              meta: { messageId: message.id, replyMessageId, ...(!notes.length && id === planned.marker && { handoff: true as const }) },
-            })
-            clearPending(planned.pending)
+            // Mark an arrival complete and consume return_pending_since only after every item in the recomputed plan settled.
+            const completeMarker = planned.marker && (moment !== 'arrival' || allItemsSettled) ? planned.marker : null
+            const extraMarker = !completeMarker && moment === 'arrival' && planned.marker && planned.extras.length
+              ? `handoff_arrival_extra_${digestOf([planned.marker, ...planned.extras])}` : null
+            for (const id of [`handoff_reply_${replyMessageId}`, completeMarker, extraMarker]) if (id) {
+              const extraOnly = (id === completeMarker || id === extraMarker) && !notes.length
+              insertTouch(tx.db, {
+                id, at, loopId: null, moment, posture: 'quiet', reasonCodes: extraOnly ? [reason[moment]] : [],
+                ...(extraOnly && { renderedBy: 'template' as const }),
+                meta: {
+                  messageId: message.id, replyMessageId,
+                  ...(extraOnly && { handoff: true as const }),
+                  ...(id === extraMarker && { arrivalMarker: planned.marker!, extraLines: [...planned.extras] }),
+                },
+              })
+            }
+            if (moment !== 'arrival' || allItemsSettled) clearPending(planned.pending)
             ledgerChanged(tx, 'return')
             return [message]
           })).pipe(Effect.tap((messages) => Effect.sync(() => speak(messages))))
@@ -1454,7 +1457,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           if (line.skipped) {
             insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
               digest: handoffDigest(top), renderedBy: line.renderedBy,
-              meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(tx.db, top.id), title: top.title } })
+              meta: { ...line.meta, skipped: true, skipRevision: verified.skipRevision, title: top.title } })
             return null
           }
           const message = postAssistantMessage(tx, null, line.text, [], { quiet: true })
@@ -1586,30 +1589,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         lifecycleSignal: lifecycle.signal,
       })
 
-      const hasFreshProbe = (row: LoopRow, now: Date, maxCacheAgeMs: number) => {
-        const age = row.last_verified_at ? +now - Date.parse(row.last_verified_at) : Infinity
-        return row.probe_kind !== null && row.probe_status === 'ok' && row.probe_failures === 0 && age >= 0 && age < maxCacheAgeMs
-      }
       const readDelivery = (db: Connection, row: LoopRow, now: Date, maxCacheAgeMs: number, outcome: EvidenceOutcome | null, freshlyRead = false): DeliveryCheck => {
-        const latest = latestDeliveryEvidence(db, row.id)
-        const target = probeArgsOf(row)
-        const awaitingCompletion = pendingCompletion(db, row)
-        const currentProbe = target && !awaitingCompletion && hasFreshProbe(row, now, maxCacheAgeMs) ? latestDeliveryEvidence(db, row.id, target) : undefined
-        const probeEvidence = currentProbe && (freshlyRead || !latest || latest.seq === currentProbe.seq || latest.observedAt < row.last_verified_at!)
-          ? currentProbe : undefined
-        const evidence = probeEvidence ?? latest
-        const latestDigest = evidence?.digest ?? row.ask_digest
-        const prep = prepForDigest(db, row.id, latestDigest)
-        return {
-          revision: deliveryRevision(db, row), state: row.state, court: row.court,
-          done: awaitingCompletion || evidence?.verdict === 'done' && !!target
-            && evidence.probe === target.kind && evidence.objectKey === probeTargetKey(target),
-          facts: {
-            title: row.title, summary: evidence?.summary ?? row.ask_line, verified: !!probeEvidence,
-            observedAt: (probeEvidence ? row.last_verified_at : evidence?.observedAt) ?? row.created_at,
-            sourceUrl: safeHttpUrl(row.source_url), ...(prep && { prep }),
-          }, outcome,
-        }
+        const { done, facts, skipRevision } = resolveDeliveryFacts(db, row, now, maxCacheAgeMs, freshlyRead)
+        return { revision: deliveryRevision(db, row), skipRevision, state: row.state, court: row.court, done, facts, outcome }
       }
       const deliveryUnchanged = (db: Connection, id: string, check: DeliveryCheck) => {
         const row = readLoop(db, id)

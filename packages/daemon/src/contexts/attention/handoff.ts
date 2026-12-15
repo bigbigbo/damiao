@@ -1,9 +1,13 @@
-import type { AttentionConfig, LoopLane, SwitchableMoment } from '@damiao/contracts'
+import type { AttentionConfig, EvidenceVerdict, LoopLane, ProbeKind, ProbeStatus, SwitchableMoment } from '@damiao/contracts'
 import type { Connection } from '../../platform/sqlite-store.js'
-import { digestOf, isEntityObjectKey, logicalDayBounds, nextArrival, rhythmLane, safeHttpUrl, sensorKey, senderKey, threadKey } from './domain.js'
+import {
+  digestOf, isEntityObjectKey, logicalDayBounds, nextArrival, parseProbeArgs, probeTargetKey,
+  rhythmLane, safeHttpUrl, sensorKey, senderKey, threadKey, type ProbeArgs,
+} from './domain.js'
 import { listActiveWorldFacts } from './facts.js'
 import { quietSources } from './habits.js'
 import { compactInboundText, filteredInbound } from './inbound.js'
+import { prepForDigest } from './prep.js'
 import type { PhraseLine } from './render.js'
 
 export interface HandoffItem {
@@ -35,29 +39,107 @@ export function inHandIds(db: Connection, now: Date): Set<string> {
 }
 
 const SKIP_COOLDOWN_MS = 2 * 3_600_000
+export const VERIFY_CACHE_MS = 60_000
+
+export interface DeliveryLoopRow {
+  readonly id: string
+  readonly title: string
+  readonly ask_line: string | null
+  readonly ask_digest: string | null
+  readonly source_url: string | null
+  readonly created_at: string
+  readonly probe_kind: ProbeKind | null
+  readonly probe_args_json: string
+  readonly probe_status: ProbeStatus
+  readonly probe_failures: number
+  readonly last_verified_at: string | null
+  readonly next_verify_at: string | null
+}
+
+function parseDeliveryProbe(row: Pick<DeliveryLoopRow, 'probe_kind' | 'probe_args_json'>): ProbeArgs | null {
+  if (!row.probe_kind) return null
+  try { return parseProbeArgs(row.probe_kind, JSON.parse(row.probe_args_json)) } catch { return null }
+}
+
+export function latestDeliveryEvidence(db: Connection, id: string, target?: ProbeArgs) {
+  const params = target ? [id, target.kind, probeTargetKey(target)] : [id]
+  return db.prepare<string[], {
+    seq: number; summary: string; observedAt: string; digest: string; verdict: EvidenceVerdict; probe: string; objectKey: string
+  }>(`SELECT rowid AS seq, summary, observed_at AS observedAt, digest, verdict, probe, object_key AS objectKey FROM evidence
+    WHERE loop_id = ? AND level >= 1 ${target ? 'AND probe = ? AND object_key = ?' : ''}
+    ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(...params)
+}
+
+/** A first-hand completion on the probe's own object is a request for E3, not permission to claim completion. */
+export function pendingCompletion(db: Connection, row: Pick<DeliveryLoopRow, 'id' | 'probe_kind' | 'probe_args_json' | 'last_verified_at' | 'next_verify_at'>): boolean {
+  const args = parseDeliveryProbe(row)
+  if (!args) return false
+  const fact = db.prepare<[string, string], { verdict: EvidenceVerdict; observedAt: string }>(`SELECT verdict, observed_at AS observedAt
+    FROM evidence WHERE loop_id = ? AND object_key = ? AND probe = 'sensor_fact' AND level >= 2
+    ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(row.id, probeTargetKey(args))
+  return fact?.verdict === 'done' && (!row.last_verified_at || fact.observedAt > row.last_verified_at
+    || fact.observedAt === row.last_verified_at && row.next_verify_at !== null && row.next_verify_at <= row.last_verified_at)
+}
+
+export function hasFreshProbe(row: Pick<DeliveryLoopRow, 'probe_kind' | 'probe_status' | 'probe_failures' | 'last_verified_at'>, now: Date, maxCacheAgeMs: number): boolean {
+  const age = row.last_verified_at ? +now - Date.parse(row.last_verified_at) : Infinity
+  return row.probe_kind !== null && row.probe_status === 'ok' && row.probe_failures === 0 && age >= 0 && age < maxCacheAgeMs
+}
 
 /**
- * Fact-revision fingerprint matching the actual evidence and loop fields fed into `phraseHandoff`,
- * so any new observation (including level-1/2 `open` updates) immediately invalidates a prior contextual SKIP.
+ * Single source of truth for delivery facts and the contextual SKIP revision fingerprint,
+ * so `readDelivery`, `phraseHandoff`, and `handoffPool` always see the exact same effective evidence.
  */
-export function handoffSkipRevision(db: Connection, loopId: string): string {
-  const row = db.prepare<[string], { title: string; askLine: string | null; askDigest: string | null; sourceUrl: string | null }>(
-    'SELECT title, ask_line AS askLine, ask_digest AS askDigest, source_url AS sourceUrl FROM loops WHERE id = ?',
-  ).get(loopId)
-  const latest = db.prepare<[string], { seq: number; digest: string; summary: string; verdict: string; observedAt: string }>(`SELECT
-    rowid AS seq, digest, summary, verdict, observed_at AS observedAt FROM evidence
-    WHERE loop_id = ? AND level >= 1 ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(loopId)
-  return digestOf([
-    row?.title ?? null,
-    row?.askLine ?? null,
-    row?.askDigest ?? null,
-    row?.sourceUrl ?? null,
-    latest?.seq ?? null,
-    latest?.digest ?? null,
-    latest?.summary ?? null,
-    latest?.verdict ?? null,
-    latest?.observedAt ?? null,
+export function resolveDeliveryFacts(
+  db: Connection,
+  row: DeliveryLoopRow,
+  now: Date,
+  maxCacheAgeMs = VERIFY_CACHE_MS,
+  freshlyRead = false,
+): { readonly done: boolean; readonly facts: HandoffFacts; readonly skipRevision: string } {
+  const latest = latestDeliveryEvidence(db, row.id)
+  const target = parseDeliveryProbe(row)
+  const awaitingCompletion = pendingCompletion(db, row)
+  const probeActive = target !== null && !awaitingCompletion && row.probe_status === 'ok' && row.probe_failures === 0 && row.last_verified_at !== null
+  const boundProbe = probeActive ? latestDeliveryEvidence(db, row.id, target) : undefined
+  const probeSupersedesLatest = boundProbe !== undefined
+    && (freshlyRead || !latest || latest.seq === boundProbe.seq || latest.observedAt < row.last_verified_at!)
+  const probeEvidence = probeSupersedesLatest && hasFreshProbe(row, now, maxCacheAgeMs) ? boundProbe : undefined
+  const evidence = probeEvidence ?? latest
+  const latestDigest = evidence?.digest ?? row.ask_digest
+  const prep = prepForDigest(db, row.id, latestDigest)
+  const sourceUrl = safeHttpUrl(row.source_url)
+  const facts: HandoffFacts = {
+    title: row.title,
+    summary: evidence?.summary ?? row.ask_line,
+    verified: !!probeEvidence,
+    observedAt: (probeEvidence ? row.last_verified_at : evidence?.observedAt) ?? row.created_at,
+    sourceUrl,
+    ...(prep && { prep }),
+  }
+  const done = awaitingCompletion || evidence?.verdict === 'done' && !!target
+    && evidence.probe === target.kind && evidence.objectKey === probeTargetKey(target)
+  // Authoritative probe evidence keeps its identity across cache expiry unless newer evidence supersedes it.
+  const skipEvidence = probeEvidence ?? (probeSupersedesLatest ? boundProbe : latest)
+  const skipPrep = prepForDigest(db, row.id, skipEvidence?.digest ?? row.ask_digest)
+  const skipRevision = digestOf([
+    row.title,
+    skipEvidence?.summary ?? row.ask_line,
+    sourceUrl,
+    skipPrep ?? null,
+    skipEvidence?.seq ?? null,
+    skipEvidence?.digest ?? null,
+    skipEvidence?.verdict ?? null,
   ])
+  return { done, facts, skipRevision }
+}
+
+/** Fact-revision fingerprint computed via the same delivery fact resolution used by phrasing. */
+export function handoffSkipRevision(db: Connection, loopId: string, now: Date): string {
+  const row = db.prepare<[string], DeliveryLoopRow>(`SELECT id, title, ask_line, ask_digest, source_url, created_at,
+    probe_kind, probe_args_json, probe_status, probe_failures, last_verified_at, next_verify_at
+    FROM loops WHERE id = ?`).get(loopId)
+  return row ? resolveDeliveryFacts(db, row, now, VERIFY_CACHE_MS, false).skipRevision : digestOf([loopId])
 }
 
 /** One current external change per loop. A poll that merely re-reads the state must not restart its clock. */
@@ -99,7 +181,7 @@ export function handoffPool(db: Connection, now: Date) {
     WHERE loop_id = ? AND shadow = 0 AND json_extract(meta_json, '$.skipped') IS 1
       AND json_extract(meta_json, '$.skipRevision') = ? AND at >= ? AND at <= ? LIMIT 1`)
   const recentlySkipped = (item: Pick<HandoffItem, 'id'>) =>
-    recentlySkippedStmt.get(item.id, handoffSkipRevision(db, item.id), skipSince, iso) !== undefined
+    recentlySkippedStmt.get(item.id, handoffSkipRevision(db, item.id, now), skipSince, iso) !== undefined
   const visible = rows.filter(({ id, sourceKey }) => !muted.has(sourceKey?.toLowerCase() ?? '')
     && !(muted.size && keysOf(id).some((key) => muted.has(key))))
   const untold = (item: HandoffItem, digest: string) => item.toldDigest !== digest && !alreadyTold.get(item.id, digest)
@@ -175,18 +257,43 @@ export interface HandoffRender {
 }
 
 const legacyReminder = /有新进展[，, ]*等你处理[。！!]?/gu
-const SKIP_OPEN_WRAPPERS = /^[\s*`"'‘’“”「『【《（(\[<]+/u
-const SKIP_CLOSE_WRAPPERS = /^[ \t*`"'‘’“”」』】》）)\]>]+/u
-const SKIP_BOUNDARY = /^(?:[ \t]*$|[ \t]*[。.!！?？:：\-—,;，；、/|｜(（\r\n])/u
+const SKIP_WRAPPER_PAIRS: readonly (readonly [string, string])[] = [
+  ['**', '**'], ['__', '__'], ['*', '*'], ['_', '_'], ['`', '`'],
+  ['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'],
+  ['「', '」'], ['『', '』'], ['【', '】'], ['《', '》'],
+  ['（', '）'], ['(', ')'], ['[', ']'], ['<', '>'],
+]
+const SKIP_TAIL = /^[ \t]*(?:$|[\r\n]|[:：,，;；、。!！?？—–|｜(（]|[.\/-](?=$|[\s\r\n]))/u
 
 function isSkipReply(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!trimmed) return false
-  const afterOpen = trimmed.replace(SKIP_OPEN_WRAPPERS, '')
-  if (!/^SKIP/iu.test(afterOpen)) return false
-  const rest = afterOpen.slice(4)
-  if (/^[\p{L}\p{N}_]/u.test(rest)) return false
-  return SKIP_BOUNDARY.test(rest.replace(SKIP_CLOSE_WRAPPERS, ''))
+  let cursor = raw.trim()
+  if (!cursor) return false
+  const closingStack: string[] = []
+  let progress = true
+  while (progress) {
+    progress = false
+    for (const [open, close] of SKIP_WRAPPER_PAIRS) {
+      if (cursor.startsWith(open)) {
+        closingStack.push(close)
+        cursor = cursor.slice(open.length).replace(/^[ \t]+/, '')
+        progress = true
+        break
+      }
+    }
+  }
+  if (!/^SKIP/iu.test(cursor)) return false
+  let rest = cursor.slice(4)
+  if (closingStack.length === 0) {
+    if (/^[\p{L}\p{N}_]/u.test(rest)) return false
+  } else {
+    for (let i = closingStack.length - 1; i >= 0; i--) {
+      rest = rest.replace(/^[ \t]+/, '')
+      const close = closingStack[i]!
+      if (!rest.startsWith(close)) return false
+      rest = rest.slice(close.length)
+    }
+  }
+  return SKIP_TAIL.test(rest)
 }
 
 function compactTurnContext(context: HandoffTurnContext | undefined) {

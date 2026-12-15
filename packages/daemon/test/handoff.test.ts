@@ -70,6 +70,9 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
     'SKIP',
     '  skip. ',
     '`SKIP`',
+    '__SKIP__',
+    '__SKIP__：12/9 10:03 刚核过，与当前对话重合',
+    '_SKIP_：12/9 10:03 刚核过，与当前对话重合',
     '「  SKIP  」',
     'SKIP\n与当前对话正在处理的是同一件事',
     'SKIP：12/9 10:03 刚核过，与当前对话重合',
@@ -102,6 +105,7 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
   ] as const) {
     for (const rawSkip of [
       'SKIP',
+      '__SKIP__：12/9 10:03 刚核过，不用看',
       'SKIP：12/9 10:03 刚核过，不用看',
       '「SKIP」：12/9 10:03 刚核过，不用看',
       '「 SKIP 」：12/9 10:03 刚核过，不用看',
@@ -114,6 +118,21 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
       assert.equal(rendered.skipped, undefined)
       assert.equal(rendered.renderedBy, 'template')
       assert.doesNotMatch(rendered.text, /SKIP/iu)
+    }
+  }
+  // 以文件名、单号、路径或更长词开头的合法提醒绝不被误判为 SKIP
+  for (const validText of [
+    'SKIP.md 12/9 10:03 刚核过，文档还有一处待确认，要先看一下吗？',
+    'SKIP-42 12/9 10:03 刚核过，状态仍为待办，要先看一下吗？',
+    'SKIP_foo 12/9 10:03 刚核过，配置项待确认，要先看一下吗？',
+    'SKIP/bar 12/9 10:03 刚核过，路径变更待确认，要先看一下吗？',
+    'SKIPPING 12/9 10:03 刚核过，任务仍在队列中，要先看一下吗？',
+  ]) {
+    for (const allowSkip of [true, false] as const) {
+      const rendered = await phraseHandoff({ ...turnFacts, allowSkip }, 'shift', async () => ({ text: validText, tokens: 20 }), signal)
+      assert.equal(rendered.skipped, undefined, `合法正文不应被误判为 SKIP：${validText}`)
+      assert.equal(rendered.renderedBy, 'llm', `合法正文应保留 LLM 输出：${validText}`)
+      assert.match(rendered.text, /12\/9 10:03 刚核过/u)
     }
   }
 })
