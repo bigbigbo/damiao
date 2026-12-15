@@ -70,9 +70,13 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
     'SKIP',
     '  skip. ',
     '`SKIP`',
+    '「  SKIP  」',
     'SKIP\n与当前对话正在处理的是同一件事',
     'SKIP：12/9 10:03 刚核过，与当前对话重合',
     '「SKIP」：12/9 10:03 刚核过，与当前对话重合',
+    '「 SKIP 」：12/9 10:03 刚核过，与当前对话重合',
+    'SKIP？12/9 10:03 刚核过，这件事先不提？',
+    'SKIP? 12/9 10:03 刚核过，先不提',
     '【SKIP】 - 12/9 10:03 正在处理中',
     '“SKIP”，12/9 10:03 刚核过，不用再提',
   ]) {
@@ -96,7 +100,13 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
     ['courtSync', {}],
     ['arrival', { allowSkip: false }],
   ] as const) {
-    for (const rawSkip of ['SKIP', 'SKIP：12/9 10:03 刚核过，不用看', '「SKIP」：12/9 10:03 刚核过，不用看']) {
+    for (const rawSkip of [
+      'SKIP',
+      'SKIP：12/9 10:03 刚核过，不用看',
+      '「SKIP」：12/9 10:03 刚核过，不用看',
+      '「 SKIP 」：12/9 10:03 刚核过，不用看',
+      'SKIP？12/9 10:03 刚核过，不用看？',
+    ]) {
       const rendered = await phraseHandoff({ ...turnFacts, ...extra }, moment, async ({ instructions }) => {
         assert.doesNotMatch(instructions, /\bSKIP\b/u)
         return { text: rawSkip, tokens: 4 }

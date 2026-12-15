@@ -1369,15 +1369,18 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const clearPending = (pending: string | null) => {
               if (pending) tx.db.prepare('UPDATE proactive_presence SET return_pending_since = NULL WHERE id = 1 AND return_pending_since = ?').run(pending)
             }
-            if (initialPlan.moment === 'arrival' && initialPlan.items.length && !initialPlan.extras.length
-              && initialPlan.items.every(({ id }) => {
-                const row = readLoop(tx.db, id)
-                const entry = rendered.find((candidate) => candidate.id === id)
-                const checked = entry?.verified
-                return !row || row.state !== 'open' || row.court !== 'you'
-                  || Boolean(checked && deliveryUnchanged(tx.db, id, checked) && (checked.done || entry?.line?.skipped))
-              })) clearPending(initialPlan.pending)
-            if (!planned || planned.moment !== initialPlan.moment || planned.marker !== initialPlan.marker) return []
+            if (!planned) {
+              if (initialPlan.moment === 'arrival' && initialPlan.items.length && !initialPlan.extras.length
+                && initialPlan.items.every(({ id }) => {
+                  const row = readLoop(tx.db, id)
+                  const entry = rendered.find((candidate) => candidate.id === id)
+                  const checked = entry?.verified
+                  return !row || row.state !== 'open' || row.court !== 'you'
+                    || Boolean(checked?.done && deliveryUnchanged(tx.db, id, checked))
+                })) clearPending(initialPlan.pending)
+              return []
+            }
+            if (planned.moment !== initialPlan.moment || planned.marker !== initialPlan.marker) return []
             const { moment } = planned
             const reason = { shift: 'shift_whisper', ps: 'ps_attached', arrival: 'arrival_aligned', wrap: 'wrap_prompted' } as const
             const notes: { item: HandoffItem; line: HandoffRender; touchId: string }[] = []
@@ -1392,11 +1395,16 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
               insertTouch(tx.db, {
                 at, loopId: item.id, moment, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
                 digest: handoffDigest(item), renderedBy: line.renderedBy,
-                meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(item), title: item.title, replyMessageId },
+                meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(tx.db, item.id), title: item.title, replyMessageId },
               })
             }
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
-            if (!text) return []
+            if (!text) {
+              if (moment === 'arrival' && planned.items.length > 0 && skipped.length === planned.items.length) {
+                clearPending(planned.pending)
+              }
+              return []
+            }
             const first = notes[0]
             const ref: AttentionPsRef | null = first
               ? { kind: 'attention_ps', touchId: first.touchId, loopId: first.item.id as LoopId, line: text, options: [] } : null
@@ -1446,7 +1454,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           if (line.skipped) {
             insertTouch(tx.db, { at: now, loopId: top.id, moment: null, posture: 'quiet', reasonCodes: ['llm_skipped_in_turn'],
               digest: handoffDigest(top), renderedBy: line.renderedBy,
-              meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(top), title: top.title } })
+              meta: { ...line.meta, skipped: true, skipRevision: handoffSkipRevision(tx.db, top.id), title: top.title } })
             return null
           }
           const message = postAssistantMessage(tx, null, line.text, [], { quiet: true })

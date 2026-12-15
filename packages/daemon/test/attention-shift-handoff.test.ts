@@ -865,13 +865,13 @@ test('上下文 SKIP 不永久压制新证据或次日提醒，且连续 wrap �
   clock = at(10, 10, 15)
   assert.deepEqual(await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id)), [])
 
-  // 新外部证据到来（即便 ask_digest 未变），修订版变化立即重新开放评估
+  // 新外部证据到来（含 level-2 `open` observation，即便 ask_digest 未变），修订版变化立即重新开放评估
   clock = at(10, 10, 20)
   await h.exec((db) => db.prepare(`INSERT INTO evidence (id, object_key, loop_id, probe, level, verdict, actor_is_self, summary, digest, observed_at)
-    VALUES ('ev_new_fact', 'workitem:api-spec', ?, 'sensor_fact', 2, 'progressed', 0, '对方补充了鉴权变更', 'dig-new-fact', ?)`)
+    VALUES ('ev_open_obs', 'workitem:api-spec', ?, 'sensor_fact', 2, 'open', 0, '对方补充了鉴权变更说明', 'dig-open-obs', ?)`)
     .run(candidate.id, clock.toISOString()))
   assert.deepEqual(await h.exec((db) => handoffPool(db, clock).candidates.map(({ id }) => id)), [candidate.id],
-    '新证据到来后旧上下文 SKIP 立即失效')
+    '新 level-2 open 观测证据到来后旧上下文 SKIP 立即失效')
 
   // 再次 SKIP 后，跨过次日逻辑日也不会被永久饿死
   assert.equal((await ask(h, '这一步到这里')).content, replyText)
@@ -933,4 +933,59 @@ test('capture 拒绝空标识符实体 key 且非 open（someday）explicit loop
   await h.run(h.attention.capture({ loopId: parked.id, title: '以后再说的任务（补充对象）', objects: ['workitem:someday-1'] }, clock))
   assert.equal((await h.sql<{ state: string }>('SELECT state FROM loops WHERE id = ?', 'loop_someday_cand'))[0]?.state, 'open',
     'someday explicit loop 绝不能收编 open 传感器候选')
+})
+
+test('归来异步 phrasing 候选 A 期间候选 B 反超且 A 返回 SKIP 时，不误清 return_pending_since 且下一轮正常送达 B', { timeout: 10_000 }, async (t) => {
+  const clock = at(10, 13)
+  let enter!: () => void
+  let release!: () => void
+  const entered = new Promise<void>((resolve) => { enter = resolve })
+  const resume = new Promise<void>((resolve) => { release = resolve })
+  t.after(release)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, infer: () => replyText })
+  await h.exec((db) => {
+    const isoAt = at(10, 11).toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, blocking, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_arrival_a', 'sensor:team-feed:a', '普通候选甲', 'you', 'you', 'inferred', 'work', 0, 'open', '甲件待确认', 'dig-a', ?, ?)`)
+      .run(isoAt, isoAt)
+    db.prepare('UPDATE proactive_presence SET return_pending_since = ? WHERE id = 1').run(clock.toISOString())
+  })
+  const calls: string[] = []
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async ({ prompt }) => {
+      calls.push(prompt)
+      if (prompt.includes('普通候选甲')) {
+        enter()
+        await resume
+        return { text: 'SKIP', tokens: 4 }
+      }
+      const time = prompt.match(/观测时间=([^\n]+)/u)![1]!
+      return { text: `上次看到是 ${time}，紧急候选乙卡着进度，要先看一下吗？`, tokens: 16 }
+    },
+  })
+
+  const firstReply = await ask(h, '回到工作台')
+  assert.equal(firstReply.content, replyText)
+  await entered
+  // 异步 phrasing A 期间，更高优先级的候选 B 到达并在 arrival 排序中反超 A
+  await h.exec((db) => {
+    const isoAt = at(10, 12).toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, blocking, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_arrival_b', 'sensor:team-feed:b', '紧急候选乙', 'you', 'you', 'inferred', 'work', 1, 'open', '乙件阻塞上线', 'dig-b', ?, ?)`)
+      .run(isoAt, isoAt)
+  })
+  release()
+  await delay(80)
+
+  // A 已过期且 B 尚未渲染，绝不能误清 return_pending_since
+  assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'),
+    [{ pending: clock.toISOString() }], '候选 B 反超后不得因为过时候选 A 的 SKIP 提前清空 return_pending_since')
+  assert.deepEqual(await audit(h), [])
+
+  // 下一轮普通对话仍能命中 arrival，顺利送达候选 B 并消费 return_pending_since
+  const delivered = await askWithNote(h, '继续看今天的事')
+  assert.match(delivered, /紧急候选乙/u)
+  assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'), [{ pending: null }])
+  assert.equal(calls.length, 2)
 })

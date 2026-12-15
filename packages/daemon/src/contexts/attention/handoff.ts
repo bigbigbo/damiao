@@ -36,9 +36,29 @@ export function inHandIds(db: Connection, now: Date): Set<string> {
 
 const SKIP_COOLDOWN_MS = 2 * 3_600_000
 
-/** Fact-revision fingerprint for contextual skips so new evidence or updates immediately re-open evaluation. */
-export const handoffSkipRevision = (item: Pick<HandoffItem, 'askDigest' | 'digest' | 'externalAt' | 'title'>) =>
-  digestOf([item.askDigest, item.digest, item.externalAt, item.title])
+/**
+ * Fact-revision fingerprint matching the actual evidence and loop fields fed into `phraseHandoff`,
+ * so any new observation (including level-1/2 `open` updates) immediately invalidates a prior contextual SKIP.
+ */
+export function handoffSkipRevision(db: Connection, loopId: string): string {
+  const row = db.prepare<[string], { title: string; askLine: string | null; askDigest: string | null; sourceUrl: string | null }>(
+    'SELECT title, ask_line AS askLine, ask_digest AS askDigest, source_url AS sourceUrl FROM loops WHERE id = ?',
+  ).get(loopId)
+  const latest = db.prepare<[string], { seq: number; digest: string; summary: string; verdict: string; observedAt: string }>(`SELECT
+    rowid AS seq, digest, summary, verdict, observed_at AS observedAt FROM evidence
+    WHERE loop_id = ? AND level >= 1 ORDER BY observed_at DESC, rowid DESC LIMIT 1`).get(loopId)
+  return digestOf([
+    row?.title ?? null,
+    row?.askLine ?? null,
+    row?.askDigest ?? null,
+    row?.sourceUrl ?? null,
+    latest?.seq ?? null,
+    latest?.digest ?? null,
+    latest?.summary ?? null,
+    latest?.verdict ?? null,
+    latest?.observedAt ?? null,
+  ])
+}
 
 /** One current external change per loop. A poll that merely re-reads the state must not restart its clock. */
 export function handoffPool(db: Connection, now: Date) {
@@ -78,8 +98,8 @@ export function handoffPool(db: Connection, now: Date) {
   const recentlySkippedStmt = db.prepare<[string, string, string, string], { one: number }>(`SELECT 1 AS one FROM touches
     WHERE loop_id = ? AND shadow = 0 AND json_extract(meta_json, '$.skipped') IS 1
       AND json_extract(meta_json, '$.skipRevision') = ? AND at >= ? AND at <= ? LIMIT 1`)
-  const recentlySkipped = (item: HandoffItem) =>
-    recentlySkippedStmt.get(item.id, handoffSkipRevision(item), skipSince, iso) !== undefined
+  const recentlySkipped = (item: Pick<HandoffItem, 'id'>) =>
+    recentlySkippedStmt.get(item.id, handoffSkipRevision(db, item.id), skipSince, iso) !== undefined
   const visible = rows.filter(({ id, sourceKey }) => !muted.has(sourceKey?.toLowerCase() ?? '')
     && !(muted.size && keysOf(id).some((key) => muted.has(key))))
   const untold = (item: HandoffItem, digest: string) => item.toldDigest !== digest && !alreadyTold.get(item.id, digest)
@@ -156,12 +176,17 @@ export interface HandoffRender {
 
 const legacyReminder = /有新进展[，, ]*等你处理[。！!]?/gu
 const SKIP_OPEN_WRAPPERS = /^[\s*`"'‘’“”「『【《（(\[<]+/u
-const SKIP_MARKER = /^SKIP[*`"'‘’“”」』】》）)\]>]*(?:[ \t]*$|[ \t]*[。.!！:：\-—,;，；\r\n])/iu
+const SKIP_CLOSE_WRAPPERS = /^[ \t*`"'‘’“”」』】》）)\]>]+/u
+const SKIP_BOUNDARY = /^(?:[ \t]*$|[ \t]*[。.!！?？:：\-—,;，；、/|｜(（\r\n])/u
 
 function isSkipReply(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed) return false
-  return SKIP_MARKER.test(trimmed.replace(SKIP_OPEN_WRAPPERS, ''))
+  const afterOpen = trimmed.replace(SKIP_OPEN_WRAPPERS, '')
+  if (!/^SKIP/iu.test(afterOpen)) return false
+  const rest = afterOpen.slice(4)
+  if (/^[\p{L}\p{N}_]/u.test(rest)) return false
+  return SKIP_BOUNDARY.test(rest.replace(SKIP_CLOSE_WRAPPERS, ''))
 }
 
 function compactTurnContext(context: HandoffTurnContext | undefined) {
