@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { AttentionLogs, Message, MessageResult, SourceId, Thread, ThreadPage, WorldFactInput } from '@damiao/contracts'
 import { Effect, Layer } from 'effect'
 import { inRestWindow, nextArrival } from '../src/contexts/attention/domain.js'
-import { handoffPool } from '../src/contexts/attention/handoff.js'
+import { handoffPool, handoffSkipRevision } from '../src/contexts/attention/handoff.js'
 import { upsertWorldFact } from '../src/contexts/attention/facts.js'
 import type { JudgeUnit } from '../src/contexts/attention/judge.js'
 import type { InferenceRequest } from '../src/contexts/brain/domain.js'
@@ -1113,4 +1113,109 @@ test('归来并发反超叠加全局态势 extra 时，局部发布 extra 不提
   assert.match(secondNote, /紧急候选乙卡着上线/u)
   assert.doesNotMatch(secondNote, /今天 17:00 封版/u, '已发布的 extra 绝不能在下一轮重复推送')
   assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'), [{ pending: null }])
+})
+
+test('当日首次上桌（firstAtDesk，无 return_pending_since）并发反超叠加 extra 时，下一轮仍送达 B 且后续不再重触发', { timeout: 10_000 }, async (t) => {
+  const clock = at(10, 11)
+  let enter!: () => void
+  let release!: () => void
+  const entered = new Promise<void>((resolve) => { enter = resolve })
+  const resume = new Promise<void>((resolve) => { release = resolve })
+  t.after(release)
+  const h = await createAttentionHarness(t, '', { clock: () => clock, infer: () => replyText })
+  await h.exec((db) => {
+    const isoAt = at(10, 9).toISOString()
+    upsertWorldFact(db, todayFact, clock)
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, blocking, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_first_a', 'sensor:team-feed:fa', '早桌候选甲', 'you', 'you', 'inferred', 'work', 0, 'open', '甲件待确认', 'dig-fa', ?, ?)`)
+      .run(isoAt, isoAt)
+  })
+  // 确认没有 return_pending_since，纯靠 firstAtDesk 触发 arrival
+  assert.deepEqual(await h.sql('SELECT return_pending_since AS pending FROM proactive_presence WHERE id = 1'), [{ pending: null }])
+  const phrasePrompts: string[] = []
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async ({ prompt }) => {
+      phrasePrompts.push(prompt)
+      if (prompt.includes('早桌候选甲')) {
+        enter()
+        await resume
+        return { text: 'SKIP', tokens: 4 }
+      }
+      const time = prompt.match(/观测时间=([^\n]+)/u)![1]!
+      return { text: `上次看到是 ${time}，早桌紧急乙阻塞发布，要先看一下吗？`, tokens: 16 }
+    },
+  })
+
+  const firstReply = await ask(h, '早安开始工作')
+  assert.equal(firstReply.content, replyText)
+  await entered
+  await h.exec((db) => {
+    const isoAt = at(10, 10).toISOString()
+    db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, blocking, state, ask_line, ask_digest, created_at, updated_at)
+      VALUES ('loop_first_b', 'sensor:team-feed:fb', '早桌紧急乙', 'you', 'you', 'inferred', 'work', 1, 'open', '乙件阻塞发布', 'dig-fb', ?, ?)`)
+      .run(isoAt, isoAt)
+  })
+  release()
+  const extraNote = await waitFor(async () => (await h.sql<{ content: string }>(`SELECT messages.content FROM touches
+    JOIN messages ON messages.id = json_extract(meta_json, '$.messageId') WHERE touches.id = ?`, `handoff_reply_${firstReply.id}`))[0]?.content)
+  assert.equal(extraNote, '今天的安排留意「今天 17:00 封版」。')
+
+  // 第 2 轮已不是 firstAtDesk，仍须继续完成未结案的 arrival 送达 B，且不重复发 extra
+  const secondNote = await askWithNote(h, '继续推进上午任务')
+  assert.match(secondNote, /早桌紧急乙阻塞发布/u)
+  assert.doesNotMatch(secondNote, /今天 17:00 封版/u)
+  assert.equal(phrasePrompts.length, 2)
+
+  // 第 3 轮普通对话：arrival 已结案，不再重复触发
+  assert.equal((await ask(h, '再核对一条细节')).content, replyText)
+  await delay(80)
+  assert.equal(phrasePrompts.length, 2)
+})
+
+test('探针复核与传感器观测时间戳相同时，新鲜读与缓存读 skipRevision 一致，1 秒后不会误打破 SKIP 冷却', async (t) => {
+  let clock = at(10, 18, 10)
+  const h = await createAttentionHarness(t, '', {
+    clock: () => clock,
+    probes: { readFile: async () => 'STILL_PENDING' },
+    infer: () => replyText,
+  })
+  const { loop } = await h.run(h.attention.capture({
+    title: '同毫秒时间戳检查项', court: 'you', dueAt: iso(11, 9),
+    probe: { kind: 'file', args: { path: '/tmp/tie-ts.txt', contains: 'READY' } },
+  }, at(10, 9)))
+  // 在 18:10:00 写入传感器报告，随后同毫秒 18:10:00 运行 wrap（触发新鲜探针复核，使 latest.observedAt === last_verified_at）
+  await h.run(h.attention.ingestSignals([{
+    objectKey: 'file:/tmp/tie-ts.txt', probe: 'sensor_fact', level: 2, verdict: 'progressed',
+    summary: '传感器在同毫秒报告仍未就绪', actor: 'Alice', observedAt: clock.toISOString(),
+  }], clock))
+  let phraseCalls = 0
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    phrase: async () => {
+      phraseCalls++
+      return { text: 'SKIP', tokens: 4 }
+    },
+  })
+
+  assert.equal((await ask(h, '先看下进展')).content, replyText)
+  const [skipTouch] = await waitFor(async () => {
+    const rows = await h.sql<{ rev: string }>(`SELECT json_extract(meta_json, '$.skipRevision') AS rev
+      FROM touches WHERE loop_id = ? AND json_extract(meta_json, '$.skipped') IS 1`, loop.id)
+    return rows.length ? rows : undefined
+  })
+  assert.equal(phraseCalls, 1)
+
+  // 1 秒后无任何新证据：缓存读计算出的 skipRevision 必须与新鲜读落盘值完全一致，且不再重复调用 phrase
+  clock = new Date(+clock + 1_000)
+  const cachedRev = await h.exec((db) => handoffSkipRevision(db, loop.id, clock))
+  assert.equal(cachedRev, skipTouch!.rev, '同时间戳下新鲜读与缓存读的 skipRevision 必须一致')
+  assert.equal(await h.exec((db) => {
+    const pool = handoffPool(db, clock)
+    return pool.recentlySkipped(pool.inHand.find(({ id }) => id === loop.id)!)
+  }), true)
+
+  assert.equal((await ask(h, '再确认一下')).content, replyText)
+  await delay(80)
+  assert.equal(phraseCalls, 1, '无新证据时 1 秒后不应再次触发 phrase')
 })

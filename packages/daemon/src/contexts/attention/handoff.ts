@@ -95,15 +95,15 @@ export function resolveDeliveryFacts(
   row: DeliveryLoopRow,
   now: Date,
   maxCacheAgeMs = VERIFY_CACHE_MS,
-  freshlyRead = false,
 ): { readonly done: boolean; readonly facts: HandoffFacts; readonly skipRevision: string } {
   const latest = latestDeliveryEvidence(db, row.id)
   const target = parseDeliveryProbe(row)
   const awaitingCompletion = pendingCompletion(db, row)
   const probeActive = target !== null && !awaitingCompletion && row.probe_status === 'ok' && row.probe_failures === 0 && row.last_verified_at !== null
   const boundProbe = probeActive ? latestDeliveryEvidence(db, row.id, target) : undefined
+  // Identical timestamp tie-break across fresh and cached reads: only strictly newer evidence supersedes a verified probe.
   const probeSupersedesLatest = boundProbe !== undefined
-    && (freshlyRead || !latest || latest.seq === boundProbe.seq || latest.observedAt < row.last_verified_at!)
+    && (!latest || latest.seq === boundProbe.seq || latest.observedAt <= row.last_verified_at!)
   const probeEvidence = probeSupersedesLatest && hasFreshProbe(row, now, maxCacheAgeMs) ? boundProbe : undefined
   const evidence = probeEvidence ?? latest
   const latestDigest = evidence?.digest ?? row.ask_digest
@@ -139,7 +139,7 @@ export function handoffSkipRevision(db: Connection, loopId: string, now: Date): 
   const row = db.prepare<[string], DeliveryLoopRow>(`SELECT id, title, ask_line, ask_digest, source_url, created_at,
     probe_kind, probe_args_json, probe_status, probe_failures, last_verified_at, next_verify_at
     FROM loops WHERE id = ?`).get(loopId)
-  return row ? resolveDeliveryFacts(db, row, now, VERIFY_CACHE_MS, false).skipRevision : digestOf([loopId])
+  return row ? resolveDeliveryFacts(db, row, now, VERIFY_CACHE_MS).skipRevision : digestOf([loopId])
 }
 
 /** One current external change per loop. A poll that merely re-reads the state must not restart its clock. */
@@ -263,7 +263,8 @@ const SKIP_WRAPPER_PAIRS: readonly (readonly [string, string])[] = [
   ['「', '」'], ['『', '』'], ['【', '】'], ['《', '》'],
   ['（', '）'], ['(', ')'], ['[', ']'], ['<', '>'],
 ]
-const SKIP_TAIL = /^[ \t]*(?:$|[\r\n]|[:：,，;；、。!！?？—–|｜(（]|[.\/-](?=$|[\s\r\n]))/u
+const SKIP_TAIL_WRAPPED = /^[ \t]*(?:$|[\r\n]|[:：,，;；、。!！?？—–…⋯|｜(（]|\.{2,}|[.\/-](?=$|[\s\r\n]))/u
+const SKIP_TAIL_UNWRAPPED = /^(?:[ \t]*(?:$|[\r\n]|[：,，;；、。!！?？—–…⋯|｜(（]|\.{2,}|[.\/-](?=$|[\s\r\n]))|:(?![A-Za-z0-9_/-])|[ \t]+:)/u
 
 function isSkipReply(raw: string): boolean {
   let cursor = raw.trim()
@@ -285,15 +286,15 @@ function isSkipReply(raw: string): boolean {
   let rest = cursor.slice(4)
   if (closingStack.length === 0) {
     if (/^[\p{L}\p{N}_]/u.test(rest)) return false
-  } else {
-    for (let i = closingStack.length - 1; i >= 0; i--) {
-      rest = rest.replace(/^[ \t]+/, '')
-      const close = closingStack[i]!
-      if (!rest.startsWith(close)) return false
-      rest = rest.slice(close.length)
-    }
+    return SKIP_TAIL_UNWRAPPED.test(rest)
   }
-  return SKIP_TAIL.test(rest)
+  for (let i = closingStack.length - 1; i >= 0; i--) {
+    rest = rest.replace(/^[ \t]+/, '')
+    const close = closingStack[i]!
+    if (!rest.startsWith(close)) return false
+    rest = rest.slice(close.length)
+  }
+  return SKIP_TAIL_WRAPPED.test(rest)
 }
 
 function compactTurnContext(context: HandoffTurnContext | undefined) {

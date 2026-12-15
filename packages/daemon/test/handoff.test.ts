@@ -80,6 +80,11 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
     '「 SKIP 」：12/9 10:03 刚核过，与当前对话重合',
     'SKIP？12/9 10:03 刚核过，这件事先不提？',
     'SKIP? 12/9 10:03 刚核过，先不提',
+    'SKIP…12/9 10:03 刚核过，与当前对话重合',
+    'SKIP... 12/9 10:03 刚核过，与当前对话重合',
+    'SKIP:刚聊过',
+    'SKIP: already covered',
+    '**SKIP**:release',
     '【SKIP】 - 12/9 10:03 正在处理中',
     '“SKIP”，12/9 10:03 刚核过，不用再提',
   ]) {
@@ -110,6 +115,8 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
       '「SKIP」：12/9 10:03 刚核过，不用看',
       '「 SKIP 」：12/9 10:03 刚核过，不用看',
       'SKIP？12/9 10:03 刚核过，不用看？',
+      'SKIP…12/9 10:03 刚核过，不用看',
+      'SKIP...12/9 10:03 刚核过，不用看',
     ]) {
       const rendered = await phraseHandoff({ ...turnFacts, ...extra }, moment, async ({ instructions }) => {
         assert.doesNotMatch(instructions, /\bSKIP\b/u)
@@ -126,6 +133,9 @@ test('纯语义撞题时将当前上下文隔离在 untrusted_context 中，模�
     'SKIP-42 12/9 10:03 刚核过，状态仍为待办，要先看一下吗？',
     'SKIP_foo 12/9 10:03 刚核过，配置项待确认，要先看一下吗？',
     'SKIP/bar 12/9 10:03 刚核过，路径变更待确认，要先看一下吗？',
+    'SKIP:release 12/9 10:03 刚核过，发布流程待确认，要先看一下吗？',
+    'SKIP:v2 12/9 10:03 刚核过，版本待确认，要先看一下吗？',
+    'SKIP:foo/bar 12/9 10:03 刚核过，对象待确认，要先看一下吗？',
     'SKIPPING 12/9 10:03 刚核过，任务仍在队列中，要先看一下吗？',
   ]) {
     for (const allowSkip of [true, false] as const) {

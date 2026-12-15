@@ -1257,7 +1257,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           const arrivalId = `handoff_arrival_${returned ? digestOf(pending) : day}`
           const wrapWindow = inWrapWindow(now, current.wrapHour)
           const wrap = (bye || wrapWindow) && !checked.get(wrapId)
-          const arrival = !bye && !wrapWindow && (firstAtDesk || returned) && !checked.get(arrivalId)
+          const unfinalizedArrival = !checked.get(arrivalId) && Boolean(db.prepare<[string], { one: number }>(`SELECT 1 AS one FROM touches
+            WHERE json_extract(meta_json, '$.arrivalMarker') = ? LIMIT 1`).get(arrivalId))
+          const arrival = !bye && !wrapWindow && (firstAtDesk || returned || unfinalizedArrival) && !checked.get(arrivalId)
           const after = progress.size ? inHandIds(db, now) : null
           const handedOff = newHandoff || Boolean(db.prepare(`SELECT 1 FROM herdr_sessions WHERE origin_message_id = ?
             AND thread_id IS NULL AND status <> 'cancelled' AND needs_attention = 0 LIMIT 1`).get(source.id))
@@ -1360,6 +1362,13 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const clearPending = (pending: string | null) => {
               if (pending) tx.db.prepare('UPDATE proactive_presence SET return_pending_since = NULL WHERE id = 1 AND return_pending_since = ?').run(pending)
             }
+            const finalizeUnfinishedArrival = (marker: string | null) => {
+              if (!marker || tx.db.prepare('SELECT 1 FROM touches WHERE id = ?').get(marker)) return
+              if (tx.db.prepare<[string], { one: number }>(`SELECT 1 AS one FROM touches
+                WHERE json_extract(meta_json, '$.arrivalMarker') = ? LIMIT 1`).get(marker)) {
+                insertTouch(tx.db, { id: marker, at, loopId: null, moment: 'arrival', posture: 'quiet', reasonCodes: [], meta: { replyMessageId } })
+              }
+            }
             if (!planned) {
               if (initialPlan.moment === 'arrival' && initialPlan.items.length && !initialPlan.extras.length
                 && initialPlan.items.every(({ id }) => {
@@ -1368,7 +1377,10 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                   const checked = entry?.verified
                   return !row || row.state !== 'open' || row.court !== 'you'
                     || Boolean(checked?.done && deliveryUnchanged(tx.db, id, checked))
-                })) clearPending(initialPlan.pending)
+                })) {
+                clearPending(initialPlan.pending)
+                finalizeUnfinishedArrival(initialPlan.marker)
+              }
               return []
             }
             if (planned.moment !== initialPlan.moment || planned.marker !== initialPlan.marker) return []
@@ -1392,8 +1404,18 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             const allItemsSettled = notes.length + skipped.length === planned.items.length
             const text = [...notes.map(({ line }) => line.text), ...planned.extras].join('\n\n')
             if (!text) {
-              if (moment === 'arrival' && planned.items.length > 0 && allItemsSettled) {
-                clearPending(planned.pending)
+              if (moment === 'arrival' && planned.items.length > 0) {
+                if (allItemsSettled) {
+                  clearPending(planned.pending)
+                  finalizeUnfinishedArrival(planned.marker)
+                } else if (!planned.pending && planned.marker) {
+                  // Preserve firstAtDesk arrival eligibility across the next turn when unsettled items remain.
+                  const pendingMarker = `handoff_arrival_pending_${digestOf(planned.marker)}`
+                  if (!tx.db.prepare('SELECT 1 FROM touches WHERE id = ?').get(pendingMarker)) {
+                    insertTouch(tx.db, { id: pendingMarker, at, loopId: null, moment, posture: 'quiet', reasonCodes: [],
+                      meta: { arrivalMarker: planned.marker, replyMessageId } })
+                  }
+                }
               }
               return []
             }
@@ -1589,8 +1611,8 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         lifecycleSignal: lifecycle.signal,
       })
 
-      const readDelivery = (db: Connection, row: LoopRow, now: Date, maxCacheAgeMs: number, outcome: EvidenceOutcome | null, freshlyRead = false): DeliveryCheck => {
-        const { done, facts, skipRevision } = resolveDeliveryFacts(db, row, now, maxCacheAgeMs, freshlyRead)
+      const readDelivery = (db: Connection, row: LoopRow, now: Date, maxCacheAgeMs: number, outcome: EvidenceOutcome | null): DeliveryCheck => {
+        const { done, facts, skipRevision } = resolveDeliveryFacts(db, row, now, maxCacheAgeMs)
         return { revision: deliveryRevision(db, row), skipRevision, state: row.state, court: row.court, done, facts, outcome }
       }
       const deliveryUnchanged = (db: Connection, id: string, check: DeliveryCheck) => {
@@ -1664,7 +1686,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             ledgerChanged(tx, 'evidence', row.id)
           }
           if (!after) return null
-          const check = readDelivery(tx.db, after, now, maxCacheAgeMs, settled, result.ok)
+          const check = readDelivery(tx.db, after, now, maxCacheAgeMs, settled)
           return result.ok && result.observation.verdict === 'done' ? { ...check, done: true } : check
         }))
         if (checked instanceof Date) return yield* verifyLatest(id, checked, current, maxCacheAgeMs, cancellation, false)
