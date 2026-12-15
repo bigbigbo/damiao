@@ -153,8 +153,8 @@ test('judge settings wait for attention config and preserve the unavailable sele
 
 test('judge card uses Light/Dark theme tokens; entire web source remains zero Emoji', async () => {
   const card = await readFile(new URL('../src/components/JudgeModelCard.tsx', import.meta.url), 'utf8')
-  assert.match(card, /--milo-surface-card/)
-  assert.match(card, /--milo-text-primary/)
+  assert.match(card, /--damiao-surface-card/)
+  assert.match(card, /--damiao-text-primary/)
   assert.doesNotMatch(card, /(?:bg|text|border)-(?:white|black|zinc|gray)-/)
   const walk = async (directory: string): Promise<string[]> => (await Promise.all(
     (await readdir(directory, { withFileTypes: true })).map((entry) => entry.isDirectory() ? walk(join(directory, entry.name)) : [join(directory, entry.name)]),

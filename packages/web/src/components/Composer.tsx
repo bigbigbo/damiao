@@ -138,7 +138,7 @@ export function Composer({
   }
 
   return (
-    <div className="milo-composer-shell min-w-0" data-testid={testId}
+    <div className="damiao-composer-shell min-w-0" data-testid={testId}
       data-running={isRunning} data-burst={burst} onKeyDown={(event) => {
       if (event.key !== 'Escape' || event.nativeEvent.isComposing || !quote || disabled || isSubmitting) return
       event.preventDefault()
@@ -146,11 +146,11 @@ export function Composer({
       clearQuote()
       textareaRef.current?.focus()
     }}>
-      <div className="milo-composer-surface flow-root">
+      <div className="damiao-composer-surface flow-root">
         {quote ? (
-          <div className="mx-3 mt-2.5 flex items-center gap-2 rounded-xl border border-[var(--milo-border-hairline)] border-l-[3px] border-l-[#d99b26] bg-[var(--milo-surface-quote)] px-3 py-1.5 text-xs" data-testid="composer-quote">
-            <span className="shrink-0 font-medium text-[var(--milo-text-primary)]">回复 {quote.role === 'user' ? '你' : assistantName}</span>
-            <span className="min-w-0 flex-1 truncate text-[var(--milo-text-muted)]" title={quote.excerpt}>{quote.excerpt}</span>
+          <div className="mx-3 mt-2.5 flex items-center gap-2 rounded-xl border border-[var(--damiao-border-hairline)] border-l-[3px] border-l-[#d99b26] bg-[var(--damiao-surface-quote)] px-3 py-1.5 text-xs" data-testid="composer-quote">
+            <span className="shrink-0 font-medium text-[var(--damiao-text-primary)]">回复 {quote.role === 'user' ? '你' : assistantName}</span>
+            <span className="min-w-0 flex-1 truncate text-[var(--damiao-text-muted)]" title={quote.excerpt}>{quote.excerpt}</span>
             <Button variant="ghost" size="icon" className="size-5 shrink-0" disabled={disabled || isSubmitting} aria-label="取消引用" title="取消引用" onClick={() => {
               clearQuote()
               textareaRef.current?.focus()
@@ -191,17 +191,17 @@ export function Composer({
             void addImages(images)
           }}
           placeholder={effectivePlaceholder}
-          className="block max-h-[168px] w-full resize-none bg-transparent px-3 pt-3 pb-1 text-[16px] leading-5 text-[var(--milo-text-primary)] placeholder:text-[var(--milo-text-muted)] focus:outline-none disabled:opacity-60 md:px-4 md:text-[13.5px]"
+          className="block max-h-[168px] w-full resize-none bg-transparent px-3 pt-3 pb-1 text-[16px] leading-5 text-[var(--damiao-text-primary)] placeholder:text-[var(--damiao-text-muted)] focus:outline-none disabled:opacity-60 md:px-4 md:text-[13.5px]"
         />
 
         {error ? (
-          <div className="mx-3 mb-1 rounded-md border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 px-2.5 py-1 text-xs text-[var(--milo-danger-text)]">
+          <div className="mx-3 mb-1 rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-2.5 py-1 text-xs text-[var(--damiao-danger-text)]">
             {error}
           </div>
         ) : null}
 
-        {uploading > 0 ? <p role="status" className="mx-4 text-xs text-[var(--milo-text-secondary)]">正在上传图片 ({uploading})</p> : null}
-        {uploadError ? <p role="alert" className="mx-4 text-xs text-[var(--milo-danger-text)]">{uploadError}</p> : null}
+        {uploading > 0 ? <p role="status" className="mx-4 text-xs text-[var(--damiao-text-secondary)]">正在上传图片 ({uploading})</p> : null}
+        {uploadError ? <p role="alert" className="mx-4 text-xs text-[var(--damiao-danger-text)]">{uploadError}</p> : null}
 
         <div className="flex items-center justify-between gap-2 px-2.5 py-2">
           <div className="flex items-center gap-1">
@@ -221,13 +221,13 @@ export function Composer({
                   aria-label="上传图片"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => fileInput.current?.click()}
-                  className="size-10 rounded-full text-[var(--milo-text-secondary)] md:size-7"
+                  className="size-10 rounded-full text-[var(--damiao-text-secondary)] md:size-7"
                 >
                   <Paperclip className="h-3.5 w-3.5" strokeWidth={1.5} />
                 </Button>
               </>
             ) : null}
-            <span className="hidden pl-1 text-[11px] text-[var(--milo-text-muted)] sm:inline">
+            <span className="hidden pl-1 text-[11px] text-[var(--damiao-text-muted)] sm:inline">
               {isRunning ? 'Enter 实时插话 / Shift+Enter 换行' : 'Enter 发送 / Shift+Enter 换行'}
             </span>
           </div>
@@ -242,7 +242,7 @@ export function Composer({
                 aria-label="停止生成"
                 title="停止当前推理回合"
                 onClick={onStop}
-                className="h-10 gap-1 rounded-full border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/60 px-3 text-[11.5px] text-[var(--milo-danger-text)] hover:bg-[var(--milo-danger-surface)] md:h-8"
+                className="h-10 gap-1 rounded-full border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/60 px-3 text-[11.5px] text-[var(--damiao-danger-text)] hover:bg-[var(--damiao-danger-surface)] md:h-8"
               >
                 <Square className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />
                 <span>{isStopping ? '停止中' : '停止'}</span>
@@ -257,7 +257,7 @@ export function Composer({
               title={isRunning ? '实时插话并入当前推理回合' : '发送消息'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void triggerSubmit()}
-              className="size-10 rounded-full disabled:border-transparent disabled:bg-[var(--milo-surface-disabled)] disabled:bg-none disabled:text-[var(--milo-text-muted)] disabled:opacity-70 disabled:shadow-none md:size-8"
+              className="size-10 rounded-full disabled:border-transparent disabled:bg-[var(--damiao-surface-disabled)] disabled:bg-none disabled:text-[var(--damiao-text-muted)] disabled:opacity-70 disabled:shadow-none md:size-8"
             >
               <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
             </Button>
@@ -281,9 +281,9 @@ function AttachmentPreview({ attachment, disabled, onRemove }: {
     return () => URL.revokeObjectURL(url)
   }, [attachment.file])
   return (
-    <li className="flex min-w-0 max-w-full shrink-0 items-center gap-2 rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] p-1 pr-1.5">
-      <img src={preview} alt="" className="size-9 shrink-0 rounded-lg bg-[var(--milo-surface-card)] object-cover" />
-      <span title={attachment.name} className="min-w-0 max-w-36 truncate text-xs text-[var(--milo-text-secondary)]">{attachment.name}</span>
+    <li className="flex min-w-0 max-w-full shrink-0 items-center gap-2 rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] p-1 pr-1.5">
+      <img src={preview} alt="" className="size-9 shrink-0 rounded-lg bg-[var(--damiao-surface-card)] object-cover" />
+      <span title={attachment.name} className="min-w-0 max-w-36 truncate text-xs text-[var(--damiao-text-secondary)]">{attachment.name}</span>
       <Button variant="ghost" size="icon" className="size-6 shrink-0 rounded-full" disabled={disabled}
         aria-label={`移除图片 ${attachment.name}`} title="移除图片" onClick={onRemove}>
         <X className="size-3" strokeWidth={1.5} />

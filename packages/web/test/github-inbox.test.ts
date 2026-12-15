@@ -28,7 +28,7 @@ function makeFixtureState(markup = '<img src=x onerror="window.injected=true">')
     isFromViewer: false,
   }
   return {
-    viewerLogin: 'milo',
+    viewerLogin: 'damiao',
     repositories: ['acme/web', 'acme/api'],
     counts: { unread: 1, watched: 0, watchedUnread: 0, mine: 1, review: 1, all: 2 },
     watchedClosed: [] as string[],
@@ -40,7 +40,7 @@ function makeFixtureState(markup = '<img src=x onerror="window.injected=true">')
         repo: 'acme/web',
         number: 7,
         title: markup,
-        author: 'milo',
+        author: 'damiao',
         headRefName: 'feat/inbox-v2',
         baseRefName: 'main',
         commentCount: 35,
@@ -80,7 +80,7 @@ function makeFixtureState(markup = '<img src=x onerror="window.injected=true">')
         mine: false,
         review: true,
         ci: 'pending',
-        reviewers: ['milo'],
+        reviewers: ['damiao'],
         latestReply: null,
         recentReplies: [],
         replies: [],
@@ -159,7 +159,7 @@ test('GitHub Inbox renders Master-Detail safely, parses Markdown code/quotes, di
     rows[1]!.querySelector<HTMLButtonElement>('.star-btn')!.click()
     await new Promise<void>((resolve) => setTimeout(resolve, 30))
     const watchCall = calls.find((c) => c.method === 'POST' && c.path === '/watch')
-    assert.deepEqual(JSON.parse(JSON.stringify(watchCall?.body)), { viewerLogin: 'milo', key: 'acme/api#12', watched: true })
+    assert.deepEqual(JSON.parse(JSON.stringify(watchCall?.body)), { viewerLogin: 'damiao', key: 'acme/api#12', watched: true })
     assert.equal(document.getElementById('count-watched')?.textContent, '1')
 
     // Switch to "我的关注" tab and verify only watched PR (#12) is shown

@@ -44,13 +44,13 @@ const comment = (id: string, login: string, minute: number, bodyText = id, body?
 })
 const pr = (number: number, options: { author?: string; replies?: readonly ReturnType<typeof comment>[]; pending?: boolean } = {}) => ({
   number, title: `Fixture ${number}`, url: `https://github.com/acme/web/pull/${number}`, updatedAt: timestamp(number), isDraft: false,
-  reviewDecision: null, author: { login: options.author ?? 'milo' },
-  reviewRequests: { nodes: [{ requestedReviewer: { login: 'Milo' } }, { requestedReviewer: { combinedSlug: 'acme/web' } }] },
+  reviewDecision: null, author: { login: options.author ?? 'damiao' },
+  reviewRequests: { nodes: [{ requestedReviewer: { login: 'Damiao' } }, { requestedReviewer: { combinedSlug: 'acme/web' } }] },
   commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
   comments: { totalCount: options.replies?.length ?? 0, nodes: options.replies ?? [] },
   reviewThreads: { nodes: options.pending ? [{ isResolved: false, comments: { nodes: [] } }] : [] },
 })
-const page = (rows: readonly unknown[], viewer = 'milo') => ({ data: { viewer: { login: viewer }, repository: { pullRequests: { nodes: rows } } } })
+const page = (rows: readonly unknown[], viewer = 'damiao') => ({ data: { viewer: { login: viewer }, repository: { pullRequests: { nodes: rows } } } })
 
 function fixtureRunner() {
   const outputs = new Map<string, unknown>()
@@ -85,7 +85,7 @@ test('one paginated PR read preserves legacy fields and normalizes substantive r
   const emojiPseudoClose = '```js\nfirst\n```' + String.fromCodePoint(0x1f512) + '\n  still code  \n```\nAfter'
   const row = pr(1, {
     replies: [
-      comment('self', 'MILO', 13),
+      comment('self', 'DAMIAO', 13),
       comment('invisible', 'alice', 12, '', '<!-- invisible -->'),
       comment('discussion', 'alice', 7, 'x'.repeat(320)),
       comment('long', 'carol', 6, strippedBodyText, markdownBody),
@@ -125,9 +125,9 @@ test('one paginated PR read preserves legacy fields and normalizes substantive r
   assert.equal(first?.headRefName, 'feat/inbox-v2')
   assert.equal(first?.baseRefName, 'main')
   assert.equal(first?.ci, 'passing')
-  assert.deepEqual(first?.reviewers, ['Milo', 'acme/web'])
-  assert.equal(first?.author, 'milo')
-  assert.equal(first?.viewerLogin, 'milo')
+  assert.deepEqual(first?.reviewers, ['Damiao', 'acme/web'])
+  assert.equal(first?.author, 'damiao')
+  assert.equal(first?.viewerLogin, 'damiao')
   assert.equal(first?.commentCount, 27)
   assert.equal(first?.unresolvedThreadCount, 1)
   assert.equal(first?.hasOlderReviewThreads, true)
@@ -216,12 +216,12 @@ test('github.read keeps the single-repo array and isolates failed repos when rea
   context.after(async () => { await runtime.dispose(); await rm(directory, { recursive: true, force: true }) })
   const read = await runtime.runPromise(PluginHost.use((host) => host.get('github.read'))) as (input?: unknown) => Promise<unknown>
   assert.deepEqual(await read({ repo: 'acme/web' }), [])
-  const expected = { viewerLogin: 'milo', repositories: ['acme/web', 'acme/private'], prs: [], errors: [
+  const expected = { viewerLogin: 'damiao', repositories: ['acme/web', 'acme/private'], prs: [], errors: [
     { repo: 'acme/private', message: '无法读取 acme/private 的 PR，请检查 gh 登录和仓库权限。' },
   ] }
   assert.deepEqual(await read(), expected)
   assert.deepEqual(await read({ repos: [] }), expected)
-  assert.deepEqual(await read({ repos: ['acme/web'] }), { viewerLogin: 'milo', repositories: ['acme/web'], prs: [], errors: [] })
+  assert.deepEqual(await read({ repos: ['acme/web'] }), { viewerLogin: 'damiao', repositories: ['acme/web'], prs: [], errors: [] })
   // R2.2: configOnly reads normalized repositories without invoking gh
   const callsBeforeConfigOnly = calls.length
   assert.deepEqual(await read({ configOnly: true }), { repositories: ['acme/web', 'acme/private'] })
@@ -326,7 +326,7 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   assert.equal(gateCalled, false)
 
   outputs.set('acme/web', [page([
-    pr(4, { author: 'alice', replies: [comment('self', 'MILO', 9)] }),
+    pr(4, { author: 'alice', replies: [comment('self', 'DAMIAO', 9)] }),
     pr(2, { pending: true }), pr(1, { replies: [comment('external', 'alice', 1)] }),
   ])])
   outputs.set('acme/mobile', [page([
@@ -339,19 +339,19 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   ])
 
   // Watchlist validation: invalid key, non-boolean watched, non-visible PR, and mixed pruneClosed/key shapes all return 400
-  await watch({ viewerLogin: 'milo', key: 'invalid-key', watched: true }, 400)
-  await watch({ viewerLogin: 'milo', key: 'acme/web#1', watched: 'yes' }, 400)
-  await watch({ viewerLogin: 'milo', key: 'acme/web#999', watched: true }, 400)
-  await watch({ viewerLogin: 'milo', pruneClosed: false }, 400)
-  await watch({ viewerLogin: 'milo', pruneClosed: true, key: 'acme/web#1' }, 400)
-  await watch({ viewerLogin: 'milo', pruneClosed: true, watched: false }, 400)
+  await watch({ viewerLogin: 'damiao', key: 'invalid-key', watched: true }, 400)
+  await watch({ viewerLogin: 'damiao', key: 'acme/web#1', watched: 'yes' }, 400)
+  await watch({ viewerLogin: 'damiao', key: 'acme/web#999', watched: true }, 400)
+  await watch({ viewerLogin: 'damiao', pruneClosed: false }, 400)
+  await watch({ viewerLogin: 'damiao', pruneClosed: true, key: 'acme/web#1' }, 400)
+  await watch({ viewerLogin: 'damiao', pruneClosed: true, watched: false }, 400)
 
-  const watchedOne = await watch({ viewerLogin: 'milo', key: 'acme/web#1', watched: true })
+  const watchedOne = await watch({ viewerLogin: 'damiao', key: 'acme/web#1', watched: true })
   assert.equal(watchedOne.counts.watched, 1)
   assert.equal(watchedOne.counts.watchedUnread, 1)
   assert.equal(watchedOne.prs.find((item) => item.key === 'acme/web#1')?.watched, true)
-  await watch({ viewerLogin: 'milo', key: 'acme/web#4', watched: true })
-  const watchedThree = await watch({ viewerLogin: 'milo', key: 'acme/mobile#9', watched: true })
+  await watch({ viewerLogin: 'damiao', key: 'acme/web#4', watched: true })
+  const watchedThree = await watch({ viewerLogin: 'damiao', key: 'acme/mobile#9', watched: true })
   assert.equal(watchedThree.counts.watched, 3)
   assert.equal(watchedThree.counts.watchedUnread, 1)
 
@@ -364,7 +364,7 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   assert.equal((await sync()).counts.unread, 0)
 
   // B2 case 1: partial repo failure (acme/mobile fails) -> must NOT mark acme/mobile#9 closed or prune it
-  outputs.set('acme/web', [page([pr(1, { replies: [comment('external', 'alice', 1), comment('new', 'alice', 3), comment('self', 'milo', 5)] })])])
+  outputs.set('acme/web', [page([pr(1, { replies: [comment('external', 'alice', 1), comment('new', 'alice', 3), comment('self', 'damiao', 5)] })])])
   outputs.delete('acme/mobile')
   const partialFail = await sync()
   // acme/web#4 genuinely closed in confirmed repo acme/web; acme/mobile#9 preserved due to error
@@ -376,7 +376,7 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   const afterRepoRemoved = await sync()
   assert.deepEqual(afterRepoRemoved.watchedClosed, ['acme/web#4'])
   // B2 case 3: pruneClosed removes ONLY confirmed closed PR (acme/web#4), keeping acme/mobile#9 intact
-  const pruned = await watch({ viewerLogin: 'milo', pruneClosed: true })
+  const pruned = await watch({ viewerLogin: 'damiao', pruneClosed: true })
   assert.deepEqual(pruned.watchedClosed, [])
   assert.equal(pruned.counts.watched, 1)
 
@@ -402,8 +402,8 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   assert.equal(afterRestart.counts.watched, 1)
   assert.equal(afterRestart.prs[0]?.watched, true)
   assert.deepEqual(afterRestart.watchedClosed, ['acme/mobile#9'])
-  await watch({ viewerLogin: 'milo', pruneClosed: true })
-  const unwatched = await watch({ viewerLogin: 'milo', key: 'acme/web#1', watched: false })
+  await watch({ viewerLogin: 'damiao', pruneClosed: true })
+  const unwatched = await watch({ viewerLogin: 'damiao', key: 'acme/web#1', watched: false })
   assert.equal(unwatched.counts.watched, 0)
 
   // B1 + Non-blocking: extra empty dir or tampered UI on disk revokes trustedBuiltinPopups immediately
@@ -489,8 +489,8 @@ test('R2.1, R2.2 & R4.1: upgrades from Round 3 v2.1 preserving watch/read data, 
     updatedAt: timestamp(1),
   }, null, 2))
   await writeFile(join(dataDir, 'kv-store.json'), JSON.stringify({
-    'read:milo': { 'acme/web#1': timestamp(10) },
-    'watch:milo': { 'acme/web#1': timestamp(2), 'acme/web#4': timestamp(2) },
+    'read:damiao': { 'acme/web#1': timestamp(10) },
+    'watch:damiao': { 'acme/web#1': timestamp(2), 'acme/web#4': timestamp(2) },
   }, null, 2))
 
   const previous = process.env.DAMIAO_DIR
@@ -550,15 +550,15 @@ test('R2.1, R2.2 & R4.1: upgrades from Round 3 v2.1 preserving watch/read data, 
   outputs.set('acme/web', [page([pr(1, { replies: [comment('old', 'alice', 5)] })])])
   outputs.set('acme/mobile', [page([])])
   const synced = await api(app + '/api/sync', {})
-  assert.equal(synced.counts.unread, 0) // preserved read:milo receipt at minute 10
-  assert.equal(synced.counts.watched, 1) // preserved watch:milo for acme/web#1
+  assert.equal(synced.counts.unread, 0) // preserved read:damiao receipt at minute 10
+  assert.equal(synced.counts.watched, 1) // preserved watch:damiao for acme/web#1
   assert.deepEqual(synced.watchedClosed, ['acme/web#4']) // acme/web#4 closed in confirmed acme/web
 
   // R2.2 case A: remove acme/web from config WITHOUT calling /sync -> /inbox & pruneClosed MUST NOT delete acme/web#4!
   await api('/connectors/config', { github: { repositories: ['acme/mobile'] } }, 'PUT')
   const inboxBeforeSync = await api(app + '/api/inbox')
   assert.deepEqual(inboxBeforeSync.watchedClosed, [])
-  await api(app + '/api/watch', { viewerLogin: 'milo', pruneClosed: true })
+  await api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true })
 
   // Re-add acme/web with #4 open -> #4 is STILL watched!
   await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
@@ -595,7 +595,7 @@ test('R2.1, R2.2 & R4.1: upgrades from Round 3 v2.1 preserving watch/read data, 
   releaseConcurrentSync()
   const afterConcurrentSync = await inFlightSync
   assert.deepEqual(afterConcurrentSync.watchedClosed, [])
-  await api(app + '/api/watch', { viewerLogin: 'milo', pruneClosed: true })
+  await api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true })
 
   // Re-add acme/web with #4 open -> #4 is STILL watched!
   await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
@@ -729,7 +729,7 @@ test('R3.1: pruneClosed shares commit lock with connectors config write and skip
   outputs.set('acme/web', [page([pr(4)])])
   outputs.set('acme/mobile', [page([])])
   await api(app + '/api/sync', {})
-  await api(app + '/api/watch', { viewerLogin: 'milo', key: 'acme/web#4', watched: true })
+  await api(app + '/api/watch', { viewerLogin: 'damiao', key: 'acme/web#4', watched: true })
   // Close #4 in snapshot so it becomes a prune candidate
   outputs.set('acme/web', [page([])])
   const withClosed = await api(app + '/api/sync', {})
@@ -760,7 +760,7 @@ test('R3.1: pruneClosed shares commit lock with connectors config write and skip
   const removeTask = api('/sensors/github-prs', { config: { repositories: ['acme/mobile'] } }, 'PATCH')
   await waitForPendingCount(2)
   // Queue pruneClosed behind PATCH on the exact same lock and wait until it is genuinely queued
-  const concurrentPrune = api(app + '/api/watch', { viewerLogin: 'milo', pruneClosed: true })
+  const concurrentPrune = api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true })
   await waitForPendingCount(3)
   releaseLock()
   await Promise.all([lockTask, removeTask])
@@ -886,7 +886,7 @@ test('R4.2 & R4.3: pruneClosed survives idle worker reap while awaiting config l
 
   outputs.set('acme/web', [page([pr(4)])])
   await api(app + '/api/sync', {})
-  await api(app + '/api/watch', { viewerLogin: 'milo', key: 'acme/web#4', watched: true })
+  await api(app + '/api/watch', { viewerLogin: 'damiao', key: 'acme/web#4', watched: true })
   outputs.set('acme/web', [page([])])
   assert.deepEqual((await api(app + '/api/sync', {})).watchedClosed, ['acme/web#4'])
 
@@ -898,7 +898,7 @@ test('R4.2 & R4.3: pruneClosed survives idle worker reap while awaiting config l
     await new Promise<void>((resolve) => setTimeout(resolve, 260))
   })
   await entered
-  const pruneWhileReaped = api(app + '/api/watch', { viewerLogin: 'milo', pruneClosed: true })
+  const pruneWhileReaped = api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true })
   await lockHold
   const pruneAfterReap = await pruneWhileReaped
   assert.deepEqual(pruneAfterReap.watchedClosed, [])
@@ -1007,7 +1007,7 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
 
     // 1) Normal POST /watch under backpressure waits for terminal 200 (never 502 with silent write)
     backpressureEnabled = true
-    const watched = await api(app + '/api/watch', { viewerLogin: 'milo', key: 'acme/web#4', watched: true })
+    const watched = await api(app + '/api/watch', { viewerLogin: 'damiao', key: 'acme/web#4', watched: true })
     assert.equal(backpressureWatchCount, 1)
     assert.equal(watched.prs.find((item) => item.key === 'acme/web#4')?.watched, true)
 
@@ -1019,7 +1019,7 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
     // 2) Backpressured pruneClosed with delayed host_result MUST retain inFlight & config lock until terminal state
     holdNextHostResult = true
     const completionOrder: string[] = []
-    const prunePromise = api(app + '/api/watch', { viewerLogin: 'milo', pruneClosed: true }).then((result) => {
+    const prunePromise = api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true }).then((result) => {
       completionOrder.push('prune')
       return result
     })
@@ -1040,7 +1040,7 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
     assert.deepEqual(diskConfigDuringHold.github?.repositories, ['acme/web', 'acme/mobile'])
     const kvPath = join(directory, 'apps', GITHUB_INBOX_APP_ID, 'data', 'kv-store.json')
     const kvDuringHold = JSON.parse(await readFile(kvPath, 'utf8')) as Record<string, Record<string, string>>
-    assert.ok(kvDuringHold['watch:milo']?.['acme/web#4'], 'star must remain on disk until backpressured prune completes')
+    assert.ok(kvDuringHold['watch:damiao']?.['acme/web#4'], 'star must remain on disk until backpressured prune completes')
 
     deferredHostResult.flush()
     const [pruned] = await Promise.all([prunePromise, configUpdatePromise])
@@ -1049,7 +1049,7 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
     const diskConfigAfter = await readRawConnectorsConfig(directory)
     assert.deepEqual(diskConfigAfter.github?.repositories, ['acme/mobile'])
     const kvAfter = JSON.parse(await readFile(kvPath, 'utf8')) as Record<string, Record<string, string>>
-    assert.equal(kvAfter['watch:milo']?.['acme/web#4'], undefined)
+    assert.equal(kvAfter['watch:damiao']?.['acme/web#4'], undefined)
     assert.deepEqual(uncaught, [])
     assert.deepEqual(unhandled, [])
   } finally {

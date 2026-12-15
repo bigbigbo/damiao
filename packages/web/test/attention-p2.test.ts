@@ -260,7 +260,7 @@ test('Live Desk v2: tray apart from active, presumed_done confirm/reopen, 7-day 
   const confirm = ui.query('[data-testid="attention-loop-loop_p-done"]')!
   assert.equal(done.classList.contains('focus-tone'), false)
   assert.equal(confirm.classList.contains('focus-tone'), false)
-  assert.ok(done.classList.contains('hover:bg-[var(--milo-surface-subtle-hover)]'))
+  assert.ok(done.classList.contains('hover:bg-[var(--damiao-surface-subtle-hover)]'))
   assert.ok(confirm.classList.contains('bg-linear-to-b'))
   assert.match(ui.query('[data-testid="attention-following-section"]')!.textContent ?? '', /处理中.*等对方.*到点提醒/)
   assert.equal(ui.query('[data-testid="attention-active-section"] [data-testid="attention-loop-loop_calm"]'), null)

@@ -194,7 +194,7 @@ export const UpdateAttentionConfigInput = Schema.Struct({
 })
 export type UpdateAttentionConfigInput = typeof UpdateAttentionConfigInput.Type
 
-/** What the user (or Milo on their word) can do to one loop. */
+/** What the user (or Damiao on their word) can do to one loop. */
 export const LoopFeedbackAction = Schema.Literals([
   'done', 'defer', 'snooze', 'someday', 'drop', 'undo_close', 'update_due', 'claim', 'reopen', 'this_week', 'not_urgent',
 ])
@@ -374,7 +374,7 @@ export const AttentionHabit = Schema.Struct({
   key: NonBlank,
   sentence: NonBlank,
   pinned: Schema.Boolean,
-  /** Milo changed something on its own (auto-quiet): tell the user once. */
+  /** Damiao changed something on its own (auto-quiet): tell the user once. */
   notice: Schema.Boolean,
   /** "Louder" is only ever proposed: the change applies on `[对]`. */
   proposal: Schema.Boolean,

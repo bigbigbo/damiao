@@ -40,11 +40,11 @@ const cliMeta = {
 const runtimeSources = { system: '系统', managed: '托管', custom: '自定义' } as const
 const hookStates = { current: '已就绪', outdated: '有更新', not_installed: '未安装' } as const
 
-const secondaryText = 'text-xs leading-5 text-[var(--milo-text-secondary)]'
-const mutedText = 'text-[11px] leading-4 text-[var(--milo-text-muted)]'
-const fieldClass = 'milo-field w-full rounded-lg border border-[var(--milo-border-field)] px-3 py-2 text-xs'
-const errorClass = 'wrap-anywhere text-xs leading-5 text-[var(--milo-danger-text,var(--destructive))]'
-const pathChip = 'wrap-anywhere rounded-md border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-chip)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--milo-text-secondary)]'
+const secondaryText = 'text-xs leading-5 text-[var(--damiao-text-secondary)]'
+const mutedText = 'text-[11px] leading-4 text-[var(--damiao-text-muted)]'
+const fieldClass = 'damiao-field w-full rounded-lg border border-[var(--damiao-border-field)] px-3 py-2 text-xs'
+const errorClass = 'wrap-anywhere text-xs leading-5 text-[var(--damiao-danger-text,var(--destructive))]'
+const pathChip = 'wrap-anywhere rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-chip)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--damiao-text-secondary)]'
 
 /** One settings row: label plus hint on the left, control on the right, separated by hairlines only. */
 function SettingRow({ title, hint, control, extra, htmlFor, hintId }: {
@@ -60,7 +60,7 @@ function SettingRow({ title, hint, control, extra, htmlFor, hintId }: {
       <div className="min-w-0 flex-1 space-y-0.5">
         <label
           htmlFor={htmlFor}
-          className="flex w-fit cursor-pointer flex-wrap items-center gap-2 text-xs font-medium text-[var(--milo-text-primary)]"
+          className="flex w-fit cursor-pointer flex-wrap items-center gap-2 text-xs font-medium text-[var(--damiao-text-primary)]"
         >
           {title}
         </label>
@@ -159,7 +159,7 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
         <CardHeader className="pb-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="flex items-center gap-1.5">
-              <SquareTerminal className="size-4 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+              <SquareTerminal className="size-4 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
               <span>Herdr 状态</span>
             </CardTitle>
             <Button type="button" variant="outline" size="xs" disabled={busyStatus} onClick={() => refresh.mutate()}>
@@ -173,9 +173,9 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
           {status.isPending && !current && <p className={secondaryText}>正在检查 Herdr…</p>}
           {current && state && (
             <>
-              <div className="rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-recessed)]/70 px-3 py-2.5">
+              <div className="rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/70 px-3 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <span className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--milo-text-primary)]">
+                  <span className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--damiao-text-primary)]">
                     <ConnectionStatus label={state.label} tone={state.tone} />
                     {current.version && <Badge variant="outline" className="font-mono text-[10px]">{current.version}</Badge>}
                   </span>
@@ -199,7 +199,7 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
                 )}
                 {(current.state === 'absent' || current.state === 'stopped') && (
                   <a
-                    className="mt-1.5 inline-flex items-center gap-1 text-[11px] leading-4 text-[var(--milo-text-secondary)] underline underline-offset-2"
+                    className="mt-1.5 inline-flex items-center gap-1 text-[11px] leading-4 text-[var(--damiao-text-secondary)] underline underline-offset-2"
                     href={current.installUrl}
                     target="_blank"
                     rel="noreferrer"
@@ -213,7 +213,7 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
               {current.integrationWarnings.length > 0 && (
                 <ul
                   aria-label="集成提醒"
-                  className="space-y-1 rounded-lg border border-[var(--milo-warning-border)] bg-[var(--milo-warning-surface)]/70 px-2.5 py-2 text-[11px] leading-4 text-[var(--milo-warning-text)]"
+                  className="space-y-1 rounded-lg border border-[var(--damiao-warning-border)] bg-[var(--damiao-warning-surface)]/70 px-2.5 py-2 text-[11px] leading-4 text-[var(--damiao-warning-text)]"
                 >
                   {current.integrationWarnings.map((warning) => (
                     <li key={warning} className="flex items-start gap-1.5 wrap-anywhere">
@@ -224,10 +224,10 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
                 </ul>
               )}
 
-              <div className="divide-y divide-[var(--milo-border-hairline)]">
+              <div className="divide-y divide-[var(--damiao-border-hairline)]">
                 <SettingRow
                   title="启用 Herdr 技能"
-                  hint="关闭后 Milo 不再派发子代理，已有协调任务保持不变。"
+                  hint="关闭后助手不再派发子代理，已有协调任务保持不变。"
                   htmlFor={skillId}
                   hintId={skillHintId}
                   extra={toggle.error ? <p role="alert" className={errorClass}>{formatApiError(toggle.error)}</p> : undefined}
@@ -248,7 +248,7 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
               </div>
 
               {visibleHooks.length > 0 && (
-                <section aria-label="Agent Hook" className="space-y-1.5 border-t border-[var(--milo-border-hairline)] pt-3">
+                <section aria-label="Agent Hook" className="space-y-1.5 border-t border-[var(--damiao-border-hairline)] pt-3">
                   <p className="text-xs font-medium">Agent Hook</p>
                   <ul className="space-y-1">
                     {visibleHooks.map((hook) => (
@@ -262,8 +262,8 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
                   </ul>
                 </section>
               )}
-              <div className="space-y-1.5 border-t border-[var(--milo-border-hairline)] pt-3">
-                <p className="text-xs font-medium text-[var(--milo-text-primary)]">本机 Coding CLI</p>
+              <div className="space-y-1.5 border-t border-[var(--damiao-border-hairline)] pt-3">
+                <p className="text-xs font-medium text-[var(--damiao-text-primary)]">本机 Coding CLI</p>
                 <ul aria-label="本机 Coding CLI" className="flex flex-wrap gap-1.5">
                   {current.detectedCodingClis.map((cli) => (
                     <li key={cli.id}>
@@ -312,13 +312,13 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
                   <Button type="submit" size="xs" variant="default" disabled={!draft || editorBusy || revisionConflict || overLimit}>{save.isPending ? '保存中…' : '保存'}</Button>
                   {revisionConflict && <Button type="button" size="xs" variant="outline" disabled={preferences.isFetching} onClick={() => void reload()}>加载最新版本</Button>}
                   {save.isSuccess && !draft && <span role="status" className={mutedText}>已保存</span>}
-                  <span className={cn(mutedText, 'ml-auto font-mono tabular-nums', overLimit && 'text-[var(--milo-danger-text)]')}>
+                  <span className={cn(mutedText, 'ml-auto font-mono tabular-nums', overLimit && 'text-[var(--damiao-danger-text)]')}>
                     {content.length} / {document.maxChars}
                   </span>
                 </div>
               </form>
-              <details className="group rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-recessed)]/60 open:pb-2.5">
-                <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg [&::-webkit-details-marker]:hidden px-2.5 py-2 text-xs font-medium text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--milo-focus-color)]">
+              <details className="group rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/60 open:pb-2.5">
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg [&::-webkit-details-marker]:hidden px-2.5 py-2 text-xs font-medium text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)]">
                   <WandSparkles aria-hidden="true" className="size-3.5" strokeWidth={1.5} />
                   AI 帮我生成
                   <ChevronDown aria-hidden="true" className="size-3.5 transition-transform group-open:rotate-180 motion-reduce:transition-none" />

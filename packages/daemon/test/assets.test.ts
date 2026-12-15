@@ -595,15 +595,15 @@ test('message bookmarks persist across reindex, restore archived copies, and rem
     })
     const expected = `- 角色：${message.role === 'user' ? '用户' : '助手'}\n- 来源会话：${message.threadId ? '发版旁聊' : '主对话'}\n- 时间：${message.createdAt}\n\n${message.content}`
     const markdown = await readFile(asset.absolutePath, 'utf8')
-    assert.match(markdown, /^<!-- agent-desk:message-bookmark:[a-f0-9]{64} -->\n\n/u)
+    assert.match(markdown, /^<!-- damiao:message-bookmark:[a-f0-9]{64} -->\n\n/u)
     assert.equal(markdown.slice(markdown.indexOf('\n\n') + 2), expected)
     assert.equal((await json<AssetContentResponse>(`/assets/${asset.id}/content`)).textContent, expected)
   }
   await json('/assets/reindex', 'POST')
   const fts = await json<AssetListResponse>('/assets?q=' + encodeURIComponent('独特全文尾部'))
   assert.deepEqual(fts.items.map(({ id }) => id), [records[1]!.id])
-  for (const term of ['agent-desk', 'message-bookmark']) {
-    assert.equal((await json<AssetListResponse>(`/assets?q=${term}`)).total, 0)
+  for (const term of ['damiao:message-bookmark', 'message-bookmark']) {
+    assert.equal((await json<AssetListResponse>(`/assets?q=${encodeURIComponent(term)}`)).total, 0)
   }
   for (const asset of records) {
     const rebuilt = await json<AssetRecord>(`/assets/${asset.id}`)
@@ -749,7 +749,8 @@ test('the derived index rebuild clears legacy bookmark markers and keeps its lar
   const { directory, open } = await home(context)
   const assets = open()
   const saved = assets.bookmarkMessage(bookmarkFixture, null)
-  const withHeader = await readFile(saved.absolutePath, 'utf8')
+  const withHeader = (await readFile(saved.absolutePath, 'utf8')).replace(/^<!-- damiao:/u, '<!-- agent-desk:')
+  await writeFile(saved.absolutePath, withHeader)
   assets.stop()
 
   const legacy = new Database(assets.indexPath)
@@ -760,9 +761,16 @@ test('the derived index rebuild clears legacy bookmark markers and keeps its lar
     legacy.close()
   }
   const reopened = open()
-  assert.equal(reopened.search('agent-desk').total, 0)
+  assert.deepEqual(reopened.messageBookmarkIds(), [bookmarkFixture.id])
+  assert.equal(reopened.bookmarkMessage(bookmarkFixture, null).id, saved.id)
+  assert.equal(await readFile(saved.absolutePath, 'utf8'), withHeader)
+  const content = reopened.content(saved.id)
+  assert.equal(content.asset.messageId, bookmarkFixture.id)
+  assert.equal(content.textContent, withHeader.slice(withHeader.indexOf('\n\n') + 2))
+  for (const term of ['agent-desk', 'message-bookmark']) {
+    assert.equal(reopened.search(term).total, 0)
+  }
   assert.equal(reopened.search('全文内容关键字').total, 1)
-  assert.deepEqual(reopened.get(saved.id), saved)
   await truncate(saved.absolutePath, maxRawStreamBytes + 1)
   assert.equal(reopened.get(saved.id).sha256, null)
   assert.equal(reopened.search('全文内容关键字').total, 0)

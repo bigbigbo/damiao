@@ -19,8 +19,8 @@ import { formatApiError, HttpError, NetworkError } from '../services/errors.js'
 import { externalHttpUrl } from './ConnectionStatus.js'
 import { Button } from './ui/button.js'
 
-const field = 'milo-field w-full rounded-lg border px-3 py-2 text-sm'
-const alertClass = 'text-xs text-[var(--milo-danger-text)]'
+const field = 'damiao-field w-full rounded-lg border px-3 py-2 text-sm'
+const alertClass = 'text-xs text-[var(--damiao-danger-text)]'
 const pollEveryMs = 2_000
 const pollTimeoutMs = 120_000
 
@@ -58,7 +58,7 @@ export function ComposioKeyForm({ api, hasKey, onSaved }: {
 
   return (
     <form
-      className="space-y-3 rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)] p-3"
+      className="space-y-3 rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)] p-3"
       onSubmit={(event) => { event.preventDefault(); if (key.trim()) void save(key.trim()) }}
     >
       <label className="block space-y-1.5 text-xs font-medium">
@@ -75,7 +75,7 @@ export function ComposioKeyForm({ api, hasKey, onSaved }: {
           onChange={(event) => { setKey(event.target.value); setError(null) }}
         />
       </label>
-      <p id={hintId} className="text-xs text-[var(--milo-text-secondary)]">
+      <p id={hintId} className="text-xs text-[var(--damiao-text-secondary)]">
         请使用 Open Platform 项目设置中 ak_ 开头的 Project API Key（非 Connect 的 ck_ Key）
       </p>
       {hasConnectKey ? (
@@ -120,7 +120,7 @@ export function DisconnectComposioAccount({ api, connectorId, label, hasSensor, 
   const action = active ? '断开连接' : '清理授权记录'
 
   return (
-    <div className="space-y-2 border-t border-[var(--milo-border-hairline)] pt-3">
+    <div className="space-y-2 border-t border-[var(--damiao-border-hairline)] pt-3">
       {confirm ? (
         <>
           <p className="text-xs">确认{action}「{label}」？{hasSensor ? '配套感知器也会移除。' : ''}</p>
@@ -244,7 +244,7 @@ export function ComposioAuthDialog({ api, hasKey, target, onClose, onOpenSensors
   if (result?.account.status === 'active') {
     const connectorId = result.account.connectorId
     return (
-      <div className="space-y-3 rounded-xl border border-[var(--milo-success-border)] bg-[var(--milo-success-surface)] p-4 text-[var(--milo-success-text)]">
+      <div className="space-y-3 rounded-xl border border-[var(--damiao-success-border)] bg-[var(--damiao-success-surface)] p-4 text-[var(--damiao-success-text)]">
         <p role="status" className="flex items-center gap-2 text-sm font-semibold">
           <CircleCheck aria-hidden="true" className="size-5" /> 已连接 · 发现 {result.connector?.toolCount ?? 0} 个工具
         </p>
@@ -261,15 +261,15 @@ export function ComposioAuthDialog({ api, hasKey, target, onClose, onOpenSensors
     <div className="space-y-4">
       {!hasKey ? (
         <div className="space-y-2">
-          <p className="text-xs text-[var(--milo-text-secondary)]">首次授权需要保存一次 Composio API Key。保存后可在这里继续。</p>
+          <p className="text-xs text-[var(--damiao-text-secondary)]">首次授权需要保存一次 Composio API Key。保存后可在这里继续。</p>
           <ComposioKeyForm api={api} hasKey={false} />
         </div>
       ) : null}
       {auth ? (
-        <div className="space-y-3 rounded-xl border border-[var(--milo-border-default)] p-3 text-xs">
+        <div className="space-y-3 rounded-xl border border-[var(--damiao-border-default)] p-3 text-xs">
           <p role="status" className="font-medium">{check ? '正在检查授权…' : accountStatusLabels[status]}</p>
           {auth.url && status === 'pending' ? (
-            <p className="text-[var(--milo-text-secondary)]">
+            <p className="text-[var(--damiao-text-secondary)]">
               在新标签页完成授权。
               <a href={auth.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium underline underline-offset-2">
                 打开授权链接 <ExternalLink aria-hidden="true" className="size-3" />

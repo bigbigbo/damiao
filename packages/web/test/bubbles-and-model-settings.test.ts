@@ -342,7 +342,7 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
 
   const unreadUserHtml = renderToStaticMarkup(createElement(MessageItem, { message: userMessage }))
   assert.match(unreadUserHtml, /ml-auto/)
-  assert.match(unreadUserHtml, /milo-user-bubble/)
+  assert.match(unreadUserHtml, /damiao-user-bubble/)
   assert.match(unreadUserHtml, /rounded-tr-sm/)
   assert.match(unreadUserHtml, /已发送/)
   assert.doesNotMatch(unreadUserHtml, /已读/)
@@ -372,8 +372,8 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
   }
   const assistantHtml = renderToStaticMarkup(createElement(MessageItem, { message: assistantMessage }))
   assert.match(assistantHtml, /rounded-tl-sm/)
-  assert.match(assistantHtml, /milo-assistant-bubble/)
-  assert.match(assistantHtml, /Milo/)
+  assert.match(assistantHtml, /damiao-assistant-bubble/)
+  assert.match(assistantHtml, /Damiao/)
   assert.match(assistantHtml, /<strong[^>]*>气泡组件<\/strong>/)
   assert.doesNotMatch(assistantHtml, /\*\*/)
 
@@ -467,7 +467,7 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
       }),
     ),
   )
-  assert.match(threadHtml, /milo-canvas-glow/)
+  assert.match(threadHtml, /damiao-canvas-glow/)
   assert.match(threadHtml, /已读 · 收到/)
   assert.doesNotMatch(threadHtml, /\*\*/)
 })

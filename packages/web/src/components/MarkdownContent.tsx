@@ -98,10 +98,10 @@ function MarkdownCodeBlock({ language, code }: { readonly language: string; read
   return (
     <div
       data-testid="markdown-code-block"
-      className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[var(--milo-surface-code)] text-[var(--milo-text-code)] shadow-sm"
+      className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[var(--damiao-surface-code)] text-[var(--damiao-text-code)] shadow-sm"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--milo-surface-code-header)] px-3.5 py-1.5">
-        <span className="min-w-0 truncate font-mono text-[10.5px] tracking-wide text-[var(--milo-text-code-label)] uppercase">
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--damiao-surface-code-header)] px-3.5 py-1.5">
+        <span className="min-w-0 truncate font-mono text-[10.5px] tracking-wide text-[var(--damiao-text-code-label)] uppercase">
           {language || 'TEXT'}
         </span>
         <button
@@ -116,7 +116,7 @@ function MarkdownCodeBlock({ language, code }: { readonly language: string; read
               ? 'text-emerald-400'
               : copyStatus === 'failed'
                 ? 'text-rose-400'
-                : 'text-[var(--milo-text-code-label)] hover:bg-white/10 hover:text-[var(--milo-text-code)]',
+                : 'text-[var(--damiao-text-code-label)] hover:bg-white/10 hover:text-[var(--damiao-text-code)]',
           )}
         >
           {copyStatus === 'copied' ? (
@@ -152,7 +152,7 @@ function MarkdownBlockquote({
 
   if (insideBlockquote || !payload) {
     return (
-      <blockquote className="space-y-1 rounded-r-lg border-l-[3px] border-[var(--milo-border-strong)] bg-[var(--milo-surface-quote)]/80 py-1.5 pr-3 pl-3.5 text-[var(--milo-text-secondary)]">
+      <blockquote className="space-y-1 rounded-r-lg border-l-[3px] border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-quote)]/80 py-1.5 pr-3 pl-3.5 text-[var(--damiao-text-secondary)]">
         {children}
       </blockquote>
     )
@@ -164,7 +164,7 @@ function MarkdownBlockquote({
   return (
     <blockquote
       data-testid="markdown-blockquote"
-      className="flow-root rounded-r-lg border-l-[3px] border-[var(--milo-border-strong)] bg-[var(--milo-surface-quote)]/80 py-2 pr-2.5 pl-3.5 text-[var(--milo-text-secondary)] [&>*:not(button)+*]:mt-1"
+      className="flow-root rounded-r-lg border-l-[3px] border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-quote)]/80 py-2 pr-2.5 pl-3.5 text-[var(--damiao-text-secondary)] [&>*:not(button)+*]:mt-1"
     >
       <button
         type="button"
@@ -174,12 +174,12 @@ function MarkdownBlockquote({
         title={copyStatus === 'copied' ? '已复制' : copyStatus === 'failed' ? '复制失败' : '复制'}
         onClick={() => void handleCopy()}
         className={cn(
-          'float-right -mt-0.5 mb-1 ml-2 inline-flex size-6 cursor-pointer select-none items-center justify-center rounded-md border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]/80 transition-colors',
+          'float-right -mt-0.5 mb-1 ml-2 inline-flex size-6 cursor-pointer select-none items-center justify-center rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/80 transition-colors',
           copyStatus === 'copied'
             ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
             : copyStatus === 'failed'
               ? 'border-rose-500/30 text-rose-600 dark:text-rose-400'
-              : 'text-[var(--milo-text-muted)] hover:border-[var(--milo-border-default)] hover:bg-[var(--milo-surface-card)] hover:text-[var(--milo-text-primary)]',
+              : 'text-[var(--damiao-text-muted)] hover:border-[var(--damiao-border-default)] hover:bg-[var(--damiao-surface-card)] hover:text-[var(--damiao-text-primary)]',
         )}
       >
         {copyStatus === 'copied' ? (
@@ -212,10 +212,10 @@ function MarkdownTable({
   return (
     <div
       data-testid="markdown-table"
-      className="min-w-0 overflow-hidden rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]"
+      className="min-w-0 overflow-hidden rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]"
     >
       {payload ? (
-        <div className="flex items-center justify-end border-b border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)]/70 px-2 py-1 dark:bg-[var(--milo-surface-elevated)]/70">
+        <div className="flex items-center justify-end border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)]/70 px-2 py-1 dark:bg-[var(--damiao-surface-elevated)]/70">
           <button
             type="button"
             data-testid="markdown-table-copy"
@@ -229,7 +229,7 @@ function MarkdownTable({
                 ? 'text-emerald-600 dark:text-emerald-400'
                 : copyStatus === 'failed'
                   ? 'text-rose-600 dark:text-rose-400'
-                  : 'text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)]',
+                  : 'text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]',
             )}
           >
             {copyStatus === 'copied' ? (
@@ -291,32 +291,32 @@ const MARKDOWN_REMARK_PLUGINS: NonNullable<ReactMarkdownOptions['remarkPlugins']
 
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children, id, className }) => (
-    <h1 id={id} className={cn('pt-1 text-[16px] font-semibold tracking-tight text-[var(--milo-text-primary)]', className)}>
+    <h1 id={id} className={cn('pt-1 text-[16px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', className)}>
       {children}
     </h1>
   ),
   h2: ({ children, id, className }) => (
-    <h2 id={id} className={cn('pt-0.5 text-[15px] font-semibold tracking-tight text-[var(--milo-text-primary)]', className)}>
+    <h2 id={id} className={cn('pt-0.5 text-[15px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', className)}>
       {children}
     </h2>
   ),
   h3: ({ children, id, className }) => (
-    <h3 id={id} className={cn('text-[14px] font-semibold text-[var(--milo-text-primary)]', className)}>
+    <h3 id={id} className={cn('text-[14px] font-semibold text-[var(--damiao-text-primary)]', className)}>
       {children}
     </h3>
   ),
   h4: ({ children, id, className }) => (
-    <h4 id={id} className={cn('text-[13px] font-semibold text-[var(--milo-text-primary)]', className)}>
+    <h4 id={id} className={cn('text-[13px] font-semibold text-[var(--damiao-text-primary)]', className)}>
       {children}
     </h4>
   ),
   h5: ({ children, id, className }) => (
-    <h5 id={id} className={cn('text-[13px] font-semibold text-[var(--milo-text-primary)]', className)}>
+    <h5 id={id} className={cn('text-[13px] font-semibold text-[var(--damiao-text-primary)]', className)}>
       {children}
     </h5>
   ),
   h6: ({ children, id, className }) => (
-    <h6 id={id} className={cn('text-[13px] font-semibold text-[var(--milo-text-primary)]', className)}>
+    <h6 id={id} className={cn('text-[13px] font-semibold text-[var(--damiao-text-primary)]', className)}>
       {children}
     </h6>
   ),
@@ -333,7 +333,7 @@ const MARKDOWN_COMPONENTS: Components = {
         className={cn(
           isTaskList
             ? 'list-none space-y-1 pl-1'
-            : 'list-disc space-y-1 pl-5 marker:text-[var(--milo-text-muted)]',
+            : 'list-disc space-y-1 pl-5 marker:text-[var(--damiao-text-muted)]',
           className,
         )}
       >
@@ -345,7 +345,7 @@ const MARKDOWN_COMPONENTS: Components = {
     <ol
       start={start}
       className={cn(
-        'list-decimal space-y-1 pl-5 marker:font-mono marker:text-xs marker:text-[var(--milo-text-muted)]',
+        'list-decimal space-y-1 pl-5 marker:font-mono marker:text-xs marker:text-[var(--damiao-text-muted)]',
         className,
       )}
     >
@@ -357,13 +357,13 @@ const MARKDOWN_COMPONENTS: Components = {
       {children}
     </li>
   ),
-  hr: () => <hr className="my-2 border-[var(--milo-border-default)]" />,
+  hr: () => <hr className="my-2 border-[var(--damiao-border-default)]" />,
   strong: ({ children }) => (
-    <strong className="font-semibold text-[var(--milo-text-primary)]">{children}</strong>
+    <strong className="font-semibold text-[var(--damiao-text-primary)]">{children}</strong>
   ),
   em: ({ children }) => <em className="italic">{children}</em>,
   del: ({ children }) => (
-    <del className="text-[var(--milo-text-muted)] line-through">{children}</del>
+    <del className="text-[var(--damiao-text-muted)] line-through">{children}</del>
   ),
   pre: ({ node, children }) => {
     const codeBlock = extractCodeBlockProps(node as unknown as HastNodeLike | undefined)
@@ -371,13 +371,13 @@ const MARKDOWN_COMPONENTS: Components = {
       return <MarkdownCodeBlock language={codeBlock.language} code={codeBlock.code} />
     }
     return (
-      <pre className="min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-[var(--milo-surface-code)] px-3 py-2.5 font-mono text-[12px] leading-5 text-[var(--milo-text-code)]">
+      <pre className="min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-[var(--damiao-surface-code)] px-3 py-2.5 font-mono text-[12px] leading-5 text-[var(--damiao-text-code)]">
         {children}
       </pre>
     )
   },
   code: ({ children }) => (
-    <code className="rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-code-inline)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--milo-text-primary)]">
+    <code className="rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-code-inline)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--damiao-text-primary)]">
       {children}
     </code>
   ),
@@ -387,12 +387,12 @@ const MARKDOWN_COMPONENTS: Components = {
     </MarkdownTable>
   ),
   thead: ({ children }) => (
-    <thead className="border-b border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] text-[var(--milo-text-secondary)] dark:bg-[var(--milo-surface-elevated)]">
+    <thead className="border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-[var(--damiao-text-secondary)] dark:bg-[var(--damiao-surface-elevated)]">
       {children}
     </thead>
   ),
   tbody: ({ children }) => (
-    <tbody className="divide-y divide-[var(--milo-border-hairline)]">{children}</tbody>
+    <tbody className="divide-y divide-[var(--damiao-border-hairline)]">{children}</tbody>
   ),
   tr: ({ children }) => <tr>{children}</tr>,
   th: ({ children, style }) => (
@@ -401,7 +401,7 @@ const MARKDOWN_COMPONENTS: Components = {
     </th>
   ),
   td: ({ children, style }) => (
-    <td style={style} className="px-2.5 py-1.5 text-[var(--milo-text-secondary)]">
+    <td style={style} className="px-2.5 py-1.5 text-[var(--damiao-text-secondary)]">
       {children}
     </td>
   ),
@@ -466,7 +466,7 @@ const MARKDOWN_COMPONENTS: Components = {
         <span
           title={title || classified.displayPath}
           data-file-path={classified.displayPath}
-          className="inline-block min-w-0 max-w-full wrap-anywhere rounded border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)] px-1.5 py-0.5 font-mono text-[12px] leading-4 text-[var(--milo-text-primary)]"
+          className="inline-block min-w-0 max-w-full wrap-anywhere rounded border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-1.5 py-0.5 font-mono text-[12px] leading-4 text-[var(--damiao-text-primary)]"
         >
           {children}
         </span>
@@ -523,7 +523,7 @@ export const MarkdownContent = memo(function MarkdownContent({
     <div
       className={cn(
         exportMode ? 'share-card-markdown' : cn(
-          'min-w-0 space-y-2.5 wrap-anywhere text-[var(--milo-text-primary)] tracking-[-0.005em]',
+          'min-w-0 space-y-2.5 wrap-anywhere text-[var(--damiao-text-primary)] tracking-[-0.005em]',
           compact ? 'text-[12.5px] leading-[1.55]' : 'text-[14px] leading-[1.65]',
         ),
         className,

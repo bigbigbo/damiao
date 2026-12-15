@@ -94,12 +94,12 @@ export function DecisionCard({
         <CardHeader className="pb-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <Send className="h-3.5 w-3.5 shrink-0 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+              <Send className="h-3.5 w-3.5 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
               <CardTitle className="truncate">{ext.title}</CardTitle>
             </div>
             {threadLink}
           </div>
-          <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-[var(--milo-text-muted)]">
+          <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-[var(--damiao-text-muted)]">
             {ext.target ? <Badge variant="outline">目标: {ext.target}</Badge> : null}
             {ext.identity ? <Badge variant="outline">身份: {ext.identity}</Badge> : null}
             {ext.action ? <Badge variant="outline">{ext.action}</Badge> : null}
@@ -107,7 +107,7 @@ export function DecisionCard({
         </CardHeader>
 
         <CardContent className="space-y-2 pt-1">
-          <div className="flex items-center justify-between text-[11px] text-[var(--milo-text-muted)]">
+          <div className="flex items-center justify-between text-[11px] text-[var(--damiao-text-muted)]">
             <span>外发草稿（可直接在框内改字后再发送）</span>
             <div className="flex items-center gap-1.5">
               {isDraftEdited ? (
@@ -117,7 +117,7 @@ export function DecisionCard({
                     type="button"
                     disabled={disabled}
                     onClick={() => setDraftText(ext.draft)}
-                    className="text-[11px] text-[var(--milo-text-muted)] hover:text-[var(--milo-text-primary)] hover:underline cursor-pointer"
+                    className="text-[11px] text-[var(--damiao-text-muted)] hover:text-[var(--damiao-text-primary)] hover:underline cursor-pointer"
                   >
                     还原原文
                   </button>
@@ -134,10 +134,10 @@ export function DecisionCard({
             onChange={(event) => setDraftText(event.target.value)}
             rows={4}
             placeholder="编辑将要发送的内容草稿..."
-            className="milo-field w-full resize-y rounded-md border p-2.5 text-xs leading-5 bg-[var(--milo-surface-recessed)]/40 focus:bg-[var(--milo-surface-elevated)]"
+            className="damiao-field w-full resize-y rounded-md border p-2.5 text-xs leading-5 bg-[var(--damiao-surface-recessed)]/40 focus:bg-[var(--damiao-surface-elevated)]"
           />
           {localError ? (
-            <p className="rounded-md border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--milo-danger-text)]">
+            <p className="rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--damiao-danger-text)]">
               {localError}
             </p>
           ) : null}
@@ -209,7 +209,7 @@ export function DecisionCard({
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <AppWindow className="h-4 w-4 shrink-0 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+            <AppWindow className="h-4 w-4 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
             <CardTitle className="truncate">{appEnable.title}</CardTitle>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -224,9 +224,9 @@ export function DecisionCard({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="space-y-2.5 pt-1 text-xs text-[var(--milo-text-secondary)]">
+      <CardContent className="space-y-2.5 pt-1 text-xs text-[var(--damiao-text-secondary)]">
         <div className="flex items-center justify-between gap-2">
-          <div className="font-medium text-[var(--milo-text-primary)]">{appEnable.name}</div>
+          <div className="font-medium text-[var(--damiao-text-primary)]">{appEnable.name}</div>
           {appEnable.appId && onLoadAppPreview ? (
             <Button
               variant="outline"
@@ -242,7 +242,7 @@ export function DecisionCard({
         {appEnable.description ? <p>{appEnable.description}</p> : null}
         {appEnable.permissions.length > 0 ? (
           <div className="space-y-1">
-            <div className="text-[11px] text-[var(--milo-text-muted)]">申请的宿主权限</div>
+            <div className="text-[11px] text-[var(--damiao-text-muted)]">申请的宿主权限</div>
             <div className="flex flex-wrap gap-1">
               {appEnable.permissions.map((perm) => (
                 <Badge key={perm} className="font-mono">
@@ -254,7 +254,7 @@ export function DecisionCard({
         ) : null}
         {appEnable.endpoints.length > 0 ? (
           <div className="space-y-1">
-            <div className="text-[11px] text-[var(--milo-text-muted)]">暴露的双向接口</div>
+            <div className="text-[11px] text-[var(--damiao-text-muted)]">暴露的双向接口</div>
             <div className="flex flex-wrap gap-1">
               {appEnable.endpoints.map((ep) => (
                 <Badge key={`${ep.method}-${ep.path}`} variant="outline" className="font-mono">
@@ -266,13 +266,13 @@ export function DecisionCard({
           </div>
         ) : null}
         {previewOpen ? (
-          <div className="overflow-hidden rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)]">
-            <div className="flex items-center justify-between border-b border-[var(--milo-border-default)] px-2.5 py-1 text-[11px] text-[var(--milo-text-muted)]">
+          <div className="overflow-hidden rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)]">
+            <div className="flex items-center justify-between border-b border-[var(--damiao-border-default)] px-2.5 py-1 text-[11px] text-[var(--damiao-text-muted)]">
               <span>隔离预览（只读沙盒，未确认前不影响当前启用版本）</span>
               {appEnable.version ? <span className="font-mono">{appEnable.version}</span> : null}
             </div>
             {previewLoading ? (
-              <div className="flex h-44 items-center justify-center text-xs text-[var(--milo-text-muted)]">
+              <div className="flex h-44 items-center justify-center text-xs text-[var(--damiao-text-muted)]">
                 正在加载预览...
               </div>
             ) : (
@@ -281,13 +281,13 @@ export function DecisionCard({
                 sandbox={MINI_APP_SANDBOX_ATTR}
                 referrerPolicy="no-referrer"
                 srcDoc={previewSrcDoc}
-                className="h-52 w-full border-0 bg-[var(--milo-surface-card)]"
+                className="h-52 w-full border-0 bg-[var(--damiao-surface-card)]"
               />
             )}
           </div>
         ) : null}
         {localError ? (
-          <p className="rounded-md border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--milo-danger-text)]">
+          <p className="rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--damiao-danger-text)]">
             {localError}
           </p>
         ) : null}

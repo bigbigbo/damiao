@@ -8,9 +8,9 @@ import { SafeExternalLink } from './SafeExternalLink.js'
 import { Button } from './ui/button.js'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.js'
 
-const secondary = 'text-[var(--milo-text-secondary)]'
-const rows = 'divide-y divide-[var(--milo-border-hairline)]'
-const field = 'w-full rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-subtle)] px-2 py-1.5 text-xs'
+const secondary = 'text-[var(--damiao-text-secondary)]'
+const rows = 'divide-y divide-[var(--damiao-border-hairline)]'
+const field = 'w-full rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-subtle)] px-2 py-1.5 text-xs'
 
 interface FactRowProps {
   readonly fact: WorldFact
@@ -125,12 +125,12 @@ export function DeskLedger({ open, onOpenChange, ledger, ledgerError, onRetryLed
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop data-testid="desk-ledger-backdrop" className="fixed inset-0 z-40 bg-[var(--milo-overlay-scrim)] backdrop-blur-[3px]" />
+        <Dialog.Backdrop data-testid="desk-ledger-backdrop" className="fixed inset-0 z-40 bg-[var(--damiao-overlay-scrim)] backdrop-blur-[3px]" />
         <Dialog.Popup data-testid="desk-ledger" aria-modal="true" finalFocus={() => !chatting.current}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[80vh] w-[calc(100vw-32px)] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)] text-[var(--milo-text-primary)] shadow-[var(--milo-shadow-modal)] outline-none supports-[height:100dvh]:max-h-[80dvh]">
+          className="fixed left-1/2 top-1/2 z-50 flex max-h-[80vh] w-[calc(100vw-32px)] max-w-2xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-modal)] outline-none supports-[height:100dvh]:max-h-[80dvh]">
           <header className="flex shrink-0 items-center justify-between px-5 py-3">
             <Dialog.Title className="text-sm font-semibold">值班底账</Dialog.Title>
-            <Dialog.Close aria-label="关闭值班底账" className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--milo-focus-color)]"><X className="size-4" /></Dialog.Close>
+            <Dialog.Close aria-label="关闭值班底账" className="flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)]"><X className="size-4" /></Dialog.Close>
           </header>
           <Tabs value={tab} onValueChange={setTab} className="min-h-0 flex-1">
             <TabsList aria-label="值班底账" className="shrink-0 flex-wrap gap-0 px-3 sm:px-5">
@@ -139,7 +139,7 @@ export function DeskLedger({ open, onOpenChange, ledger, ledgerError, onRetryLed
               <TabsTrigger value="flow" data-testid="desk-tab-flow">今日流水</TabsTrigger>
             </TabsList>
             {error || ledgerError ? (
-              <div className="shrink-0 space-y-1 border-b border-[var(--milo-border-hairline)] px-5 py-3 text-xs text-[var(--milo-danger-text)]">
+              <div className="shrink-0 space-y-1 border-b border-[var(--damiao-border-hairline)] px-5 py-3 text-xs text-[var(--damiao-danger-text)]">
                 {error ? <p role="alert">{error}</p> : null}
                 {ledgerError ? <div className="flex items-center justify-between gap-3">
                   <p role="alert" className="wrap-anywhere">暂时读不到值班底账：{ledgerError}</p>

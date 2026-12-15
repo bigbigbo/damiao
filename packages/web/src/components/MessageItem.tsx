@@ -149,7 +149,7 @@ export function MessageItem({
     <button type="button" data-testid={`message-quote-${message.id}`}
       className={cn(
         'mb-2 block w-full min-w-0 cursor-pointer rounded-lg border-l-2 px-3 py-1.5 text-left text-xs transition-colors',
-        isUser ? 'milo-user-quote border-amber-300/80 text-zinc-100' : 'border-[#d99b26] bg-[var(--milo-surface-quote)] text-[var(--milo-text-secondary)] hover:bg-[var(--milo-surface-subtle-hover)]',
+        isUser ? 'damiao-user-quote border-amber-300/80 text-zinc-100' : 'border-[#d99b26] bg-[var(--damiao-surface-quote)] text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-subtle-hover)]',
       )}
       onClick={(event) => {
         const lane = event.currentTarget.closest('[data-conversation-lane]')
@@ -174,8 +174,8 @@ export function MessageItem({
       size="xs"
       data-testid={`message-open-thread-${message.id}`}
       onClick={openThread}
-      className={cn('h-6 min-w-0 max-w-full rounded-full px-2 text-[11px] text-[var(--milo-text-secondary)]',
-        threadTitle ? 'mt-2 shrink border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]/70 pointer-coarse:min-h-10' : 'milo-message-action',
+      className={cn('h-6 min-w-0 max-w-full rounded-full px-2 text-[11px] text-[var(--damiao-text-secondary)]',
+        threadTitle ? 'mt-2 shrink border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/70 pointer-coarse:min-h-10' : 'damiao-message-action',
       )}
     >
       <MessagesSquare className="h-3 w-3" strokeWidth={1.5} />
@@ -192,12 +192,12 @@ export function MessageItem({
       aria-label={copyStatus === 'copied' ? '已复制消息' : copyStatus === 'failed' ? '复制失败' : '复制消息'}
       onClick={() => void handleCopyMessage()}
       className={cn(
-        'milo-message-action h-6 rounded-full px-2 text-[11px]',
+        'damiao-message-action h-6 rounded-full px-2 text-[11px]',
         copyStatus === 'copied'
           ? 'text-emerald-600 dark:text-emerald-400'
           : copyStatus === 'failed'
-            ? 'text-[var(--milo-danger-text)]'
-            : 'text-[var(--milo-text-secondary)]',
+            ? 'text-[var(--damiao-danger-text)]'
+            : 'text-[var(--damiao-text-secondary)]',
       )}
     >
       {copyStatus === 'copied' ? (
@@ -217,7 +217,7 @@ export function MessageItem({
       onClick={() => {
         if (message.role !== 'system') onReply({ kind: 'quote', messageId: message.id, role: message.role, excerpt: quoteExcerpt(message.content) })
       }}
-      className="milo-message-action h-6 rounded-full px-2 text-[11px] text-[var(--milo-text-secondary)]"
+      className="damiao-message-action h-6 rounded-full px-2 text-[11px] text-[var(--damiao-text-secondary)]"
     >
       <Reply className="h-3 w-3" strokeWidth={1.5} />
       <span>回复</span>
@@ -231,7 +231,7 @@ export function MessageItem({
       data-testid={`message-share-${message.id}`}
       aria-haspopup="dialog"
       onClick={(event) => onShare(event.currentTarget)}
-      className="milo-message-action h-6 rounded-full px-2 text-[11px] text-[var(--milo-text-secondary)]"
+      className="damiao-message-action h-6 rounded-full px-2 text-[11px] text-[var(--damiao-text-secondary)]"
     >
       <Share2 className="h-3 w-3" strokeWidth={1.5} />
       <span>分享</span>
@@ -251,8 +251,8 @@ export function MessageItem({
       disabled={!bookmarks.ids || bookmarkPending}
       onClick={() => bookmarks.toggle(message.id)}
       className={cn(
-        'milo-message-action h-6 rounded-full px-2 text-[11px]',
-        bookmarked ? 'text-[var(--milo-text-primary)]' : 'text-[var(--milo-text-secondary)]',
+        'damiao-message-action h-6 rounded-full px-2 text-[11px]',
+        bookmarked ? 'text-[var(--damiao-text-primary)]' : 'text-[var(--damiao-text-secondary)]',
       )}
     >
       <Bookmark className="size-3" fill={bookmarked ? 'currentColor' : 'none'} strokeWidth={1.5} />
@@ -263,7 +263,7 @@ export function MessageItem({
   if (message.silent && message.role === 'assistant' && message.threadId === null && isFactStatus) {
     return (
       <p id={`message-${message.id}`} data-testid={`world-fact-status-${message.id}`}
-        className="flex items-start gap-2 px-3 py-0.5 text-xs leading-5 text-[var(--milo-text-secondary)]">
+        className="flex items-start gap-2 px-3 py-0.5 text-xs leading-5 text-[var(--damiao-text-secondary)]">
         <Layers className="mt-1 size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
         <span className="min-w-0 wrap-anywhere">{message.content}</span>
       </p>
@@ -286,12 +286,12 @@ export function MessageItem({
       >
         <div
           className={cn(
-            'milo-user-bubble ml-auto min-w-0 max-w-[88%] rounded-[20px] rounded-tr-sm px-3.5 py-3 text-zinc-50 sm:max-w-[80%] sm:px-4.5',
-            isActiveThreadAnchor ? 'ring-2 ring-[var(--milo-focus-color)] ring-offset-2 ring-offset-[var(--milo-bg-canvas)]' : '',
+            'damiao-user-bubble ml-auto min-w-0 max-w-[88%] rounded-[20px] rounded-tr-sm px-3.5 py-3 text-zinc-50 sm:max-w-[80%] sm:px-4.5',
+            isActiveThreadAnchor ? 'ring-2 ring-[var(--damiao-focus-color)] ring-offset-2 ring-offset-[var(--damiao-bg-canvas)]' : '',
           )}
         >
           {quoteBlock}
-          <div className="milo-msg-enter whitespace-pre-wrap wrap-anywhere text-[14px] leading-[1.65] tracking-[-0.005em] text-zinc-50">
+          <div className="damiao-msg-enter whitespace-pre-wrap wrap-anywhere text-[14px] leading-[1.65] tracking-[-0.005em] text-zinc-50">
             {renderUserPlainTextWithLinks(message.content)}
           </div>
         </div>
@@ -302,14 +302,14 @@ export function MessageItem({
           {bookmarkTrigger}
           {replyTrigger}
           {shareTrigger}
-          <span className="text-[11px] text-[var(--milo-text-muted)] tabular-nums">
+          <span className="text-[11px] text-[var(--damiao-text-muted)] tabular-nums">
             {formatShortTime(message.createdAt)}
           </span>
           {readReceipt ? (
             <span
               data-testid={`message-read-receipt-${message.id}`}
               title={readLabel ?? '已读'}
-              className="inline-flex items-center gap-1 text-[11px] text-[var(--milo-text-secondary)]"
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--damiao-text-secondary)]"
             >
               <CheckCheck className="h-3.5 w-3.5 text-emerald-600/90 dark:text-emerald-400/90" strokeWidth={1.75} />
               <span>{readLabel}</span>
@@ -318,7 +318,7 @@ export function MessageItem({
             <span
               data-testid={`message-brain-failure-${message.id}`}
               title={brainFailure}
-              className="inline-flex max-w-full items-center gap-1 truncate text-[11px] text-[var(--milo-danger-text)] sm:max-w-[360px]"
+              className="inline-flex max-w-full items-center gap-1 truncate text-[11px] text-[var(--damiao-danger-text)] sm:max-w-[360px]"
             >
               <CircleX className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span className="truncate">回复失败 · {brainFailure}</span>
@@ -326,7 +326,7 @@ export function MessageItem({
           ) : (
             <span
               data-testid={`message-sent-status-${message.id}`}
-              className="text-[11px] text-[var(--milo-text-muted)]"
+              className="text-[11px] text-[var(--damiao-text-muted)]"
             >
               已发送
             </span>
@@ -345,14 +345,14 @@ export function MessageItem({
       >
         <div
           className={cn(
-            'min-w-0 max-w-[92%] rounded-xl border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] px-3.5 py-2.5 text-[var(--milo-text-secondary)] sm:max-w-[88%]',
-            isActiveThreadAnchor ? 'ring-1 ring-[var(--milo-focus-color)]' : '',
+            'min-w-0 max-w-[92%] rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] px-3.5 py-2.5 text-[var(--damiao-text-secondary)] sm:max-w-[88%]',
+            isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
           )}
         >
           <div className="mb-1 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="outline" className="text-[10px]">系统</Badge>
-              <span className="text-[11px] text-[var(--milo-text-muted)] tabular-nums">
+              <span className="text-[11px] text-[var(--damiao-text-muted)] tabular-nums">
                 {formatShortTime(message.createdAt)}
               </span>
             </div>
@@ -378,13 +378,13 @@ export function MessageItem({
     >
       <div className="mb-1 flex w-full max-w-[92%] items-center justify-between gap-1 px-0.5 sm:max-w-[88%] sm:gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--milo-text-primary)]">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--damiao-text-primary)]">
             <span className="size-5 shrink-0 overflow-hidden rounded-full">
               <img src="/favicon-64x64.png" alt="" draggable={false} className="size-full rounded-full object-cover" />
             </span>
             <span className="truncate">{assistantName}</span>
           </span>
-          <span className="text-[11px] text-[var(--milo-text-muted)] tabular-nums">
+          <span className="text-[11px] text-[var(--damiao-text-muted)] tabular-nums">
             {formatShortTime(message.createdAt)}
           </span>
         </div>
@@ -399,12 +399,12 @@ export function MessageItem({
 
       {meta.attentionPs?.options.length === 0 ? null : <div
         className={cn(
-          'milo-assistant-bubble min-w-0 max-w-[92%] rounded-[20px] rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
-          isActiveThreadAnchor ? 'ring-1 ring-[var(--milo-focus-color)]' : '',
+          'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-[20px] rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
+          isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
         )}
       >
         {quoteBlock}
-        <MarkdownContent content={message.content} compact={message.threadId !== null} className="milo-msg-enter" />
+        <MarkdownContent content={message.content} compact={message.threadId !== null} className="damiao-msg-enter" />
       </div>}
 
       <div className="w-full min-w-0 max-w-[92%] sm:max-w-[88%]">

@@ -36,11 +36,11 @@ export function AssetCapsules({ assets, onOpenAsset }: AssetCapsulesProps) {
           data-testid={`asset-capsule-${asset.id}`}
           onClick={() => onOpenAsset(asset.id)}
           title={`${assetKindDescription(asset)} · ${asset.relativePath}`}
-          className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]/70 px-2 text-[11px] text-[var(--milo-text-secondary)] transition-colors hover:border-[var(--milo-border-strong)] hover:text-[var(--milo-text-primary)] pointer-coarse:min-h-10"
+          className="inline-flex h-6 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/70 px-2 text-[11px] text-[var(--damiao-text-secondary)] transition-colors hover:border-[var(--damiao-border-strong)] hover:text-[var(--damiao-text-primary)] pointer-coarse:min-h-10"
         >
           <AssetKindIcon asset={asset} className="size-3" />
           <span className="min-w-0 truncate">{asset.title}</span>
-          <span className="shrink-0 text-[10px] text-[var(--milo-text-muted)] tabular-nums">
+          <span className="shrink-0 text-[10px] text-[var(--damiao-text-muted)] tabular-nums">
             {asset.isDirectory ? `${asset.fileCount} 个文件` : formatAssetBytes(asset.bytes)}
           </span>
         </button>

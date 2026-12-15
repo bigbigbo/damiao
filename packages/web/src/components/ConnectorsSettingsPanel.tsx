@@ -16,10 +16,10 @@ import { cn } from './ui/cn.js'
 import { ModalDialog } from './ui/dialog.js'
 
 const grid = 'grid grid-cols-1 gap-2.5 sm:grid-cols-2'
-const tile = 'min-w-0 rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-card)]'
-const muted = 'text-xs text-[var(--milo-text-secondary)]'
-const alert = 'wrap-anywhere text-xs text-[var(--milo-danger-text)]'
-const highlight = 'ring-2 ring-[var(--milo-focus-color)]'
+const tile = 'min-w-0 rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)]'
+const muted = 'text-xs text-[var(--damiao-text-secondary)]'
+const alert = 'wrap-anywhere text-xs text-[var(--damiao-danger-text)]'
+const highlight = 'ring-2 ring-[var(--damiao-focus-color)]'
 
 type ConnectionDialog =
   | { type: 'connector'; id: SourceId }
@@ -61,14 +61,14 @@ function ActiveCard({ api, item, toolkit, highlighted, onConfigure, onOpenSensor
             <span className="wrap-anywhere">{name.base}</span>
             {name.label ? <Badge className="max-w-full wrap-anywhere">{name.label}</Badge> : null}
           </h4>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[var(--milo-text-secondary)]">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[var(--damiao-text-secondary)]">
             <ConnectionStatus {...connectorHealth(item)} />
             <span>{item.toolCount} 个工具</span>
           </div>
         </div>
         <ConnectorToggle name={name.full} enabled={item.config.enabled} pending={actions.pending} onToggle={actions.toggle} />
       </div>
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--milo-border-hairline)] pt-2">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--damiao-border-hairline)] pt-2">
         <Button size="xs" disabled={actions.pending} onClick={onConfigure}>配置</Button>
         <Button variant="ghost" size="xs" disabled={actions.pending || !item.config.enabled} onClick={actions.probe}>
           <Activity aria-hidden="true" className="size-3.5" />{actions.probing ? '检测中…' : '检测'}
@@ -76,7 +76,7 @@ function ActiveCard({ api, item, toolkit, highlighted, onConfigure, onOpenSensor
         {onOpenSensors ? <Button variant="ghost" size="xs" onClick={onOpenSensors}>关联感知<ArrowRight aria-hidden="true" className="size-3" /></Button> : null}
       </div>
       {actions.error ? <p role="alert" className={alert}>{actions.error}</p> : null}
-      {actions.probeResult && !actions.error ? <p role="status" className="wrap-anywhere text-xs text-[var(--milo-text-secondary)]">{actions.probeResult.health.detail}</p> : null}
+      {actions.probeResult && !actions.error ? <p role="status" className="wrap-anywhere text-xs text-[var(--damiao-text-secondary)]">{actions.probeResult.health.detail}</p> : null}
     </article>
   )
 }
@@ -99,16 +99,16 @@ function DirectoryCard({ title, icon, children, connectorId, highlighted = false
       onClick={onClick}
       className={cn(
         tile,
-        'flex w-full cursor-pointer items-center gap-2.5 p-2.5 text-left hover:border-[var(--milo-border-strong)] hover:bg-[var(--milo-surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--milo-focus-color)]',
+        'flex w-full cursor-pointer items-center gap-2.5 p-2.5 text-left hover:border-[var(--damiao-border-strong)] hover:bg-[var(--damiao-surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)]',
         highlighted && highlight,
       )}
     >
       {icon}
       <span className="min-w-0 flex-1 space-y-0.5">
         <span className="block wrap-anywhere text-sm font-medium">{title}</span>
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--milo-text-secondary)]">{children}</span>
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--damiao-text-secondary)]">{children}</span>
       </span>
-      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-[var(--milo-text-muted)]" />
+      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-[var(--damiao-text-muted)]" />
     </button>
   )
 }
@@ -131,15 +131,15 @@ function UserPluginsDetails({ api, enabled }: { api: ApiClient; enabled: boolean
       {reload.data ? <p role="status">重载完成：连接 {reload.data.connectorsLoaded} 个，感知 {reload.data.sensorsLoaded} 个。</p> : null}
       {data ? (
         <>
-          <dl className="space-y-3 rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)] p-3">
+          <dl className="space-y-3 rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)] p-3">
             <div>
               <dt className="font-medium">连接目录（{data.loadedConnectorIds.length} 个）</dt>
-              <dd className="mt-0.5 wrap-anywhere text-[var(--milo-text-secondary)]"><code>{data.connectorsDir}</code></dd>
+              <dd className="mt-0.5 wrap-anywhere text-[var(--damiao-text-secondary)]"><code>{data.connectorsDir}</code></dd>
               {data.loadedConnectorIds.length ? <dd className="mt-1 wrap-anywhere">{data.loadedConnectorIds.join('、')}</dd> : null}
             </div>
             <div>
               <dt className="font-medium">感知目录（{data.loadedSensorIds.length} 个）</dt>
-              <dd className="mt-0.5 wrap-anywhere text-[var(--milo-text-secondary)]"><code>{data.sensorsDir}</code></dd>
+              <dd className="mt-0.5 wrap-anywhere text-[var(--damiao-text-secondary)]"><code>{data.sensorsDir}</code></dd>
               {data.loadedSensorIds.length ? <dd className="mt-1 wrap-anywhere">{data.loadedSensorIds.join('、')}</dd> : null}
             </div>
           </dl>
@@ -147,7 +147,7 @@ function UserPluginsDetails({ api, enabled }: { api: ApiClient; enabled: boolean
             <div
               role="alert"
               key={`${diagnostic.kind}:${diagnostic.filePath}`}
-              className={cn(alert, 'space-y-1 rounded-lg border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)] p-2.5')}
+              className={cn(alert, 'space-y-1 rounded-lg border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)] p-2.5')}
             >
               <p className="font-medium">{diagnostic.fileName}{diagnostic.pluginId ? ` · ${diagnostic.pluginId}` : ''}</p>
               <p>{diagnostic.error}</p>
@@ -284,10 +284,10 @@ export function ConnectorsSettingsPanel({
         </div>
       </section>
 
-      <section aria-labelledby="add-connections-heading" className="space-y-4 border-t border-[var(--milo-border-hairline)] pt-4">
+      <section aria-labelledby="add-connections-heading" className="space-y-4 border-t border-[var(--damiao-border-hairline)] pt-4">
         <h3 id="add-connections-heading" className="text-sm font-semibold">添加连接</h3>
         <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-subtle)] px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-subtle)] px-3 py-2">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <ConnectorIcon icon="composio" className="size-8" />
               <h4 className="text-xs font-semibold">Composio OAuth</h4>
@@ -315,7 +315,7 @@ export function ConnectorsSettingsPanel({
               ))}
               <DirectoryCard
                 title="更多 Composio 应用…"
-                icon={<span className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-dashed border-[var(--milo-border-strong)]"><Plus aria-hidden="true" className="size-4" /></span>}
+                icon={<span className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-dashed border-[var(--damiao-border-strong)]"><Plus aria-hidden="true" className="size-4" /></span>}
                 onClick={() => setDialog({ type: 'auth', target: { name: '其他 Composio 应用' } })}
               >
                 输入应用标识连接
@@ -323,7 +323,7 @@ export function ConnectorsSettingsPanel({
             </div>
           ) : null}
           {unfinished.length ? (
-            <div className="space-y-1 rounded-xl border border-[var(--milo-border-default)] px-3 py-2">
+            <div className="space-y-1 rounded-xl border border-[var(--damiao-border-default)] px-3 py-2">
               {unfinished.map((account) => (
                 <div key={account.connectorId} className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                   <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -339,7 +339,7 @@ export function ConnectorsSettingsPanel({
         </div>
         {builtIn.length ? (
           <div className="space-y-2">
-            <h4 className="text-xs font-medium text-[var(--milo-text-secondary)]">内置直连</h4>
+            <h4 className="text-xs font-medium text-[var(--damiao-text-secondary)]">内置直连</h4>
             <div className={grid}>
               {builtIn.map(({ descriptor }) => <DirectoryCard
                 key={descriptor.id}
@@ -353,7 +353,7 @@ export function ConnectorsSettingsPanel({
           </div>
         ) : null}
         <div className="space-y-2">
-          <h4 className="text-xs font-medium text-[var(--milo-text-secondary)]">自定义接入</h4>
+          <h4 className="text-xs font-medium text-[var(--damiao-text-secondary)]">自定义接入</h4>
           <div className={grid}>
             <DirectoryCard title="自定义 MCP" icon={<ConnectorIcon icon="mcp" />} onClick={() => setDialog({ type: 'mcp' })}>
               <span>stdio / HTTP / SSE</span>
@@ -362,7 +362,7 @@ export function ConnectorsSettingsPanel({
             <DirectoryCard title="用户插件目录" icon={<ConnectorIcon icon="plugin" />} onClick={() => setDialog({ type: 'plugins' })}>
               <span>.mjs 插件</span>
               {plugins.data ? <Badge className="px-1.5 py-0 text-[10px]">已加载 {pluginCount} 个</Badge> : null}
-              {diagnostics || plugins.error ? <Badge className="px-1.5 py-0 text-[10px] text-[var(--milo-danger-text)]">{diagnostics ? `${diagnostics} 项诊断` : '读取失败'}</Badge> : null}
+              {diagnostics || plugins.error ? <Badge className="px-1.5 py-0 text-[10px] text-[var(--damiao-danger-text)]">{diagnostics ? `${diagnostics} 项诊断` : '读取失败'}</Badge> : null}
             </DirectoryCard>
           </div>
         </div>

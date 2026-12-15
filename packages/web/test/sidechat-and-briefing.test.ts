@@ -204,7 +204,7 @@ test('side chat creation, title sync, and close flow', async () => {
       }),
     ),
   )
-  assert.match(standalonePanelHtml, /milo-canvas-glow/)
+  assert.match(standalonePanelHtml, /damiao-canvas-glow/)
   assert.equal((standalonePanelHtml.match(/max-w-3xl/g) ?? []).length, 2)
   assert.doesNotMatch(standalonePanelHtml, /<h[12]/)
   assert.match(standalonePanelHtml, /独立旁聊已就绪，此处的讨论与主对话严格隔离/)
@@ -218,12 +218,12 @@ test('side chat creation, title sync, and close flow', async () => {
   assert.deepEqual(queryClient.getQueryData(queryKeys.threads), [])
   assert.equal(queryClient.getQueryData<{ pages: [{ thread: Thread }] }>(queryKeys.thread(freeThread.id))?.pages[0].thread.status, 'closed')
   await applySseEvent(queryClient, api, {
-    seq: EventSeq.make(8), type: 'thread.created', entityId: 'milo-sidechat', version: 1,
-    summary: { title: 'Milo 新建的旁聊' }, createdAt: closed.updatedAt,
+    seq: EventSeq.make(8), type: 'thread.created', entityId: 'damiao-sidechat', version: 1,
+    summary: { title: 'Damiao 新建的旁聊' }, createdAt: closed.updatedAt,
   })
   assert.deepEqual(
     queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.threads)?.map(({ id, title }) => ({ id, title })),
-    [{ id: 'milo-sidechat', title: 'Milo 新建的旁聊' }],
+    [{ id: 'damiao-sidechat', title: 'Damiao 新建的旁聊' }],
   )
 })
 

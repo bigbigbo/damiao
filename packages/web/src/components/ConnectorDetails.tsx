@@ -76,9 +76,9 @@ export function ConnectorToggle({ name, enabled, pending, onToggle }: {
       aria-label={`启用连接 ${name}`}
       disabled={pending}
       onClick={onToggle}
-      className="group inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border border-[var(--milo-border-strong)] bg-[var(--milo-surface-chip)] px-0.5 aria-checked:bg-[var(--milo-choice-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--milo-focus-color)] disabled:opacity-45"
+      className="group inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-chip)] px-0.5 aria-checked:bg-[var(--damiao-choice-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)] disabled:opacity-45"
     >
-      <span className="size-4 rounded-full bg-[var(--milo-text-muted)] transition-transform group-aria-checked:translate-x-4 group-aria-checked:bg-[var(--milo-choice-text)] motion-reduce:transition-none" />
+      <span className="size-4 rounded-full bg-[var(--damiao-text-muted)] transition-transform group-aria-checked:translate-x-4 group-aria-checked:bg-[var(--damiao-choice-text)] motion-reduce:transition-none" />
     </button>
   )
 }
@@ -105,10 +105,10 @@ export function ConnectorDetails({ api, item, toolkit, onClose, onOpenMcp, onOpe
         <div className="min-w-0 flex-1 space-y-1.5 text-xs">
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <ConnectionStatus {...connectorHealth(item)} />
-            <span className="text-[var(--milo-text-muted)]">{item.toolCount} 个工具</span>
+            <span className="text-[var(--damiao-text-muted)]">{item.toolCount} 个工具</span>
           </p>
-          <p className="wrap-anywhere text-[var(--milo-text-secondary)]">{healthDetail}</p>
-          {item.health.checkedAt ? <time className="text-[var(--milo-text-muted)]" dateTime={item.health.checkedAt}>{new Date(item.health.checkedAt).toLocaleString()}</time> : null}
+          <p className="wrap-anywhere text-[var(--damiao-text-secondary)]">{healthDetail}</p>
+          {item.health.checkedAt ? <time className="text-[var(--damiao-text-muted)]" dateTime={item.health.checkedAt}>{new Date(item.health.checkedAt).toLocaleString()}</time> : null}
         </div>
         <ConnectorToggle name={name.full} enabled={config.enabled} pending={actions.pending} onToggle={actions.toggle} />
       </div>
@@ -118,19 +118,19 @@ export function ConnectorDetails({ api, item, toolkit, onClose, onOpenMcp, onOpe
         </Button>
         {onOpenSensors ? <Button size="xs" variant="ghost" onClick={onOpenSensors}>关联感知 <ArrowRight aria-hidden="true" className="size-3.5" /></Button> : null}
       </div>
-      {actions.error ? <p role="alert" className="wrap-anywhere text-xs text-[var(--milo-danger-text)]">{actions.error}</p> : null}
+      {actions.error ? <p role="alert" className="wrap-anywhere text-xs text-[var(--damiao-danger-text)]">{actions.error}</p> : null}
       {actions.probeResult && !actions.error ? <p role="status" className="sr-only">{actions.probeResult.health.detail}</p> : null}
       {item.readOnlyToolNames.length ? (
-        <details className="rounded-lg border border-[var(--milo-border-default)] p-3 text-xs">
+        <details className="rounded-lg border border-[var(--damiao-border-default)] p-3 text-xs">
           <summary className="cursor-pointer">只读工具（{item.readOnlyToolNames.length}）</summary>
-          <ul className="mt-2 space-y-1 wrap-anywhere font-mono text-[var(--milo-text-secondary)]">
+          <ul className="mt-2 space-y-1 wrap-anywhere font-mono text-[var(--damiao-text-secondary)]">
             {item.readOnlyToolNames.map((tool) => <li key={tool}>{tool}</li>)}
           </ul>
         </details>
       ) : null}
       {managed ? (
         <>
-          <dl className="space-y-1.5 text-xs text-[var(--milo-text-secondary)]">
+          <dl className="space-y-1.5 text-xs text-[var(--damiao-text-secondary)]">
             <div> <dt className="inline font-medium">授权方式 </dt><dd className="inline">Composio OAuth</dd></div>
             {descriptor.accountLabel ? <div><dt className="inline font-medium">账号备注 </dt><dd className="inline wrap-anywhere">{descriptor.accountLabel}</dd></div> : null}
           </dl>

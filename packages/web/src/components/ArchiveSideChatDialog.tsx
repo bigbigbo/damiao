@@ -44,7 +44,7 @@ export function ArchiveSideChatDialog({
           <div
             role="alert"
             data-testid="archive-sidechat-error"
-            className="rounded-md border border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/70 px-3 py-2 text-xs text-[var(--milo-danger-text)]"
+            className="rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-3 py-2 text-xs text-[var(--damiao-danger-text)]"
           >
             {error}
           </div>

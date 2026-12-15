@@ -9,8 +9,8 @@ import { cn } from './ui/cn.js'
 import { StatusDot } from './ui/status-dot.js'
 
 const pill = 'h-10 rounded-full px-2.5 shadow-2xs md:h-7 md:px-3'
-const idlePill = 'border-[var(--milo-border-hairline)] bg-[var(--milo-surface-elevated)]/65 text-[var(--milo-text-secondary)] hover:border-[var(--milo-border-strong)] hover:bg-[var(--milo-surface-elevated)] hover:text-[var(--milo-text-primary)]'
-const openPill = 'border-transparent bg-stone-800 text-[#faf8f5] hover:bg-stone-700 dark:bg-[var(--milo-choice-bg)] dark:text-[var(--milo-choice-text)] dark:hover:bg-[var(--milo-choice-hover)]'
+const idlePill = 'border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-elevated)]/65 text-[var(--damiao-text-secondary)] hover:border-[var(--damiao-border-strong)] hover:bg-[var(--damiao-surface-elevated)] hover:text-[var(--damiao-text-primary)]'
+const openPill = 'border-transparent bg-stone-800 text-[#faf8f5] hover:bg-stone-700 dark:bg-[var(--damiao-choice-bg)] dark:text-[var(--damiao-choice-text)] dark:hover:bg-[var(--damiao-choice-hover)]'
 
 export interface TopBarProps {
   readonly title: string
@@ -53,13 +53,13 @@ function TopBarTitle({ title, editableTitle, onRenameTitle }: TopBarTitleProps) 
           data-testid="topbar-title-input"
           aria-label="重命名旁聊"
           maxLength={maxThreadTitleLength}
-          className="milo-field h-7 w-[min(18rem,46vw)] min-w-24 rounded-md border px-2 text-sm font-semibold tracking-tight read-only:opacity-60"
+          className="damiao-field h-7 w-[min(18rem,46vw)] min-w-24 rounded-md border px-2 text-sm font-semibold tracking-tight read-only:opacity-60"
         />
         {rename.error ? (
           <span
             role="alert"
             title={rename.error}
-            className="min-w-0 truncate text-[11px] text-[var(--milo-text-secondary)] dark:text-amber-200"
+            className="min-w-0 truncate text-[11px] text-[var(--damiao-text-secondary)] dark:text-amber-200"
           >
             {rename.error}
           </span>
@@ -71,7 +71,7 @@ function TopBarTitle({ title, editableTitle, onRenameTitle }: TopBarTitleProps) 
   return (
     <>
       <h1
-        className="truncate text-sm font-semibold tracking-tight text-[var(--milo-text-primary)]"
+        className="truncate text-sm font-semibold tracking-tight text-[var(--damiao-text-primary)]"
         title={title}
         onDoubleClick={startRename}
       >
@@ -84,7 +84,7 @@ function TopBarTitle({ title, editableTitle, onRenameTitle }: TopBarTitleProps) 
           onClick={startRename}
           aria-label="重命名旁聊"
           title="重命名旁聊"
-          className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)]"
+          className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]"
         >
           <Pencil className="size-3.5" strokeWidth={1.5} />
         </button>
@@ -113,12 +113,12 @@ export function TopBar({
   onRetryConnection,
 }: TopBarProps) {
   return (
-    <header className="milo-safe-header sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--milo-border-hairline)] bg-[var(--milo-surface-glass)] px-3 backdrop-blur-md md:gap-3 md:px-5">
+    <header className="damiao-safe-header sticky top-0 z-10 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-glass)] px-3 backdrop-blur-md md:gap-3 md:px-5">
       <div className="flex min-w-0 items-center gap-1 md:gap-2">
         {showMobileNavigation ? (
-          <Dialog.Trigger aria-label={hasUnread ? '打开导航菜单，有未读消息' : '打开导航菜单'} className="relative -ml-1 grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--milo-text-primary)] hover:bg-[var(--milo-surface-hover)] md:hidden">
+          <Dialog.Trigger aria-label={hasUnread ? '打开导航菜单，有未读消息' : '打开导航菜单'} className="relative -ml-1 grid size-10 shrink-0 cursor-pointer place-items-center rounded-full text-[var(--damiao-text-primary)] hover:bg-[var(--damiao-surface-hover)] md:hidden">
             <Menu className="size-5" strokeWidth={1.5} />
-            {hasUnread ? <span aria-hidden="true" data-unread="dot" className="absolute right-1.5 top-1.5 size-2 rounded-full bg-amber-600 ring-2 ring-[var(--milo-bg-canvas)] dark:bg-amber-400" /> : null}
+            {hasUnread ? <span aria-hidden="true" data-unread="dot" className="absolute right-1.5 top-1.5 size-2 rounded-full bg-amber-600 ring-2 ring-[var(--damiao-bg-canvas)] dark:bg-amber-400" /> : null}
           </Dialog.Trigger>
         ) : null}
         <TopBarTitle
@@ -129,7 +129,7 @@ export function TopBar({
         />
         {sideChatBadge ? (
           sideChatBadge === 'archived' ? (
-            <Badge variant="outline" data-testid="topbar-archived-badge" className="shrink-0 px-1.5 text-[10px] text-[var(--milo-text-muted)]">
+            <Badge variant="outline" data-testid="topbar-archived-badge" className="shrink-0 px-1.5 text-[10px] text-[var(--damiao-text-muted)]">
               已归档
             </Badge>
           ) : (
@@ -138,7 +138,7 @@ export function TopBar({
         ) : null}
         {appVersionSlot ? <div ref={appVersionSlot} className="flex shrink-0 items-center gap-2" /> : null}
         {connectionState === 'reconnecting' || connectionState === 'resyncRequired' ? (
-          <div className="flex shrink-0 items-center gap-2 rounded-md border border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)] px-2 py-0.5 text-[11px] text-[var(--milo-text-secondary)] dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
+          <div className="flex shrink-0 items-center gap-2 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)] px-2 py-0.5 text-[11px] text-[var(--damiao-text-secondary)] dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
             <StatusDot tone="warning" />
             <span className="sr-only md:not-sr-only">
               {connectionState === 'resyncRequired' ? '正在重新同步快照' : '连接中断，自动重连中'}
@@ -147,7 +147,7 @@ export function TopBar({
               <button
                 type="button"
                 onClick={onRetryConnection}
-                className="inline-flex items-center gap-1 font-medium text-[var(--milo-text-primary)] hover:underline dark:text-amber-100 cursor-pointer"
+                className="inline-flex items-center gap-1 font-medium text-[var(--damiao-text-primary)] hover:underline dark:text-amber-100 cursor-pointer"
               >
                 <RefreshCw className="h-3 w-3" strokeWidth={1.5} />
                 重试
@@ -156,7 +156,7 @@ export function TopBar({
           </div>
         ) : null}
         {connectionError && connectionState === 'reconnecting' ? (
-          <span className="hidden truncate text-[11px] text-[var(--milo-text-muted)] xl:inline" title={connectionError}>
+          <span className="hidden truncate text-[11px] text-[var(--damiao-text-muted)] xl:inline" title={connectionError}>
             {connectionError}
           </span>
         ) : null}
@@ -179,7 +179,7 @@ export function TopBar({
         ) : null}
         {onReturnMain ? (
           <Button variant="ghost" size="sm" onClick={onReturnMain} aria-label="返回主对话" title="返回主对话"
-            className="h-10 rounded-full px-2.5 text-[var(--milo-text-secondary)] md:h-7">
+            className="h-10 rounded-full px-2.5 text-[var(--damiao-text-secondary)] md:h-7">
             {isSideChat ? <ArrowLeft className="size-3.5" strokeWidth={1.5} /> : <MessageSquare className="size-3.5" strokeWidth={1.5} />}
             <span className="hidden lg:inline">返回主对话</span>
           </Button>

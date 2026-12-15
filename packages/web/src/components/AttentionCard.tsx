@@ -58,12 +58,12 @@ export function AttentionReceipt({ receipt, handlers }: { readonly receipt: Atte
   const current = handlers?.canUndoClose?.(receipt.loopId, receipt.undoUntil) ?? true
   const undone = undo.isSuccess || (!expired && !current)
   return (
-    <div data-testid={`attention-receipt-${receipt.loopId}`} className="mt-1 flex flex-wrap items-center gap-2 border-t border-dashed border-[var(--milo-border-hairline)] pt-1 text-[11px] text-[var(--milo-text-muted)]">
+    <div data-testid={`attention-receipt-${receipt.loopId}`} className="mt-1 flex flex-wrap items-center gap-2 border-t border-dashed border-[var(--damiao-border-hairline)] pt-1 text-[11px] text-[var(--damiao-text-muted)]">
       <Check className="size-3" aria-hidden="true" />
       <span>{undone ? '已撤销自动完成' : expired ? '自动完成 · 撤销期限已过' : '已核实完成 · 7 天内可撤销'}</span>
       <button type="button" disabled={!handlers?.undoClose || expired || undone || undo.isPending}
-        onClick={() => undo.mutate()} className="cursor-pointer text-[var(--milo-text-secondary)] hover:text-[var(--milo-text-primary)] disabled:cursor-default disabled:opacity-50">[撤销]</button>
-      {undo.isError ? <span role="alert" className="text-[var(--milo-danger-text)]">{formatApiError(undo.error)}</span> : null}
+        onClick={() => undo.mutate()} className="cursor-pointer text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)] disabled:cursor-default disabled:opacity-50">[撤销]</button>
+      {undo.isError ? <span role="alert" className="text-[var(--damiao-danger-text)]">{formatApiError(undo.error)}</span> : null}
     </div>
   )
 }
@@ -146,7 +146,7 @@ export function AttentionCardActions({ card, handlers }: { readonly card: Attent
             >
               {chosen && reaction.isSuccess
                 ? <Check className="h-3 w-3" strokeWidth={1.75} />
-                : <CornerDownRight className="h-3 w-3 text-[var(--milo-text-muted)]" strokeWidth={1.5} />}
+                : <CornerDownRight className="h-3 w-3 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />}
               <span>{option.label}</span>
             </Button>
           )
@@ -161,29 +161,29 @@ export function AttentionCardActions({ card, handlers }: { readonly card: Attent
         >
           <CircleHelp className="h-3 w-3" strokeWidth={1.5} />
         </Button>
-        {!open && !reaction.isSuccess ? <span className="text-[11px] text-[var(--milo-text-muted)]">已收起</span> : null}
+        {!open && !reaction.isSuccess ? <span className="text-[11px] text-[var(--damiao-text-muted)]">已收起</span> : null}
       </div>
-      {card.receipt ? <p className="text-[11px] leading-4 text-[var(--milo-text-secondary)]">{card.receipt}</p> : null}
+      {card.receipt ? <p className="text-[11px] leading-4 text-[var(--damiao-text-secondary)]">{card.receipt}</p> : null}
       {prep ? <PrepNote testId={`attention-prep-${card.touchId}`} text={prep} /> : null}
-      {calm ? <p className="text-[11px] leading-4 text-[var(--milo-text-muted)]">{calm}，已放在「稍后列表」里。</p> : null}
+      {calm ? <p className="text-[11px] leading-4 text-[var(--damiao-text-muted)]">{calm}，已放在「稍后列表」里。</p> : null}
       {explaining ? (
-        <ul data-testid={`attention-explanation-${card.touchId}`} className="space-y-0.5 rounded-md bg-[var(--milo-surface-recessed)]/70 px-2.5 py-1.5 text-[11px] leading-4 text-[var(--milo-text-secondary)]">
+        <ul data-testid={`attention-explanation-${card.touchId}`} className="space-y-0.5 rounded-md bg-[var(--damiao-surface-recessed)]/70 px-2.5 py-1.5 text-[11px] leading-4 text-[var(--damiao-text-secondary)]">
           {explanation.isLoading ? <li>正在加载说明...</li> : null}
           {explanation.isError ? <li>{formatApiError(explanation.error)}</li> : null}
           {explanation.data?.sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}
         </ul>
       ) : null}
-      {reaction.isError ? <p role="alert" className="text-[11px] text-[var(--milo-danger-text)]">{formatApiError(reaction.error)}</p> : null}
+      {reaction.isError ? <p role="alert" className="text-[11px] text-[var(--damiao-danger-text)]">{formatApiError(reaction.error)}</p> : null}
       {chainOffer && (!chain.isSuccess || nextStatus === 'busy') ? (
         <Button variant="ghost" size="xs" data-testid={`attention-chain-${card.touchId}`} disabled={chain.isPending} onClick={() => chain.mutate()}>
           <span>{chainOffer}</span>
         </Button>
       ) : null}
       {nextStatus === 'busy' ? (
-        <p data-testid={`attention-chain-hint-${card.touchId}`} className="text-[11px] text-[var(--milo-text-muted)]">当前正在对话中，等这一轮说完再看下一条。</p>
+        <p data-testid={`attention-chain-hint-${card.touchId}`} className="text-[11px] text-[var(--damiao-text-muted)]">当前正在对话中，等这一轮说完再看下一条。</p>
       ) : null}
       {nextStatus === 'empty' ? (
-        <p data-testid={`attention-chain-hint-${card.touchId}`} className="text-[11px] text-[var(--milo-text-muted)]">暂时没有其他需要处理的事项了。</p>
+        <p data-testid={`attention-chain-hint-${card.touchId}`} className="text-[11px] text-[var(--damiao-text-muted)]">暂时没有其他需要处理的事项了。</p>
       ) : null}
     </div>
   )
@@ -195,13 +195,13 @@ export function PrepNote({ text, testId }: { readonly text: string; readonly tes
   return (
     <div data-testid={testId} className="space-y-1">
       <Button variant="ghost" size="xs" aria-expanded={open} data-testid={`${testId}-toggle`} onClick={() => setOpen((value) => !value)}>
-        <ClipboardList className="h-3 w-3 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+        <ClipboardList className="h-3 w-3 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
         <span>{open ? '收起要点' : '查看提前整理的要点'}</span>
       </Button>
       {open ? (
-        <div className="space-y-1 rounded-md bg-[var(--milo-surface-recessed)]/70 px-2.5 py-1.5 text-[11px] leading-4 text-[var(--milo-text-secondary)]">
+        <div className="space-y-1 rounded-md bg-[var(--damiao-surface-recessed)]/70 px-2.5 py-1.5 text-[11px] leading-4 text-[var(--damiao-text-secondary)]">
           <p className="whitespace-pre-wrap wrap-anywhere">{text}</p>
-          <p className="text-[var(--milo-text-muted)]">仅整理供参考，不会替你发出或修改任何内容。</p>
+          <p className="text-[var(--damiao-text-muted)]">仅整理供参考，不会替你发出或修改任何内容。</p>
         </div>
       ) : null}
     </div>
@@ -260,13 +260,13 @@ function LightActions({ testId, touchId, loopId, options, handlers, onDone }: {
         </Button>
       </div>
       {explaining ? (
-        <ul data-testid={`${testId}-explanation`} className="basis-full space-y-0.5 rounded-md bg-[var(--milo-surface-recessed)]/70 px-2.5 py-1.5 text-[11px] leading-4 text-[var(--milo-text-secondary)]">
+        <ul data-testid={`${testId}-explanation`} className="basis-full space-y-0.5 rounded-md bg-[var(--damiao-surface-recessed)]/70 px-2.5 py-1.5 text-[11px] leading-4 text-[var(--damiao-text-secondary)]">
           {explanation.isLoading ? <li>正在加载说明...</li> : null}
           {explanation.isError ? <li>{formatApiError(explanation.error)}</li> : null}
           {explanation.data?.sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}
         </ul>
       ) : null}
-      {reaction.isError ? <p role="alert" className="basis-full text-[11px] text-[var(--milo-danger-text)]">{formatApiError(reaction.error)}</p> : null}
+      {reaction.isError ? <p role="alert" className="basis-full text-[11px] text-[var(--damiao-danger-text)]">{formatApiError(reaction.error)}</p> : null}
     </>
   )
 }
@@ -298,9 +298,9 @@ function PsLine({ ps, exposureRef, children }: {
   readonly children?: React.ReactNode
 }) {
   return (
-    <div ref={exposureRef} data-testid={`attention-ps-${ps.touchId}`} className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t border-dashed border-[var(--milo-border-hairline)] pt-1.5 text-[11px] text-[var(--milo-text-secondary)]">
-      <span className="font-medium text-[var(--milo-text-muted)]">P.S.</span>
-      <MarkdownContent content={ps.line} compact className="min-w-0 flex-1 space-y-1 text-[11px] leading-[1.5] text-[var(--milo-text-secondary)]" />
+    <div ref={exposureRef} data-testid={`attention-ps-${ps.touchId}`} className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t border-dashed border-[var(--damiao-border-hairline)] pt-1.5 text-[11px] text-[var(--damiao-text-secondary)]">
+      <span className="font-medium text-[var(--damiao-text-muted)]">P.S.</span>
+      <MarkdownContent content={ps.line} compact className="min-w-0 flex-1 space-y-1 text-[11px] leading-[1.5] text-[var(--damiao-text-secondary)]" />
       {children}
     </div>
   )
@@ -313,9 +313,9 @@ export function CaptureCapsule({ capture, onDrop: dropLoop }: { readonly capture
   return (
     <div
       data-testid={`loop-capture-${capture.loopId}`}
-      className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]/80 py-0.5 pl-2.5 pr-1 text-[11px] text-[var(--milo-text-secondary)]"
+      className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/80 py-0.5 pl-2.5 pr-1 text-[11px] text-[var(--damiao-text-secondary)]"
     >
-      <NotebookPen className="h-3 w-3 shrink-0 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+      <NotebookPen className="h-3 w-3 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
       <span className={drop.isSuccess ? 'truncate line-through' : 'truncate'}>{captureLine(capture.echo)}</span>
       {drop.isSuccess ? <span className="shrink-0">· 已撤销</span> : onDrop ? (
         <>
@@ -326,13 +326,13 @@ export function CaptureCapsule({ capture, onDrop: dropLoop }: { readonly capture
             data-testid={`loop-capture-drop-${capture.loopId}`}
             disabled={drop.isPending}
             onClick={() => drop.mutate()}
-            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--milo-text-muted)] hover:bg-[var(--milo-surface-hover)] hover:text-[var(--milo-text-primary)] disabled:opacity-45"
+            className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] disabled:opacity-45"
           >
             <X className="h-3 w-3" strokeWidth={1.75} />
           </button>
         </>
       ) : null}
-      {drop.isError ? <span role="alert" className="text-[var(--milo-danger-text)]">{formatApiError(drop.error)}</span> : null}
+      {drop.isError ? <span role="alert" className="text-[var(--damiao-danger-text)]">{formatApiError(drop.error)}</span> : null}
     </div>
   )
 }

@@ -172,18 +172,18 @@ export function MiniAppHost({
   return (
     <section
       data-testid="mini-app-host"
-      className="milo-safe-bottom flex h-full w-full min-h-0 min-w-0 flex-col bg-[var(--milo-surface-card)] wrap-anywhere"
+      className="damiao-safe-bottom flex h-full w-full min-h-0 min-w-0 flex-col bg-[var(--damiao-surface-card)] wrap-anywhere"
     >
       {versionSlot ? createPortal(<>
           {activeVersion ? (
-            <Badge variant="outline" className="border-[var(--milo-border-hairline)] font-mono">
+            <Badge variant="outline" className="border-[var(--damiao-border-hairline)] font-mono">
               {activeVersion}
             </Badge>
           ) : null}
           {refreshStatus?.lastRefreshedAt ? (
             <span
               data-testid="mini-app-last-refreshed"
-              className="hidden whitespace-nowrap font-mono text-[11px] text-[var(--milo-text-muted)] xl:inline"
+              className="hidden whitespace-nowrap font-mono text-[11px] text-[var(--damiao-text-muted)] xl:inline"
             >
               上次刷新 {formatShortTime(refreshStatus.lastRefreshedAt)}
             </span>
@@ -212,7 +212,7 @@ export function MiniAppHost({
             }}
             aria-label="刷新小应用"
             title="刷新小应用"
-            className="size-7 rounded-full text-[var(--milo-text-secondary)]"
+            className="size-7 rounded-full text-[var(--damiao-text-secondary)]"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshMutation.isPending ? 'animate-spin' : ''}`} strokeWidth={1.5} />
           </Button>
@@ -223,7 +223,7 @@ export function MiniAppHost({
         <div
           role="status"
           data-testid="mini-app-refresh-error-banner"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--milo-warning-border)] bg-[var(--milo-warning-surface)]/80 px-4 py-2 text-xs text-[var(--milo-warning-text)]"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-warning-border)] bg-[var(--damiao-warning-surface)]/80 px-4 py-2 text-xs text-[var(--damiao-warning-text)]"
         >
           <div className="flex min-w-0 items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.5} />
@@ -239,10 +239,10 @@ export function MiniAppHost({
       {runtimeError ? (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--milo-danger-border)] bg-[var(--milo-danger-surface)]/75 px-4 py-2.5 text-xs text-[var(--milo-danger-text)]"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/75 px-4 py-2.5 text-xs text-[var(--damiao-danger-text)]"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--milo-danger-text)]" strokeWidth={1.5} />
+            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--damiao-danger-text)]" strokeWidth={1.5} />
             <span className="break-words">{runtimeError}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -261,9 +261,9 @@ export function MiniAppHost({
       ) : null}
 
       {gateNotice ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--milo-border-default)] bg-[var(--milo-surface-recessed)] px-4 py-2 text-xs text-[var(--milo-text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-border-default)] bg-[var(--damiao-surface-recessed)] px-4 py-2 text-xs text-[var(--damiao-text-secondary)]">
           <div className="flex min-w-0 items-center gap-2">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--milo-warning-text)]" strokeWidth={1.5} />
+            <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--damiao-warning-text)]" strokeWidth={1.5} />
             <span>{gateNotice}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -274,17 +274,17 @@ export function MiniAppHost({
         </div>
       ) : null}
 
-      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--milo-bg-canvas)]">
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--damiao-bg-canvas)]">
         {uiQuery.isLoading ? (
-          <div className="flex h-full items-center justify-center text-xs text-[var(--milo-text-muted)]">
+          <div className="flex h-full items-center justify-center text-xs text-[var(--damiao-text-muted)]">
             正在加载小应用沙盒...
           </div>
         ) : uiQuery.isError ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-            <AlertCircle className="h-5 w-5 text-[var(--milo-danger-text)]" strokeWidth={1.5} />
+            <AlertCircle className="h-5 w-5 text-[var(--damiao-danger-text)]" strokeWidth={1.5} />
             <div className="space-y-1">
-              <p className="text-sm font-medium text-[var(--milo-text-primary)]">无法加载小应用界面</p>
-              <p className="max-w-md text-xs text-[var(--milo-text-muted)]">{formatApiError(uiQuery.error)}</p>
+              <p className="text-sm font-medium text-[var(--damiao-text-primary)]">无法加载小应用界面</p>
+              <p className="max-w-md text-xs text-[var(--damiao-text-muted)]">{formatApiError(uiQuery.error)}</p>
             </div>
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" onClick={() => void uiQuery.refetch()}>
@@ -300,7 +300,7 @@ export function MiniAppHost({
             sandbox={sandboxAttr}
             referrerPolicy="no-referrer"
             srcDoc={srcDoc}
-            className="block h-full w-full min-w-0 border-0 bg-[var(--milo-bg-canvas)]"
+            className="block h-full w-full min-w-0 border-0 bg-[var(--damiao-bg-canvas)]"
           />
         )}
       </div>

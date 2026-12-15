@@ -56,14 +56,14 @@ export function NotificationSettings({ notifications }: { readonly notifications
     <Card data-testid="message-notification-settings">
       <CardHeader>
         <CardTitle className="flex items-center gap-1.5">
-          <BellRing aria-hidden="true" className="size-4 text-[var(--milo-text-muted)]" strokeWidth={1.5} />
+          <BellRing aria-hidden="true" className="size-4 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
           消息通知
         </CardTitle>
         <CardDescription>页面在前台时，只通过站内通知提醒其他会话的新消息。切到后台后，只通过浏览器站点通知提醒，避免重复打扰。</CardDescription>
       </CardHeader>
-      <CardContent className="divide-y divide-[var(--milo-border-hairline)] pb-3 text-xs">
+      <CardContent className="divide-y divide-[var(--damiao-border-hairline)] pb-3 text-xs">
         <div className="flex items-center justify-between gap-3 py-2.5">
-          <span className="font-medium text-[var(--milo-text-primary)]">站内通知</span>
+          <span className="font-medium text-[var(--damiao-text-primary)]">站内通知</span>
           <Button
             role="switch"
             aria-label="站内通知"
@@ -76,8 +76,8 @@ export function NotificationSettings({ notifications }: { readonly notifications
         </div>
         <div className="flex items-center justify-between gap-3 py-2.5">
           <div>
-            <div className="font-medium text-[var(--milo-text-primary)]">浏览器站点通知</div>
-            <p className="mt-0.5 text-[11px] leading-4 text-[var(--milo-text-secondary)]" aria-live="polite">
+            <div className="font-medium text-[var(--damiao-text-primary)]">浏览器站点通知</div>
+            <p className="mt-0.5 text-[11px] leading-4 text-[var(--damiao-text-secondary)]" aria-live="polite">
               {siteStatus}{permission === 'denied' ? '，可在浏览器的站点设置中重新允许。' : ''}
             </p>
           </div>

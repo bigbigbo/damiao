@@ -40,24 +40,24 @@ export function PatrolJournalSection({ api, expandSignal = 0, embedded = false }
     <section
       ref={containerRef}
       data-testid="patrol-journal-section"
-      className={embedded ? undefined : 'rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]'}
+      className={embedded ? undefined : 'rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]'}
     >
       <div className={cn('flex items-center gap-1 py-1.5', !embedded && 'px-3 sm:px-4')}>
-        {embedded ? <p className="min-w-0 flex-1 text-xs text-[var(--milo-text-muted)]">近 {items.length} 条</p> : <h2 className="min-w-0 flex-1">
+        {embedded ? <p className="min-w-0 flex-1 text-xs text-[var(--damiao-text-muted)]">近 {items.length} 条</p> : <h2 className="min-w-0 flex-1">
           <button
             type="button"
-            className="focus-summary flex min-h-8 w-full items-center gap-2 text-left text-sm font-semibold text-[var(--milo-text-primary)]"
+            className="focus-summary flex min-h-8 w-full items-center gap-2 text-left text-sm font-semibold text-[var(--damiao-text-primary)]"
             aria-expanded={expanded}
             aria-controls={expanded ? contentId : undefined}
             data-testid="patrol-journal-toggle"
             onClick={() => setExpanded((open) => !open)}
           >
-            <Compass className="size-4 shrink-0 text-[var(--milo-text-secondary)]" strokeWidth={1.5} aria-hidden="true" />
+            <Compass className="size-4 shrink-0 text-[var(--damiao-text-secondary)]" strokeWidth={1.5} aria-hidden="true" />
             <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
               巡逻日志
               {expanded && logs.data ? <Badge className="tabular-nums">近 {items.length} 条</Badge> : null}
             </span>
-            <ChevronDown size={15} className={cn('shrink-0 text-[var(--milo-text-secondary)]', expanded && 'rotate-180')} aria-hidden="true" />
+            <ChevronDown size={15} className={cn('shrink-0 text-[var(--damiao-text-secondary)]', expanded && 'rotate-180')} aria-hidden="true" />
           </button>
         </h2>}
         {isExpanded ? (
@@ -69,37 +69,37 @@ export function PatrolJournalSection({ api, expandSignal = 0, embedded = false }
             title="刷新巡逻日志"
             disabled={logs.isFetching}
             onClick={() => void logs.refetch()}
-            className="size-7 text-[var(--milo-text-secondary)]"
+            className="size-7 text-[var(--damiao-text-secondary)]"
           >
             <RefreshCw className={cn('size-3.5', logs.isFetching && 'motion-safe:animate-spin')} strokeWidth={1.5} aria-hidden="true" />
           </Button>
         ) : null}
       </div>
       {isExpanded ? (
-        <div id={contentId} className={cn('pb-1 text-xs', !embedded && 'border-t border-[var(--milo-border-hairline)] px-3 sm:px-4')}>
+        <div id={contentId} className={cn('pb-1 text-xs', !embedded && 'border-t border-[var(--damiao-border-hairline)] px-3 sm:px-4')}>
           {logs.isLoading ? (
-            <p role="status" className="py-3 text-[var(--milo-text-muted)]">正在读取巡逻日志…</p>
+            <p role="status" className="py-3 text-[var(--damiao-text-muted)]">正在读取巡逻日志…</p>
           ) : logs.isError && !logs.data ? (
-            <p role="alert" className="my-2.5 rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-recessed)]/70 px-3 py-2.5 text-[var(--milo-danger-text)]">
+            <p role="alert" className="my-2.5 rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/70 px-3 py-2.5 text-[var(--damiao-danger-text)]">
               暂时读不到巡逻日志，可以刷新重试。
             </p>
           ) : !items.length ? (
-            <p className="py-3 text-[var(--milo-text-secondary)]">最近没有巡逻记录。</p>
+            <p className="py-3 text-[var(--damiao-text-secondary)]">最近没有巡逻记录。</p>
           ) : (
-            <ul className="divide-y divide-[var(--milo-border-hairline)]">
+            <ul className="divide-y divide-[var(--damiao-border-hairline)]">
               {items.map((entry) => {
                 const { label, title, reason, sourceLabel } = formatPatrolEntry(entry)
                 return (
                   <li key={entry.id} data-testid={`patrol-entry-${entry.id}`} className="min-w-0 space-y-1 py-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline" className="text-[10px] font-medium text-[var(--milo-text-primary)]">{label}</Badge>
-                        {sourceLabel ? <Badge variant="outline" className="text-[10px] text-[var(--milo-text-secondary)]">{sourceLabel}</Badge> : null}
+                        <Badge variant="outline" className="text-[10px] font-medium text-[var(--damiao-text-primary)]">{label}</Badge>
+                        {sourceLabel ? <Badge variant="outline" className="text-[10px] text-[var(--damiao-text-secondary)]">{sourceLabel}</Badge> : null}
                       </div>
-                      <time dateTime={entry.createdAt} className="font-mono text-[11px] tabular-nums text-[var(--milo-text-muted)]">{formatShortTime(entry.createdAt)}</time>
+                      <time dateTime={entry.createdAt} className="font-mono text-[11px] tabular-nums text-[var(--damiao-text-muted)]">{formatShortTime(entry.createdAt)}</time>
                     </div>
-                    {title ? <p className="wrap-anywhere font-medium text-[var(--milo-text-primary)]">{title}</p> : null}
-                    <p className="leading-5 text-[var(--milo-text-secondary)]">{reason}</p>
+                    {title ? <p className="wrap-anywhere font-medium text-[var(--damiao-text-primary)]">{title}</p> : null}
+                    <p className="leading-5 text-[var(--damiao-text-secondary)]">{reason}</p>
                   </li>
                 )
               })}

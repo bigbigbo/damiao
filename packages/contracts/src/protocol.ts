@@ -16,7 +16,7 @@ export const ImageAttachment = Schema.Struct({
   size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxImageAttachmentBytes })),
 })
 export type ImageAttachment = typeof ImageAttachment.Type
-export const defaultAssistantName = 'Milo'
+export const defaultAssistantName = 'Damiao'
 export const AssistantSoul = Schema.Struct({
   name: NonBlank.check(Schema.isPattern(/^[^\p{Cc}\u2028\u2029]{1,32}(?![\s\S])/u)),
   personality: NonBlank.check(Schema.isPattern(/^[\s\S]{1,12000}(?![\s\S])/)),

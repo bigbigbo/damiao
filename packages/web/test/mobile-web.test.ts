@@ -33,7 +33,7 @@ test('composer and dialog retain mobile sizing and desktop variants', () => {
   const dialog = renderToStaticMarkup(createElement(ModalDialog, {
     open: true, onOpenChange() {}, title: '设置', children: '内容',
   }))
-  assert.match(dialog, /milo-modal/)
+  assert.match(dialog, /damiao-modal/)
   assert.match(dialog, /overflow-y-auto/)
 })
 
@@ -50,7 +50,7 @@ function requestHtml(origin: string, token: string, headers: Record<string, stri
 }
 
 test('Vite serves the token only to direct loopback and proxies authenticated event streams', async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), 'milo-web-proxy-test-'))
+  const directory = await mkdtemp(join(tmpdir(), 'damiao-web-proxy-test-'))
   const token = 'a'.repeat(64)
   await writeFile(join(directory, 'token'), token)
   const oldDirectory = process.env.DAMIAO_DIR
@@ -187,10 +187,10 @@ test('remote Vite settings require manual login even for a request from loopback
 })
 
 test('Vite preview serves deep routes as HTML, gzips built assets, and proxies /v1', async (context) => {
-  const outDir = await mkdtemp(join(tmpdir(), 'milo-web-preview-test-'))
+  const outDir = await mkdtemp(join(tmpdir(), 'damiao-web-preview-test-'))
   await mkdir(join(outDir, 'assets'), { recursive: true })
   await writeFile(join(outDir, 'index.html'), '<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>')
-  await writeFile(join(outDir, 'assets', 'app.js'), 'console.log("milo");\n')
+  await writeFile(join(outDir, 'assets', 'app.js'), 'console.log("damiao");\n')
   const oldPort = process.env.DAMIAO_WEB_DAEMON_PORT
   context.after(async () => {
     if (oldPort === undefined) delete process.env.DAMIAO_WEB_DAEMON_PORT
@@ -238,7 +238,7 @@ test('Vite preview serves deep routes as HTML, gzips built assets, and proxies /
   assert.equal(asset.status, 200)
   assert.equal(asset.headers.get('Content-Encoding'), 'gzip')
   assert.match(asset.headers.get('Content-Type') ?? '', /javascript/)
-  assert.match(await asset.text(), /console\.log\("milo"\)/)
+  assert.match(await asset.text(), /console\.log\("damiao"\)/)
 
   const api = await fetch(`${origin}/v1/health`)
   assert.equal(api.status, 200)

@@ -8,9 +8,9 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 }
 
 const variantClasses: Record<BadgeVariant, string> = {
-  default: 'border border-[var(--milo-border-default)] bg-[var(--milo-surface-chip)] text-[var(--milo-text-secondary)]',
-  outline: 'border border-[var(--milo-border-default)] bg-[var(--milo-surface-elevated)] text-[var(--milo-text-secondary)]',
-  dark: 'border border-[var(--milo-choice-bg)] bg-[var(--milo-choice-bg)] text-[var(--milo-choice-text)]',
+  default: 'border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-chip)] text-[var(--damiao-text-secondary)]',
+  outline: 'border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-elevated)] text-[var(--damiao-text-secondary)]',
+  dark: 'border border-[var(--damiao-choice-bg)] bg-[var(--damiao-choice-bg)] text-[var(--damiao-choice-text)]',
 }
 
 export function Badge({ variant = 'default', className, ...props }: BadgeProps) {

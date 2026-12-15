@@ -21,5 +21,5 @@ test('a standalone P.S. renders safe source links in a new tab and blocks danger
   const paragraphs = [...document.querySelectorAll('p')]
   assert.deepEqual(paragraphs.map((paragraph) => paragraph.textContent), ['已核实，DEMO-42。', '另有 HTTP；脚本 数据'])
   assert.equal(paragraphs[0]?.parentElement, paragraphs[1]?.parentElement)
-  assert.doesNotMatch(html, /(?:\]:inline|text-\[12\.5px\]|milo-text-primary|items-center)/u)
+  assert.doesNotMatch(html, /(?:\]:inline|text-\[12\.5px\]|damiao-text-primary|items-center)/u)
 })

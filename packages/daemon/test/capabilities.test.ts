@@ -19,8 +19,8 @@ function skill(root: string, name: string, description: string) {
   return write(join(root, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n`)
 }
 
-test('scans home skills with deterministic custom precedence and persists only Milo settings', async (context) => {
-  const root = await mkdtemp(join(tmpdir(), 'milo-skills-'))
+test('scans home skills with deterministic custom precedence and persists only Damiao settings', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'damiao-skills-'))
   context.after(() => rm(root, { recursive: true, force: true }))
   const directory = join(root, '.damiao')
   const piDir = join(root, '.pi/agent')
@@ -44,7 +44,7 @@ test('scans home skills with deterministic custom precedence and persists only M
 })
 
 test('authenticated MCP discovery and import are read-only at the source and never return credential values', async (context) => {
-  const root = await mkdtemp(join(tmpdir(), 'milo-mcp-config-'))
+  const root = await mkdtemp(join(tmpdir(), 'damiao-mcp-config-'))
   const directory = join(root, '.damiao')
   const piDir = join(root, '.pi/agent')
   context.after(() => rm(root, { recursive: true, force: true }))
@@ -107,8 +107,8 @@ test('authenticated MCP discovery and import are read-only at the source and nev
   await assert.rejects(stat(marker), { code: 'ENOENT' })
 })
 
-test('a real Pi session loads enabled Skills and Milo stdio only, reaches deferred tools, and reaps the child', async (context) => {
-  const root = await mkdtemp(join(tmpdir(), 'milo-mcp-session-'))
+test('a real Pi session loads enabled Skills and Damiao stdio only, reaches deferred tools, and reaps the child', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'damiao-mcp-session-'))
   context.after(() => rm(root, { recursive: true, force: true }))
   const stateDir = join(root, 'state')
   const project = join(root, 'project')
@@ -132,7 +132,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 `)
   const definition = (path: string) => ({ type: 'stdio' as const, command: process.execPath, args: [serverPath, path] })
   await write(join(project, '.pi/mcp.json'), JSON.stringify({ mcpServers: { project: { ...definition(excludedPath), enabled: true } } }))
-  await skill(join(stateDir, 'skills'), 'fixture-custom', 'Loaded in Milo')
+  await skill(join(stateDir, 'skills'), 'fixture-custom', 'Loaded in Damiao')
   const settings = new CapabilitySettings(stateDir, root, join(root, 'pi'))
   settings.update({ action: 'add', name: 'fixture', definition: definition(pidPath) })
   settings.update({ action: 'add', name: 'disabled', definition: definition(excludedPath) })

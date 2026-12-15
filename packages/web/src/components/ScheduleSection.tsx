@@ -50,10 +50,10 @@ function ruleText({ rule, timezone }: Schedule) {
 
 function RunDetails({ run, timezone }: { run: ScheduleRun; timezone: string }) {
   return (
-    <div className="space-y-0.5 text-xs leading-5 text-[var(--milo-text-secondary)]">
+    <div className="space-y-0.5 text-xs leading-5 text-[var(--damiao-text-secondary)]">
       <p>{runStatus[run.status]}{run.missedCount > 0 ? ` · 错过 ${run.missedCount} 次` : ''}</p>
       <p>应执行 {localTime(run.scheduledAt, timezone)} · 实际 {localTime(run.actualStartedAt, timezone)}</p>
-      {run.summary || run.error ? <p className={cn('whitespace-pre-wrap wrap-anywhere', run.error && 'text-[var(--milo-warning-text)]')}>
+      {run.summary || run.error ? <p className={cn('whitespace-pre-wrap wrap-anywhere', run.error && 'text-[var(--damiao-warning-text)]')}>
         {run.error ?? run.summary}
       </p> : null}
     </div>
@@ -89,14 +89,14 @@ function ScheduleRow({ item, api }: { item: Schedule; api: ApiClient }) {
           <Badge variant="outline" className="focus-tone shrink-0" data-tone={needsAttention ? 'warning' : undefined}>
             <span aria-hidden="true" className={cn(
               'size-1.5 rounded-full',
-              item.status === 'active' && !needsAttention ? 'bg-[var(--milo-success-text)]' : 'bg-current',
+              item.status === 'active' && !needsAttention ? 'bg-[var(--damiao-success-text)]' : 'bg-current',
             )} />
             {scheduleStatus[item.status]}
           </Badge>
         </div>
         <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1">
-          {canManage ? <p className="text-xs tabular-nums text-[var(--milo-text-secondary)]">
-            下次触发 <span className="font-semibold text-[var(--milo-text-primary)]">{item.nextFireAt ? localTime(item.nextFireAt, item.timezone) : '暂无'}</span>
+          {canManage ? <p className="text-xs tabular-nums text-[var(--damiao-text-secondary)]">
+            下次触发 <span className="font-semibold text-[var(--damiao-text-primary)]">{item.nextFireAt ? localTime(item.nextFireAt, item.timezone) : '暂无'}</span>
           </p> : null}
           {canManage && !confirmCancel ? <div className="flex flex-wrap justify-end gap-1">
             <Button size="xs" variant="outline" disabled={running || mutation.isPending}
@@ -116,11 +116,11 @@ function ScheduleRow({ item, api }: { item: Schedule; api: ApiClient }) {
           </div> : null}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs leading-5 text-[var(--milo-text-secondary)]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs leading-5 text-[var(--damiao-text-secondary)]">
         <p className="min-w-0 wrap-anywhere">{ruleText(item)} · {item.timezone}{item.reportMode === 'on_change' ? ' · 有变化才告知' : ''}</p>
         <p role={failure ? 'status' : undefined} className={cn(
           'min-w-0 flex-[1_1_8rem] truncate tabular-nums',
-          needsAttention && 'text-[var(--milo-warning-text)]',
+          needsAttention && 'text-[var(--damiao-warning-text)]',
         )} title={failure ?? undefined}>
           {latest ? `上次：${runStatus[latest.status]} ${compactRunTime(latest.finishedAt ?? latest.actualStartedAt, item.timezone)}` : '尚未运行'}
           {failure ? ` · ${failure}` : null}
@@ -138,24 +138,24 @@ function ScheduleRow({ item, api }: { item: Schedule; api: ApiClient }) {
           <ChevronDown size={13} className={cn(expanded && 'rotate-180')} aria-hidden="true" />
         </Button>
       </div>
-      {needsNewTime ? <p className="text-xs text-[var(--milo-warning-text)]">原定时刻已过。要再次执行，请在对话中指定新的时间。</p> : null}
+      {needsNewTime ? <p className="text-xs text-[var(--damiao-warning-text)]">原定时刻已过。要再次执行，请在对话中指定新的时间。</p> : null}
       {canManage && confirmCancel ? <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
         <span>取消后将不再触发。</span>
         <Button variant="danger" size="xs" disabled={mutation.isPending} onClick={() => act('cancel')}>确认取消</Button>
         <Button variant="ghost" size="xs" disabled={mutation.isPending} onClick={() => setConfirmCancel(false)}>保留</Button>
       </div> : null}
-      {mutation.error ? <p role="alert" className="wrap-anywhere text-xs text-[var(--milo-danger-text)]">{formatApiError(mutation.error)}</p> : null}
-      {runError ? <p role="alert" className="wrap-anywhere text-xs text-[var(--milo-danger-text)]">{runError}</p> : null}
+      {mutation.error ? <p role="alert" className="wrap-anywhere text-xs text-[var(--damiao-danger-text)]">{formatApiError(mutation.error)}</p> : null}
+      {runError ? <p role="alert" className="wrap-anywhere text-xs text-[var(--damiao-danger-text)]">{runError}</p> : null}
       {expanded ? (
-        <div id={detailsId} className="mt-2 grid min-w-0 gap-3 rounded-md border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] px-3 py-2.5 text-xs leading-5">
+        <div id={detailsId} className="mt-2 grid min-w-0 gap-3 rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] px-3 py-2.5 text-xs leading-5">
           <div>
             <h4 className="font-semibold">{item.kind === 'reminder' ? '提醒内容' : '任务指令'}</h4>
-            <p className="whitespace-pre-wrap wrap-anywhere text-[var(--milo-text-secondary)]">{item.messageText ?? item.queryPrompt}</p>
+            <p className="whitespace-pre-wrap wrap-anywhere text-[var(--damiao-text-secondary)]">{item.messageText ?? item.queryPrompt}</p>
           </div>
           <div>
             <h4 className="font-semibold">最近一次运行</h4>
-            {item.lastError && item.lastError !== latest?.error ? <p className="whitespace-pre-wrap wrap-anywhere text-[var(--milo-warning-text)]">{item.lastError}</p> : null}
-            {latest ? <RunDetails run={latest} timezone={item.timezone} /> : <p className="text-[var(--milo-text-secondary)]">尚未运行</p>}
+            {item.lastError && item.lastError !== latest?.error ? <p className="whitespace-pre-wrap wrap-anywhere text-[var(--damiao-warning-text)]">{item.lastError}</p> : null}
+            {latest ? <RunDetails run={latest} timezone={item.timezone} /> : <p className="text-[var(--damiao-text-secondary)]">尚未运行</p>}
           </div>
           {item.runs.length > 1 ? <details className="group">
             <summary className="focus-summary flex items-center gap-1.5 font-medium">
@@ -174,20 +174,20 @@ export function ScheduleSection({ api, schedules }: { api: ApiClient; schedules:
   return (
     <section aria-labelledby="focus-schedules-title" className="space-y-2.5">
       <h2 id="focus-schedules-title" className="flex items-center gap-2 text-sm font-semibold">
-        <CalendarClock className="size-4 text-[var(--milo-text-secondary)]" strokeWidth={1.5} aria-hidden="true" />时间约定
+        <CalendarClock className="size-4 text-[var(--damiao-text-secondary)]" strokeWidth={1.5} aria-hidden="true" />时间约定
       </h2>
-      {isLoading ? <p className="text-sm text-[var(--milo-text-secondary)]">正在读取时间约定…</p> : null}
-      {error ? <p role="alert" className="text-sm text-[var(--milo-danger-text)]">{formatApiError(error)}</p> : null}
-      {data && !data.items.length ? <p className="text-sm text-[var(--milo-text-secondary)]">还没有时间约定。可以在对话中请助手按时提醒或核实状态。</p> : null}
-      {data?.items.length ? <ul className="divide-y divide-[var(--milo-border-hairline)] rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-card)]">
+      {isLoading ? <p className="text-sm text-[var(--damiao-text-secondary)]">正在读取时间约定…</p> : null}
+      {error ? <p role="alert" className="text-sm text-[var(--damiao-danger-text)]">{formatApiError(error)}</p> : null}
+      {data && !data.items.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">还没有时间约定。可以在对话中请助手按时提醒或核实状态。</p> : null}
+      {data?.items.length ? <ul className="divide-y divide-[var(--damiao-border-hairline)] rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
         {data.items.map((item) => <ScheduleRow key={item.id} api={api} item={item} />)}
       </ul> : null}
-      {data?.legacy.length ? <details className="group rounded-lg border border-[var(--milo-border-hairline)] bg-[var(--milo-surface-subtle)] text-xs">
-        <summary className="focus-summary flex items-center gap-2 px-3 py-2.5 font-medium text-[var(--milo-text-secondary)]">
+      {data?.legacy.length ? <details className="group rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-xs">
+        <summary className="focus-summary flex items-center gap-2 px-3 py-2.5 font-medium text-[var(--damiao-text-secondary)]">
           <ChevronDown size={14} className="group-open:rotate-180" aria-hidden="true" />旧 FOCUS 提醒记录 · 只读 <Badge className="ml-auto tabular-nums">{data.legacy.length}</Badge>
         </summary>
-        <ul className="divide-y divide-[var(--milo-border-hairline)] border-t border-[var(--milo-border-hairline)] px-3">{data.legacy.map((entry, index) => <li key={`${entry.focusKey}:${index}`} className="wrap-anywhere py-2 leading-5">
-          <p>{entry.title} · {entry.remindAt}</p><p className="text-[var(--milo-text-secondary)]">{entry.reason}</p>
+        <ul className="divide-y divide-[var(--damiao-border-hairline)] border-t border-[var(--damiao-border-hairline)] px-3">{data.legacy.map((entry, index) => <li key={`${entry.focusKey}:${index}`} className="wrap-anywhere py-2 leading-5">
+          <p>{entry.title} · {entry.remindAt}</p><p className="text-[var(--damiao-text-secondary)]">{entry.reason}</p>
         </li>)}</ul>
       </details> : null}
     </section>

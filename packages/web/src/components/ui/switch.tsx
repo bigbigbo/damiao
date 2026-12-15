@@ -17,17 +17,17 @@ export function Switch({ className, ...props }: SwitchProps) {
       <span
         aria-hidden="true"
         className={cn(
-          'pointer-events-none flex h-5 w-9 items-center rounded-full border border-[var(--milo-border-strong)] bg-[var(--milo-surface-chip)] px-0.5',
+          'pointer-events-none flex h-5 w-9 items-center rounded-full border border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-chip)] px-0.5',
           'transition-colors duration-150 motion-reduce:transition-none',
-          'peer-checked:border-[var(--milo-choice-bg)] peer-checked:bg-[var(--milo-choice-bg)]',
-          'dark:peer-checked:border-[var(--milo-text-primary)] dark:peer-checked:bg-[var(--milo-text-primary)]',
+          'peer-checked:border-[var(--damiao-choice-bg)] peer-checked:bg-[var(--damiao-choice-bg)]',
+          'dark:peer-checked:border-[var(--damiao-text-primary)] dark:peer-checked:bg-[var(--damiao-text-primary)]',
           'peer-disabled:opacity-45',
-          'peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--milo-focus-color)]',
-          'peer-checked:[&>span]:translate-x-4 peer-checked:[&>span]:bg-[var(--milo-choice-text)]',
-          'dark:peer-checked:[&>span]:bg-[var(--milo-bg-panel)]',
+          'peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--damiao-focus-color)]',
+          'peer-checked:[&>span]:translate-x-4 peer-checked:[&>span]:bg-[var(--damiao-choice-text)]',
+          'dark:peer-checked:[&>span]:bg-[var(--damiao-bg-panel)]',
         )}
       >
-        <span className="size-3.5 rounded-full bg-[var(--milo-text-muted)] transition-transform duration-150 motion-reduce:transition-none" />
+        <span className="size-3.5 rounded-full bg-[var(--damiao-text-muted)] transition-transform duration-150 motion-reduce:transition-none" />
       </span>
     </span>
   )

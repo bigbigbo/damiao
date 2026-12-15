@@ -21,26 +21,26 @@ function ToastCard({ toast, notifications }: {
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
       }}
-      className="pointer-events-auto relative flex items-start overflow-hidden rounded-xl border border-[var(--milo-border-default)] bg-[var(--milo-surface-toast)] shadow-[var(--milo-shadow-card)] backdrop-blur-md transition-colors before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:transition-colors hover:border-[var(--milo-border-strong)] hover:before:bg-[var(--milo-surface-hover)]"
+      className="pointer-events-auto relative flex items-start overflow-hidden rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-toast)] shadow-[var(--damiao-shadow-card)] backdrop-blur-md transition-colors before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] before:transition-colors hover:border-[var(--damiao-border-strong)] hover:before:bg-[var(--damiao-surface-hover)]"
     >
       <button
         type="button"
         onClick={() => notifications.openToast(toast)}
-        className="relative flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-l-xl px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--milo-focus-color)]"
+        className="relative flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-l-xl px-3.5 py-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)]"
       >
         <span aria-hidden="true" className="mt-1.5 size-1.5 shrink-0 rounded-full bg-amber-600/80 dark:bg-amber-400/80" />
         <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2 text-xs font-semibold text-[var(--milo-text-primary)]">
+          <span className="flex items-baseline gap-2 text-xs font-semibold text-[var(--damiao-text-primary)]">
             <span className="truncate">{toast.source}</span>
             {toast.count > 1 ? (
-              <span className="shrink-0 font-medium text-[var(--milo-warning-text)]">
+              <span className="shrink-0 font-medium text-[var(--damiao-warning-text)]">
                 <span className="sr-only">，</span>
                 {toast.count} 条新消息
               </span>
             ) : null}
           </span>
           <span className="sr-only">，</span>
-          <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs leading-relaxed text-[var(--milo-text-secondary)]">
+          <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs leading-relaxed text-[var(--damiao-text-secondary)]">
             {toast.body}
           </span>
         </span>
@@ -48,7 +48,7 @@ function ToastCard({ toast, notifications }: {
       <Button
         variant="ghost"
         size="icon"
-        className="relative mt-1 mr-1 size-10 shrink-0 text-[var(--milo-text-muted)] md:size-8"
+        className="relative mt-1 mr-1 size-10 shrink-0 text-[var(--damiao-text-muted)] md:size-8"
         aria-label={`关闭${toast.source}通知`}
         onClick={() => notifications.dismissToast(toast.key)}
       >

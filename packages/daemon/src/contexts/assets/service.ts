@@ -23,6 +23,7 @@ import {
 const BODY_EXCERPT_BYTES = 64 * 1024
 const PREVIEW_BYTES = 200 * 1024
 const HASH_LIMIT_BYTES = 32 * 1024 * 1024
+const BOOKMARK_HEADER_BYTES = 128
 const SCRATCH_TTL_DAYS = 7
 
 export interface AllocateAssetInput {
@@ -73,14 +74,18 @@ function bookmarkTitle(message: Message, uploads: string): string {
   return `收藏消息 · ${message.createdAt.slice(0, 10)}`
 }
 
-function bookmarkMarker(messageId: string): string {
-  return `<!-- agent-desk:message-bookmark:${createHash('sha256').update(messageId).digest('hex')} -->`
+function bookmarkHash(messageId: string): string {
+  return createHash('sha256').update(messageId).digest('hex')
+}
+
+function matchingBookmarkHeader(text: string, messageId: string): string | null {
+  const match = /^<!-- (?:damiao|agent-desk):message-bookmark:([a-f0-9]{64}) -->/u.exec(text)
+  return match && match[1] === bookmarkHash(messageId) ? match[0] : null
 }
 
 function stripBookmarkHeader(text: string, messageId: string | null): string {
-  if (!messageId) return text
-  const marker = bookmarkMarker(messageId)
-  return text.startsWith(marker) ? text.slice(marker.length).replace(/^\r?\n\r?\n/u, '') : text
+  const marker = messageId && matchingBookmarkHeader(text, messageId)
+  return marker ? text.slice(marker.length).replace(/^\r?\n\r?\n/u, '') : text
 }
 
 /** Trims a byte slice back to the last complete UTF-8 sequence so a cut never produces U+FFFD. */
@@ -477,10 +482,11 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
     const info = lstatSync(path, { throwIfNoEntry: false })
     if (!info) return { path, exists: false }
     if (!info.isFile()) return null
-    const marker = bookmarkMarker(entry.messageId)
     // The Library path may have been reused by a file the user saved independently.
     try {
-      return readExcerpt(path, marker.length).text === marker ? { path, exists: true } : null
+      return matchingBookmarkHeader(readExcerpt(path, BOOKMARK_HEADER_BYTES).text, entry.messageId)
+        ? { path, exists: true }
+        : null
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { path, exists: false } : null
     }
@@ -511,7 +517,7 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
       }
       const at = stamp()
       const title = bookmarkTitle(message, uploads)
-      const key = createHash('sha256').update(message.id).digest('hex').slice(0, 12)
+      const key = bookmarkHash(message.id).slice(0, 12)
       const manifestPaths = new Set([...entries.values()].map((item) => item.path))
       const path = availablePath(`${LIBRARY_DIR}/${slugify(title)}-${key}.md`, false, manifestPaths)
       entry = {
@@ -529,7 +535,7 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
       const role = message.role === 'user' ? '用户' : '助手'
       const source = (threadTitle?.trim() || (message.threadId ? '旁聊' : '主对话'))
         .replace(/\s+/gu, ' ').replace(/[\\`*_{}\[\]()<>!]/gu, '\\$&')
-      const markdown = `${bookmarkMarker(message.id)}\n\n- 角色：${role}\n- 来源会话：${source}\n- 时间：${message.createdAt}\n\n${message.content}`
+      const markdown = `<!-- damiao:message-bookmark:${bookmarkHash(message.id)} -->\n\n- 角色：${role}\n- 来源会话：${source}\n- 时间：${message.createdAt}\n\n${message.content}`
       const temporary = join(libraryRoot, `.${randomUUID()}.tmp`)
       try {
         writeFileSync(temporary, markdown, { mode: 0o600, flag: 'wx' })

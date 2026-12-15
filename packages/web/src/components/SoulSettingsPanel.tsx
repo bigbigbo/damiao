@@ -51,7 +51,7 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
       <CardContent>
         {form ? (
           <form className="space-y-3" onSubmit={(event) => void save(event)}>
-            <label className="block space-y-1 text-xs font-medium text-[var(--milo-text-secondary)]">
+            <label className="block space-y-1 text-xs font-medium text-[var(--damiao-text-secondary)]">
               <span>助手名称</span>
               <input
                 name="assistant-name"
@@ -65,10 +65,10 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
                   setDraft({ ...form, name: event.target.value })
                   setFeedback(null)
                 }}
-                className="milo-field block h-9 w-full rounded-md border px-3 text-sm sm:max-w-xs"
+                className="damiao-field block h-9 w-full rounded-md border px-3 text-sm sm:max-w-xs"
               />
             </label>
-            <label className="block space-y-1 text-xs font-medium text-[var(--milo-text-secondary)]">
+            <label className="block space-y-1 text-xs font-medium text-[var(--damiao-text-secondary)]">
               <span>Soul 人格</span>
               <textarea
                 name="assistant-personality"
@@ -81,7 +81,7 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
                   setDraft({ ...form, personality: event.target.value })
                   setFeedback(null)
                 }}
-                className="milo-field block w-full rounded-md border px-3 py-2 text-sm leading-6"
+                className="damiao-field block w-full rounded-md border px-3 py-2 text-sm leading-6"
               />
             </label>
             <div className="flex flex-wrap items-center gap-3">
@@ -90,7 +90,7 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
                 {update.isPending ? '保存中…' : '保存名称与人格'}
               </Button>
               {feedback ? (
-                <span role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-xs text-[var(--milo-danger-text)]' : 'text-xs text-[var(--milo-text-secondary)]'}>
+                <span role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-xs text-[var(--damiao-danger-text)]' : 'text-xs text-[var(--damiao-text-secondary)]'}>
                   {feedback.text}
                 </span>
               ) : null}
@@ -98,7 +98,7 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
           </form>
         ) : soulQuery.isError ? (
           <div className="space-y-2">
-            <p role="alert" className="text-xs text-[var(--milo-danger-text)]">{formatApiError(soulQuery.error)}</p>
+            <p role="alert" className="text-xs text-[var(--damiao-danger-text)]">{formatApiError(soulQuery.error)}</p>
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" onClick={() => void soulQuery.refetch()}>重新读取</Button>
               <Button variant="outline" size="sm" disabled={update.isPending} onClick={() => void restoreDefault()}>
@@ -106,12 +106,12 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
               </Button>
             </div>
             {feedback ? (
-              <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-xs text-[var(--milo-danger-text)]' : 'text-xs text-[var(--milo-text-secondary)]'}>
+              <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-xs text-[var(--damiao-danger-text)]' : 'text-xs text-[var(--damiao-text-secondary)]'}>
                 {feedback.text}
               </p>
             ) : null}
           </div>
-        ) : <p role="status" className="text-xs text-[var(--milo-text-muted)]">正在读取名称与人格…</p>}
+        ) : <p role="status" className="text-xs text-[var(--damiao-text-muted)]">正在读取名称与人格…</p>}
       </CardContent>
     </Card>
   )

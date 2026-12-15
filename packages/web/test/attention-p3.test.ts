@@ -285,13 +285,13 @@ test('a global world fact shows as one status line in the main timeline without 
   for (const message of [notice, updated, dismissed]) {
     const row = ui.query(`[data-testid="world-fact-status-${message.id}"]`)
     assert.equal(row?.textContent, message.content)
-    assert.equal(row?.querySelector('button, .milo-assistant-bubble, [aria-live]'), null)
+    assert.equal(row?.querySelector('button, .damiao-assistant-bubble, [aria-live]'), null)
     const event: AgentEvent = { type: 'message.created', entityId: message.id, seq: message.seq, version: 1, createdAt: stamp,
       summary: { threadId: null, role: message.role, preview: message.content, silent: true } }
     unread.receive(event)
     notifications.receive(event, '大喵', () => null)
   }
-  assert.match(ui.query('.milo-assistant-bubble')?.textContent ?? '', /这是正常回复/)
+  assert.match(ui.query('.damiao-assistant-bubble')?.textContent ?? '', /这是正常回复/)
   assert.deepEqual(unread.getSnapshot(), {})
   assert.deepEqual(notifications.getToasts(), [])
   notifications.dispose()
