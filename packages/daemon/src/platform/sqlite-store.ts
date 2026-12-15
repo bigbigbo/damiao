@@ -23,6 +23,7 @@ import {
   migrateV17ToV18Sql,
   migrateV18ToV19Sql,
   backfillV20LoopSourceUrlsSql,
+  migrateV20ToV21Sql,
   migrateV5ToV6Sql,
   migrateV6ToV7Sql,
   migrateV7ToV8Sql,
@@ -47,7 +48,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 20
+export const SCHEMA_VERSION = 21
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -162,6 +163,7 @@ function openDatabase(path: string, directory: string) {
       db.function('sensor_thread_key', { deterministic: true }, (source: string, thread: string) =>
         `sensor:${encodeURIComponent(source).toLowerCase()}:${encodeURIComponent(thread)}`)
       db.exec(backfillV20LoopSourceUrlsSql)
+      db.exec(migrateV20ToV21Sql)
       const violations = db.pragma('foreign_key_check') as unknown[]
       if (violations.length) {
         throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
@@ -252,6 +254,11 @@ function openDatabase(path: string, directory: string) {
       }).immediate()
     } else if (version === 18 || version === 19) {
       db.transaction(finishMigration).immediate()
+    } else if (version === 20) {
+      db.transaction(() => {
+        db.exec(migrateV20ToV21Sql)
+        db.pragma(`user_version = ${SCHEMA_VERSION}`)
+      }).immediate()
     } else if (version !== SCHEMA_VERSION) {
       throw new Error(`Unsupported database schema version: ${version}`)
     }

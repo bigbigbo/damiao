@@ -17,7 +17,7 @@ import { HerdrGateway, makeHerdrGateway } from '../src/platform/herdr-gateway.js
 import { DaemonConfig } from '../src/platform/config.js'
 import { SCHEMA_VERSION, SqliteStore, type Connection } from '../src/platform/sqlite-store.js'
 import {
-  migrateV16ToV17Sql, migrateV17ToV18Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql,
+  migrateV16ToV17Sql, migrateV17ToV18Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql,
   initialSchema, migrateV11ToV12Sql, migrateV12ToV13Sql, migrateV13ToV14Sql, migrateV14ToV15Sql, migrateV9ToV10Sql, rollbackV13ToV12Sql, rollbackV14ToV13Sql, rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, migrateV15ToV16Sql,
 } from '../src/platform/schema.js'
 import { schemaV5Sql } from './fixtures/schema-v5.js'
@@ -135,7 +135,7 @@ async function fixture(context: TestContext) {
   return { root, start }
 }
 
-test('v19 source links backfill safely, match the fresh v20 schema and survive a rollback and upgrade', async (t) => {
+test('v19 source links backfill safely, match the fresh schema and survive a rollback and upgrade', async (t) => {
   const { root, start } = await fixture(t)
   const fresh = await start(join(root, 'fresh'))
   const freshSchema = await fresh.read(schemaOf)
@@ -144,6 +144,7 @@ test('v19 source links backfill safely, match the fresh v20 schema and survive a
   await initial.stop()
   const path = join(directory, 'damiao.db')
   const db = new Database(path)
+  db.exec(rollbackV21ToV20Sql)
   db.exec(rollbackV20ToV19Sql)
   const v19Schema = schemaOf(db)
   const loop = db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, state, created_at, updated_at)
@@ -181,7 +182,7 @@ test('v19 source links backfill safely, match the fresh v20 schema and survive a
   const assertLatest = async () => {
     const app = await start(directory)
     await app.read((connection) => {
-      assert.equal(connection.pragma('user_version', { simple: true }), 20)
+      assert.equal(connection.pragma('user_version', { simple: true }), SCHEMA_VERSION)
       assert.deepEqual(connection.pragma('foreign_key_check'), [])
       assert.deepEqual(schemaOf(connection), freshSchema)
       assert.deepEqual(connection.prepare('SELECT id, source_url FROM loops ORDER BY id').all(), expected)
@@ -192,6 +193,7 @@ test('v19 source links backfill safely, match the fresh v20 schema and survive a
   await assertLatest()
   await assertLatest()
   const rolledBack = new Database(path)
+  rolledBack.exec(rollbackV21ToV20Sql)
   rolledBack.exec(rollbackV20ToV19Sql)
   rolledBack.close()
   const reopenedV19 = new Database(path)
@@ -364,6 +366,7 @@ test('a v13 database rolls back to v12 with the documented SQL, keeping v12 data
   await upgraded.stop()
 
   const rolledBack = new Database(path)
+  rolledBack.exec(rollbackV21ToV20Sql)
   rolledBack.exec(rollbackV20ToV19Sql)
   rolledBack.exec(rollbackV19ToV18Sql)
     rolledBack.exec(rollbackV18ToV17Sql)
@@ -460,6 +463,7 @@ test('a v13 database upgrades to the v14 attention ledger and rolls back to v13 
   await upgraded.stop()
 
   const rolledBack = new Database(path)
+  rolledBack.exec(rollbackV21ToV20Sql)
   rolledBack.exec(rollbackV20ToV19Sql)
   rolledBack.exec(rollbackV19ToV18Sql)
     rolledBack.exec(rollbackV18ToV17Sql)
@@ -515,6 +519,7 @@ test('a v14 database retires completed watches and preserves their workers acros
   await upgraded.stop()
   const rolledBack = new Database(join(directory, 'damiao.db'))
   try {
+    rolledBack.exec(rollbackV21ToV20Sql)
     rolledBack.exec(rollbackV20ToV19Sql)
     rolledBack.exec(rollbackV19ToV18Sql)
     rolledBack.exec(rollbackV18ToV17Sql)
@@ -578,6 +583,7 @@ test('v17 to v18 migration matches a fresh database and rolls back without losin
     assert.throws(() => event.run('worker:needs_input:blocked:7:2', at(1)), { code: 'SQLITE_CONSTRAINT_UNIQUE' })
     rolledBack.prepare("UPDATE herdr_workers SET session_id = 'session', question_message_id = 'question'").run()
     assert.deepEqual(rolledBack.pragma('foreign_key_check'), [])
+    rolledBack.exec(rollbackV21ToV20Sql)
     rolledBack.exec(rollbackV20ToV19Sql)
     rolledBack.exec(rollbackV19ToV18Sql)
     rolledBack.exec(rollbackV18ToV17Sql)
@@ -595,6 +601,7 @@ test('v17 to v18 migration matches a fresh database and rolls back without losin
   await reopened.stop()
   const interruptedRollback = new Database(path)
   try {
+    interruptedRollback.exec(rollbackV21ToV20Sql)
     interruptedRollback.exec(rollbackV20ToV19Sql)
     interruptedRollback.exec(rollbackV19ToV18Sql)
     interruptedRollback.exec('DROP TABLE herdr_events; DROP TABLE herdr_sessions;')
@@ -715,6 +722,7 @@ test('v18 to v19 migrates active legacy watches and orphan targets, keeps the qu
   await upgraded.stop()
   const rolledBack = new Database(path)
   try {
+    rolledBack.exec(rollbackV21ToV20Sql)
     rolledBack.exec(rollbackV20ToV19Sql)
     rolledBack.exec(rollbackV19ToV18Sql)
     assert.equal(rolledBack.pragma('user_version', { simple: true }), 18)
@@ -764,5 +772,63 @@ test('v18 to v19 migrates active legacy watches and orphan targets, keeps the qu
       assert.deepEqual(db.prepare(`SELECT type, handled_at FROM herdr_events WHERE session_id = ? AND worker_id = ?`).get(sessionId, completed.id),
         { type: 'completed', handled_at: null })
     })
+  })
+})
+
+test('v20 upgrades cleanly to v21 loop_continuations, enforces constraints, and rolls back to v20', async (t) => {
+  const { root, start } = await fixture(t)
+  const fresh = await start(join(root, 'v21-fresh'))
+  const freshSchema = await fresh.read(schemaOf)
+  const directory = join(root, 'v20-upgrade')
+  const initial = await start(directory)
+  await initial.stop()
+  const path = join(directory, 'damiao.db')
+  const legacy = new Database(path)
+  legacy.exec(rollbackV21ToV20Sql)
+  const v20Schema = schemaOf(legacy)
+  assert.equal(legacy.pragma('user_version', { simple: true }), 20)
+  legacy.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, state, created_at, updated_at)
+    VALUES ('loop-v20', 'focus:F-01', '已有跟进', 'you', 'you', 'explicit', 'work', 'open', ?, ?)`).run(at(1), at(1))
+  legacy.close()
+
+  const upgraded = await start(directory)
+  await upgraded.read((db) => {
+    assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION)
+    assert.deepEqual(db.pragma('foreign_key_check'), [])
+    assert.deepEqual(schemaOf(db), freshSchema)
+    assert.deepEqual(db.prepare('SELECT id, title FROM loops').all(), [{ id: 'loop-v20', title: '已有跟进' }])
+  })
+  await upgraded.write((db) => {
+    const attempt = (sql: string) => { try { db.exec(sql); return 'accepted' } catch (error) { return (error as Error).message } }
+    assert.notEqual(attempt(`INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes)
+      VALUES ('loop-v20', 'x', 'running', 5, 120)`), 'accepted', 'running requires non-null run_id')
+    assert.notEqual(attempt(`INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes, run_id)
+      VALUES ('loop-v20', 'x', 'armed', 5, 120, 'run-1')`), 'accepted', 'non-running forbids run_id')
+    assert.notEqual(attempt(`INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes)
+      VALUES ('loop-v20', 'x', 'armed', 9, 120)`), 'accepted', 'max_hops above 8 must fail')
+    assert.notEqual(attempt(`INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes)
+      VALUES ('loop-v20', 'x', 'armed', 5, 361)`), 'accepted', 'max_duration_minutes above 360 must fail')
+    db.prepare(`INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes)
+      VALUES ('loop-v20', '核实状态', 'armed', 5, 120)`).run()
+  })
+  await upgraded.stop()
+
+  const rolledBack = new Database(path)
+  try {
+    rolledBack.exec(rollbackV21ToV20Sql)
+    assert.equal(rolledBack.pragma('user_version', { simple: true }), 20)
+    assert.equal(rolledBack.pragma('integrity_check', { simple: true }), 'ok')
+    assert.deepEqual(rolledBack.pragma('foreign_key_check'), [])
+    assert.deepEqual(schemaOf(rolledBack), v20Schema)
+    assert.deepEqual(rolledBack.prepare('SELECT id, title FROM loops').all(), [{ id: 'loop-v20', title: '已有跟进' }])
+  } finally {
+    rolledBack.close()
+  }
+
+  const reupgraded = await start(directory)
+  await reupgraded.read((db) => {
+    assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION)
+    assert.deepEqual(schemaOf(db), freshSchema)
+    assert.deepEqual(db.prepare('SELECT * FROM loop_continuations').all(), [])
   })
 })

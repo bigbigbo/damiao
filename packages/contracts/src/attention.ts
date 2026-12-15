@@ -19,6 +19,26 @@ export type LoopState = typeof LoopState.Type
 export const LoopClosedBy = Schema.Literals(['evidence', 'self', 'you', 'import'])
 export type LoopClosedBy = typeof LoopClosedBy.Type
 
+export const LoopContinuationInput = Schema.Struct({
+  prompt: NonBlank.check(Schema.isMaxLength(1000)),
+  maxHops: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 8 }))),
+  maxDurationMinutes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 360 }))),
+})
+export type LoopContinuationInput = typeof LoopContinuationInput.Type
+
+export const LoopContinuationStatus = Schema.Literals(['armed', 'running', 'waiting', 'done', 'escalated', 'cancelled'])
+export type LoopContinuationStatus = typeof LoopContinuationStatus.Type
+export const LoopContinuation = Schema.Struct({
+  status: LoopContinuationStatus,
+  hopsUsed: Schema.Int,
+  maxHops: Schema.Int,
+  stageNote: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(Timestamp),
+  nextCheckAt: Schema.NullOr(Timestamp),
+  canExtend: Schema.Boolean,
+})
+export type LoopContinuation = typeof LoopContinuation.Type
+
 export const WorldFactImpact = Schema.Literals(['normal', 'global'])
 export type WorldFactImpact = typeof WorldFactImpact.Type
 /** Superseded means evicted for capacity. Corrections update the same fact in place. */
@@ -92,6 +112,7 @@ export const ReasonCode = Schema.Literals([
   'shift_whisper', 'ps_attached', 'moment_off_tray', 'muted_tray', 'cooldown_tray', 'source_quiet_tray', 'prep_ready', 'prep_failed',
   'arrival_aligned', 'wrap_prompted', 'stale_return_reminded', 'llm_skipped_in_turn',
   'tray_pull', 'missed_mention', 'auto_quieted', 'louder_proposed',
+  'continuation_running', 'continuation_waiting', 'continuation_done', 'continuation_escalated', 'continuation_limit', 'continuation_budget_stopped',
 ])
 export type ReasonCode = typeof ReasonCode.Type
 
@@ -120,6 +141,7 @@ export const AttentionLoop = Schema.Struct({
   closedAt: Schema.NullOr(Timestamp),
   closeNote: Schema.NullOr(Schema.String),
   objectKeys: Schema.Array(Schema.String),
+  continuation: Schema.optionalKey(LoopContinuation),
 })
 export type AttentionLoop = typeof AttentionLoop.Type
 
@@ -129,6 +151,7 @@ export const AttentionTokenCap = Schema.Int.check(Schema.isBetween({ minimum: 0,
 
 /** Proactive Prep's daily sub-bucket; counted inside `dailyTokenCap`, never on top of it. */
 export const AttentionPrepCap = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 24_000 }))
+export const AttentionContinuationCap = AttentionTokenCap
 export const AttentionHour = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 }))
 export const AttentionStaleReturnMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10_080 }))
 
@@ -159,6 +182,7 @@ export const AttentionConfig = Schema.Struct({
   arrivalHour: AttentionHour,
   wrapHour: AttentionHour,
   prepDailyCap: AttentionPrepCap,
+  continuationDailyCap: Schema.optionalKey(AttentionContinuationCap),
   staleReturnMinutes: Schema.optionalKey(AttentionStaleReturnMinutes),
   moments: AttentionMomentSwitches,
   /** One-click mute: every switchable moment holds back until then; fulfillment and fire still come. */
@@ -177,6 +201,7 @@ export const UpdateAttentionConfigInput = Schema.Struct({
   dailyQuota: Schema.optionalKey(AttentionDailyQuota),
   dailyTokenCap: Schema.optionalKey(AttentionTokenCap),
   prepDailyCap: Schema.optionalKey(AttentionPrepCap),
+  continuationDailyCap: Schema.optionalKey(AttentionContinuationCap),
   staleReturnMinutes: Schema.optionalKey(AttentionStaleReturnMinutes),
   moments: Schema.optionalKey(Schema.Struct({
     arrival: Schema.optionalKey(LaneSwitchesPatch),
@@ -197,6 +222,7 @@ export type UpdateAttentionConfigInput = typeof UpdateAttentionConfigInput.Type
 /** What the user (or Milo on their word) can do to one loop. */
 export const LoopFeedbackAction = Schema.Literals([
   'done', 'defer', 'snooze', 'someday', 'drop', 'undo_close', 'update_due', 'claim', 'reopen', 'this_week', 'not_urgent',
+  'extend_continuation',
 ])
 export type LoopFeedbackAction = typeof LoopFeedbackAction.Type
 
@@ -212,6 +238,54 @@ export const UpdateAttentionLoopInput = Schema.Struct({
 }).check(Schema.makeFilter(({ from, action }) => from !== 'candidate' || action === 'claim' || action === 'drop'))
 export type UpdateAttentionLoopInput = typeof UpdateAttentionLoopInput.Type
 
+export const LoopProbeBinding = Schema.Struct({ kind: ProbeKind, args: Schema.Record(Schema.String, Schema.Unknown) })
+export type LoopProbeBinding = typeof LoopProbeBinding.Type
+const LoopOptions = Schema.Array(Schema.Struct({
+  label: NonBlank.check(Schema.isMaxLength(16)),
+  replyText: Schema.optionalKey(NonBlank.check(Schema.isMaxLength(400))),
+})).check(Schema.isMaxLength(2))
+const ContinuationStageNote = NonBlank.check(Schema.isMaxLength(160), Schema.isPattern(/^[^\r\n]+$/u))
+const ContinuationReport = NonBlank.check(Schema.isMaxLength(2400))
+export const LoopContinuationSettlement = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal('done'), report: ContinuationReport }),
+  Schema.Struct({
+    outcome: Schema.Literal('wait'), stageNote: ContinuationStageNote,
+    summary: NonBlank.check(Schema.isMaxLength(1200)),
+    probe: Schema.optionalKey(LoopProbeBinding),
+    recheckAfterSeconds: Schema.optionalKey(Schema.Int),
+  }).check(Schema.makeFilter(({ probe, recheckAfterSeconds }) => probe !== undefined || recheckAfterSeconds !== undefined)),
+  Schema.Struct({
+    outcome: Schema.Literal('escalate'), report: ContinuationReport,
+    stageNote: Schema.optionalKey(ContinuationStageNote), options: Schema.optionalKey(LoopOptions),
+  }),
+])
+export type LoopContinuationSettlement = typeof LoopContinuationSettlement.Type
+
+/** Flat object tool schema for LLM providers (which require a top-level `type: "object"`). */
+export const LoopContinuationToolParameters = Schema.Struct({
+  outcome: Schema.Literals(['done', 'wait', 'escalate']).annotate({
+    description: 'done = verified complete; wait = park silently for the next hop; escalate = report blocker or request user decision.',
+  }),
+  report: Schema.optionalKey(ContinuationReport.annotate({
+    description: 'Required for done and escalate: concise Chinese final report or blocker explanation.',
+  })),
+  stageNote: Schema.optionalKey(ContinuationStageNote.annotate({
+    description: 'Required for wait, optional for escalate: one-line Chinese progress note (no newlines).',
+  })),
+  summary: Schema.optionalKey(NonBlank.check(Schema.isMaxLength(1200)).annotate({
+    description: 'Required for wait: brief factual handoff summary passed to the next hop.',
+  })),
+  probe: Schema.optionalKey(LoopProbeBinding.annotate({
+    description: 'Optional for wait: replacement read-only probe binding (kind + args).',
+  })),
+  recheckAfterSeconds: Schema.optionalKey(Schema.Int.annotate({
+    description: 'Optional for wait: timed recheck interval in seconds (clamped to 120..3600). Wait requires probe and/or recheckAfterSeconds.',
+  })),
+  options: Schema.optionalKey(LoopOptions.annotate({
+    description: 'Optional for escalate: up to 2 user decision options.',
+  })),
+})
+
 export const CaptureLoopInput = Schema.Struct({
   /** Update an existing loop by id or FOCUS-style ref (`F-12`) instead of creating one. */
   loopId: Schema.optionalKey(NonBlank),
@@ -223,13 +297,11 @@ export const CaptureLoopInput = Schema.Struct({
   irreversible: Schema.optionalKey(Schema.Boolean),
   dueAt: Schema.optionalKey(Schema.NullOr(Timestamp)),
   objects: Schema.optionalKey(Schema.Array(NonBlank).check(Schema.isMaxLength(10))),
-  probe: Schema.optionalKey(Schema.Struct({ kind: ProbeKind, args: Schema.Record(Schema.String, Schema.Unknown) })),
+  probe: Schema.optionalKey(LoopProbeBinding),
+  continuation: Schema.optionalKey(LoopContinuationInput),
   /** The line to say when the result lands, written while the context is fresh, so delivery costs 0 tokens. */
   askLine: Schema.optionalKey(NonBlank.check(Schema.isMaxLength(160))),
-  options: Schema.optionalKey(Schema.Array(Schema.Struct({
-    label: NonBlank.check(Schema.isMaxLength(16)),
-    replyText: Schema.optionalKey(NonBlank.check(Schema.isMaxLength(400))),
-  })).check(Schema.isMaxLength(2))),
+  options: Schema.optionalKey(LoopOptions),
 })
 export type CaptureLoopInput = typeof CaptureLoopInput.Type
 
@@ -366,6 +438,7 @@ export const AttentionBudget = Schema.Struct({
   spentTokens: Schema.Int, tokenCap: Schema.Int, cardsToday: Schema.Int, dailyQuota: Schema.Int,
   /** Proactive Prep's share of `spentTokens` today and its own cap. */
   prepTokens: Schema.Int, prepCap: Schema.Int,
+  continuationTokens: Schema.optionalKey(Schema.Int), continuationCap: Schema.optionalKey(Schema.Int),
 })
 export type AttentionBudget = typeof AttentionBudget.Type
 

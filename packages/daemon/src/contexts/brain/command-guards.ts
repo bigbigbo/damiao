@@ -384,6 +384,8 @@ export function validateReadOnlyRecheckCommand(rawCommand: string): string {
       throw new ValidationError({ message: '复查命令中的 find 禁止携带 -delete 或 -exec 等副作用参数' })
     }
 
+    if (binary === 'uniq') validateReadOnlyUniq(args)
+
     if (binary === 'git') validateReadOnlyGit(args)
 
     if (binary === 'gh') {
@@ -445,5 +447,77 @@ export function validateReadOnlyRecheckCommand(rawCommand: string): string {
     }
   }
 
+  return command
+}
+
+const UNIQ_VALUE_FLAGS = new Set(['-f', '-s', '-w', '--skip-fields', '--skip-chars', '--check-chars'])
+const UNIQ_SAFE_FLAGS = new Set([
+  '-c', '-d', '-D', '-i', '-u', '-z',
+  '--count', '--repeated', '--all-repeated', '--ignore-case', '--unique', '--zero-terminated',
+])
+
+/** POSIX/BSD/GNU `uniq [options] [input [output]]` writes to its second positional argument. */
+function validateReadOnlyUniq(args: readonly string[], strictFlags = false) {
+  let positional = 0
+  let afterDelimiter = false
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (!afterDelimiter && arg === '--') {
+      afterDelimiter = true
+      continue
+    }
+    if (!afterDelimiter && arg.startsWith('-') && arg !== '-') {
+      if (UNIQ_VALUE_FLAGS.has(arg)) {
+        if (args[i + 1] === undefined) throw new ValidationError({ message: `复查命令中的 uniq 选项 ${arg} 缺少参数` })
+        i += 1
+        continue
+      }
+      if (/^-(?:[fsw]\d+|[cdDiuz]+)$/.test(arg)
+        || /^--(?:skip-fields|skip-chars|check-chars)=\d+$/.test(arg)
+        || (!strictFlags && /^--(?:all-repeated|group)(?:=[a-z-]+)?$/.test(arg))
+        || UNIQ_SAFE_FLAGS.has(arg)) {
+        continue
+      }
+      if (strictFlags) {
+        throw new ValidationError({ message: `无人值守续跑中的 uniq 不允许选项 ${arg}` })
+      }
+      continue
+    }
+    positional += 1
+    if (positional > 1) {
+      throw new ValidationError({ message: '复查命令中的 uniq 禁止指定输出文件参数' })
+    }
+  }
+}
+
+const UNATTENDED_LOCAL_READS = new Set(['cat', 'head', 'tail', 'grep', 'ls', 'stat', 'wc', 'cut', 'tr', 'pwd', 'echo', 'printf', 'test', '['])
+const UNATTENDED_GIT_READS = new Set(['rev-parse', 'describe', 'log', 'show', 'diff'])
+
+/** An autonomous hop cannot inherit shell expansion, interpreters, or general HTTP and connector clients. */
+export function validateUnattendedReadOnlyCommand(raw: string): string {
+  const command = validateReadOnlyRecheckCommand(raw)
+  if (/[\\$`*?~{}!#]/u.test(stripUnquotedStrings(command)) || command.includes('\\')) {
+    throw new ValidationError({ message: '无人值守续跑仅允许字面参数，请为包含特殊字符的参数加单引号。' })
+  }
+  for (const segment of command.split('|')) {
+    const [binary, ...args] = tokenizeSegment(segment)
+    if (binary && UNATTENDED_LOCAL_READS.has(binary)) continue
+    if (binary === 'uniq') {
+      validateReadOnlyUniq(args, true)
+      continue
+    }
+    if (binary === 'git') {
+      const offset = args[0] === '-C' && args[1] !== undefined ? 2 : 0
+      const [sub, ...rest] = args.slice(offset)
+      const sep = rest.indexOf('--')
+      const optionArgs = sep === -1 ? rest : rest.slice(0, sep)
+      if (sub && UNATTENDED_GIT_READS.has(sub)
+        && optionArgs.every((arg) => !arg.startsWith('-') || /^--(?:no-ext-diff|no-textconv|oneline|stat|name-only|name-status|format=.*|max-count=\d+|verify|short|show-toplevel)$/u.test(arg) || /^-\d+$/u.test(arg))
+        && (!['log', 'show', 'diff'].includes(sub) || optionArgs.includes('--no-ext-diff') && optionArgs.includes('--no-textconv'))) continue
+    }
+    if (binary === 'gh' && args[0] !== 'api'
+      && args.slice(2).every((arg) => !arg.startsWith('-') || /^(?:-R|--(?:repo|json|limit|state|branch)(?:=[^\s]+)?)$/u.test(arg))) continue
+    throw new ValidationError({ message: '无人值守续跑只允许受限的只读命令，请使用读取工具或请求用户处理。' })
+  }
   return command
 }

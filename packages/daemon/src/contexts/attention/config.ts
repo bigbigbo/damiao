@@ -2,17 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  AttentionDailyQuota, AttentionHour, AttentionPrepCap, AttentionStaleReturnMinutes, AttentionTokenCap, Timestamp,
+  AttentionContinuationCap, AttentionDailyQuota, AttentionHour, AttentionPrepCap, AttentionStaleReturnMinutes, AttentionTokenCap, Timestamp,
   type AttentionConfig, type AttentionMomentSwitches, type AttentionSilentProbes,
   type LaneSwitches, type UpdateAttentionConfigInput,
 } from '@damiao/contracts'
 import { Schema } from 'effect'
-import { DEFAULT_ARRIVAL_HOUR, DEFAULT_DAILY_TOKEN_CAP, DEFAULT_PREP_DAILY_CAP, DEFAULT_WRAP_HOUR } from './domain.js'
+import { DEFAULT_ARRIVAL_HOUR, DEFAULT_CONTINUATION_DAILY_CAP, DEFAULT_DAILY_TOKEN_CAP, DEFAULT_PREP_DAILY_CAP, DEFAULT_WRAP_HOUR } from './domain.js'
 import { silentProbeKinds } from './probes/kinds.js'
 
 export const DEFAULT_DAILY_QUOTA = 3
 export const DEFAULT_STALE_RETURN_MINUTES = 120
-export type EffectiveAttentionConfig = AttentionConfig & { readonly staleReturnMinutes: number }
+export type EffectiveAttentionConfig = AttentionConfig & { readonly staleReturnMinutes: number; readonly continuationDailyCap: number }
 export const attentionConfigPath = (directory: string) => join(directory, 'attention-config.json')
 
 const MOMENTS = ['arrival', 'shift', 'ps', 'wrap'] as const
@@ -45,6 +45,7 @@ export async function readAttentionConfig(directory: string): Promise<EffectiveA
     arrivalHour: Schema.is(AttentionHour)(raw.arrivalHour) ? raw.arrivalHour : DEFAULT_ARRIVAL_HOUR,
     wrapHour: Schema.is(AttentionHour)(raw.wrapHour) ? raw.wrapHour : DEFAULT_WRAP_HOUR,
     prepDailyCap: Schema.is(AttentionPrepCap)(raw.prepDailyCap) ? raw.prepDailyCap : DEFAULT_PREP_DAILY_CAP,
+    continuationDailyCap: Schema.is(AttentionContinuationCap)(raw.continuationDailyCap) ? raw.continuationDailyCap : DEFAULT_CONTINUATION_DAILY_CAP,
     staleReturnMinutes: Schema.is(AttentionStaleReturnMinutes)(raw.staleReturnMinutes) ? raw.staleReturnMinutes : DEFAULT_STALE_RETURN_MINUTES,
     moments: parseMoments(raw.moments),
     mutedUntil: Schema.is(Timestamp)(raw.mutedUntil) ? raw.mutedUntil : null,
@@ -66,6 +67,7 @@ export async function writeAttentionConfig(directory: string, patch: UpdateAtten
     arrivalHour: patch.arrivalHour ?? current.arrivalHour,
     wrapHour: patch.wrapHour ?? current.wrapHour,
     prepDailyCap: patch.prepDailyCap ?? current.prepDailyCap,
+    continuationDailyCap: patch.continuationDailyCap ?? current.continuationDailyCap,
     staleReturnMinutes: patch.staleReturnMinutes ?? current.staleReturnMinutes,
     moments,
     mutedUntil: patch.mutedUntil === undefined ? current.mutedUntil : patch.mutedUntil,

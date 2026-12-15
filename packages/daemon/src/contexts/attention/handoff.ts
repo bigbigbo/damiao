@@ -1,5 +1,6 @@
 import type { AttentionConfig, EvidenceVerdict, LoopLane, ProbeKind, ProbeStatus, SwitchableMoment } from '@damiao/contracts'
 import type { Connection } from '../../platform/sqlite-store.js'
+import { withoutContinuationSql } from './continuation.js'
 import {
   digestOf, isEntityObjectKey, logicalDayBounds, nextArrival, parseProbeArgs, probeTargetKey,
   rhythmLane, safeHttpUrl, sensorKey, senderKey, threadKey, type ProbeArgs,
@@ -31,7 +32,7 @@ export interface HandoffItem {
 export const momentEnabled = (config: AttentionConfig, moment: SwitchableMoment, lane: LoopLane) =>
   config.moments[moment][rhythmLane(lane)]
 
-const available = "state = 'open' AND court = 'you' AND (surface_after IS NULL OR surface_after <= ?)"
+const available = `state = 'open' AND court = 'you' AND (surface_after IS NULL OR surface_after <= ?) AND ${withoutContinuationSql}`
 
 export function inHandIds(db: Connection, now: Date): Set<string> {
   return new Set(db.prepare<[string], { id: string }>(`SELECT id FROM loops WHERE ${available} AND trust = 'explicit'`)

@@ -63,7 +63,7 @@ export function loopCaptureTool(
   return {
     name: 'loop_capture',
     stepLabel: '记录待办',
-    description: 'Record something to keep track of in the attention ledger: a task the user handed you, a promise you made, or something you are both waiting on. Pass loopId (e.g. F-07) to update an existing loop instead. court: you = the user must act, me = you (Milo) must act, them = waiting on someone else. Link the relevant object key or file path. When an outside fact closes the loop, pass a supported probe with its kind and arguments. It is tried immediately and falls back to user confirmation if it cannot run. Set fulfillment when the user is waiting for a result from you. While the context is fresh, write askLine (the one Chinese sentence to say when the result lands) and up to 2 options. Never claim to watch something without a probe or a schedule. Confirm with the returned echo.',
+    description: 'Record something to keep track of in the attention ledger: a task the user handed you, a promise you made, or something you are both waiting on. Pass loopId (e.g. F-07) to update an existing loop instead. court: you = the user must act, me = you (Milo) must act, them = waiting on someone else. Link the relevant object key or file path. When an outside fact closes the loop, pass a supported probe with its kind and arguments. It is tried immediately and falls back to user confirmation if it cannot run. Set fulfillment when the user is waiting for a result from you. For automatic read-only follow-up after a probe hits, attach continuation.prompt with what to verify and when to finish, wait or escalate. Reserve options for decisions and actions that need user approval or have write side effects. For a static one-line result, use askLine. Never claim to watch something without a probe or a schedule. Confirm with the returned echo.',
     parameters: CaptureLoopInput,
     async execute(input, toolSignal) {
       toolSignal?.throwIfAborted()
@@ -97,7 +97,7 @@ export function attentionTools(
   return [loopCaptureTool(attention, recordRef, { accepting, onCapture: progress.onCapture }), {
     name: 'loop_feedback',
     stepLabel: '更新待办',
-    description: 'Apply what the user said about a loop in the ledger. done = finished; defer / snooze = later (until = ISO 8601 with offset, omitted means the next arrival); this_week = by the end of this week; someday = park it; drop = not doing it; undo_close = reopen something crossed off in the last 7 days; reopen = it is not done after all; update_due = change the deadline (dueAt, null clears it); claim = the user takes it over. Use the ref from the index, such as F-07.',
+    description: 'Apply what the user said about a loop in the ledger. done = finished; defer / snooze = later (until = ISO 8601 with offset, omitted means the next arrival); this_week = by the end of this week; someday = park it; drop = not doing it; undo_close = reopen something crossed off in the last 7 days; reopen = it is not done after all; update_due = change the deadline (dueAt, null clears it); claim = the user takes it over; extend_continuation = start five more rounds after a paused continuation, only when the user asks. Use the ref from the index, such as F-07.',
     parameters: LoopFeedbackInput,
     async execute(input, signal) {
       const { loop, ...feedback } = decodeFeedback(input)

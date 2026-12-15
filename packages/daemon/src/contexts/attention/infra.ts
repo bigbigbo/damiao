@@ -12,7 +12,7 @@ import {
   type AttentionSurface, type AttentionWhisper, type CaptureLoopInput, type CaptureLoopReceipt, type EvidenceLevel, type EvidenceVerdict,
   type SilentProbe, type UpdateAttentionHabitInput,
   type LoopClosedBy, type LoopCloseBy, type LoopCourt, type LoopId,
-  type LoopLane, type LoopState, type LoopTrust, type Message, type MessageId, type ProbeKind, type ProbeStatus, type ReactAttentionTouchInput,
+  type LoopLane, type LoopProbeBinding, type LoopState, type LoopTrust, type Message, type MessageId, type ProbeKind, type ProbeStatus, type ReactAttentionTouchInput,
   type ReasonCode, type RenderedBy, type SensorProbeBinding, type TouchPosture, type UpdateAttentionConfigInput, type UpdateAttentionLoopInput,
   type RescueAttentionInboundInput, type AttentionReceiptRef,
   type JudgeModelStatus, type JudgeTestResults, type UpdateWorldFactInput, type WorldFact, type WorldFactInput,
@@ -23,13 +23,19 @@ import { DaemonConfig } from '../../platform/config.js'
 import { notifyDesktop, type DesktopNotification } from '../../platform/desktop-notification.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { InferenceError, TOKEN_BUDGET_EXHAUSTED_MESSAGE } from '../brain/domain.js'
+import { validateUnattendedReadOnlyCommand } from '../brain/command-guards.js'
 import { focusFilePath, parseFocusMarkdown, validatedFocusMarkdown } from '../brain/focus-store.js'
 import { cachedReviewRequests, probeHasTerminalCounterEvidence, sensorProtocol, type StoredSensorFragment } from '../connectors/fragment-facts.js'
 import { AmbientContextService } from '../connectors/domain.js'
 import { postAssistantMessage, postUserMessage } from '../conversation/infra.js'
 import { readBackgroundLimits, readAttentionConfig, writeAttentionConfig, type EffectiveAttentionConfig } from './config.js'
 import {
-  afterProbeRun, applyClosureMatrix, confirmObservation, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow, isEntityObjectKey,
+  armContinuation, cancelContinuation, continuationDeadline, continuationManaged, continuationRecheckAt, continuationSpentToday,
+  continuationView, extendContinuation, queueContinuationObservation, readContinuation, withoutContinuationSql,
+  type ContinuationAttempt, type ContinuationResult, type ContinuationRow,
+} from './continuation.js'
+import {
+  afterProbeRun, applyClosureMatrix, confirmObservation, CONTINUATION_MAX_TOKENS, DEFAULT_CONTINUATION_DAILY_CAP, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow, isEntityObjectKey,
   logicalDay, logicalDayBounds, MIN_VERIFY_MS, nextArrival, P3_SILENT_PROBES, parseProbeArgs, PREP_STOP_RATIO, probeTargetKey, PROBE_BROKEN_AFTER_FAILURES, PROBE_MAX_LEVEL, safeHttpUrl,
   saidGoodbye, saidPhaseDone, UNDO_WINDOW_MS, waitingSince, wrapLine,
   type CandidateTrace, type LoopView, type Observation, type ProbeArgs,
@@ -140,14 +146,15 @@ function objectKeysByLoop(db: Connection): Map<string, string[]> {
   return keys
 }
 
-function toContract(row: LoopRow, objectKeys: readonly string[]): AttentionLoop {
+function toContract(db: Connection, row: LoopRow, objectKeys: readonly string[]): AttentionLoop {
+  const continuation = readContinuation(db, row.id)
   return {
     id: row.id as LoopId, sourceKey: row.source_key, sourceUrl: safeHttpUrl(row.source_url), title: row.title, court: row.court, closeBy: row.close_by,
     probeKind: row.probe_kind, probeStatus: row.probe_status, lane: row.lane, projectKey: row.project_key, trust: row.trust,
     fulfillment: row.fulfillment === 1, blocking: row.blocking === 1, state: row.state, dueAt: row.due_at,
     lastTouchedAt: row.last_touched_at, waitedWorkUnits: row.waited_work_units, deferCount: row.defer_count,
     surfaceAfter: row.surface_after, nextVerifyAt: row.next_verify_at, closedBy: row.closed_by, closedAt: row.closed_at,
-    closeNote: row.close_note, objectKeys: [...objectKeys],
+    closeNote: row.close_note, objectKeys: [...objectKeys], ...(continuation ? { continuation: continuationView(continuation) } : {}),
   }
 }
 
@@ -241,6 +248,8 @@ interface TouchMeta {
   readonly urgentDigest?: string
   readonly judgeRuling?: unknown
   readonly background?: 'agent_patrol' | 'memory_consolidation'
+  readonly continuationRun?: 1
+  readonly continuationCard?: true
   readonly title?: string
   readonly focusId?: string | null
   readonly state?: LoopState
@@ -365,6 +374,7 @@ function recordEvidence(db: Connection, row: LoopRow, observation: Observation, 
     `ev_${randomUUID()}`, observation.objectKey, row.id, observation.probe, observation.level, observation.verdict,
     observation.actorIsSelf ? 1 : 0, observation.summary, observation.digest, observation.observedAt,
   )
+  if (continuationManaged(db, row.id)) return { loopId: row.id, state: row.state, reason: 'noted', shift: false, projectKey: row.project_key }
   const args = probeArgsOf(row)
   const outcome = applyClosureMatrix(
     {
@@ -413,6 +423,13 @@ function observe(db: Connection, row: LoopRow, raw: Observation, now: Date, sile
   if (observation.verdict === 'done' && disputedByRevert(db, row.id, observation)) return unchanged
   const changed = !previous || previous.digest !== observation.digest || previous.verdict !== observation.verdict
   const outcome = changed ? recordEvidence(db, row, observation, now, silent) : null
+  if (isLive(row.state) && continuationManaged(db, row.id)) {
+    const args = probeArgsOf(row)
+    if (args?.kind === observation.probe && probeTargetKey(args) === observation.objectKey) {
+      queueContinuationObservation(db, row.id, observation, now)
+    }
+    return { changed, outcome }
+  }
   const lastCourt = observation.probe === 'sensor_fact' && observation.court
     ? db.prepare<[string], { observedAt: string }>(`SELECT json_extract(meta_json, '$.courtObservedAt') AS observedAt FROM touches WHERE loop_id = ?
         AND json_extract(meta_json, '$.courtObserved') IS NOT NULL AND observedAt IS NOT NULL ORDER BY rowid DESC LIMIT 1`).get(row.id)
@@ -448,7 +465,7 @@ type ProbeResult = { readonly ok: true; readonly observation: Observation } | { 
 function deliveryRevision(db: Connection, row: LoopRow) {
   const target = probeArgsOf(row)
   return JSON.stringify([row.state, row.court, row.title, row.ask_digest, row.ask_line, row.surface_after, row.due_at, row.source_url,
-    row.probe_kind, row.probe_args_json, row.probe_status, row.last_verified_at,
+    row.probe_kind, row.probe_args_json, row.probe_status, row.last_verified_at, readContinuation(db, row.id)?.status,
     latestDeliveryEvidence(db, row.id)?.seq, target && latestDeliveryEvidence(db, row.id, target)?.seq])
 }
 
@@ -802,7 +819,7 @@ function buildExplanation(db: Connection, id: string, now: Date, config: Attenti
 
 // --- Live ledger: feedback, capture, ledger view, projection ------------------------------------------------------
 
-const contractOf = (db: Connection, id: string) => toContract(readLoop(db, id)!, objectKeysByLoop(db).get(id) ?? [])
+const contractOf = (db: Connection, id: string) => toContract(db, readLoop(db, id)!, objectKeysByLoop(db).get(id) ?? [])
 
 /** A loop by id or by its FOCUS-style handle (`F-12`, `[F-12]`). */
 function findLoop(db: Connection, idOrRef: string): LoopRow | undefined {
@@ -856,10 +873,14 @@ function applyFeedback(db: Connection, row: LoopRow, input: UpdateAttentionLoopI
       return
     case 'done':
       run(`state = 'closed', closed_by = 'you', closed_at = ?, close_note = ?, next_verify_at = NULL`, iso, input.note ?? '你已标记为已完成')
+      cancelContinuation(db, row.id)
       return
     case 'drop':
       run(`state = 'dropped', closed_by = 'you', closed_at = ?, close_note = ?, next_verify_at = NULL`, iso, input.note ?? '你已标记为不再跟进')
+      cancelContinuation(db, row.id)
       return
+    case 'extend_continuation':
+      return extendContinuation(db, row.id, now)
     case 'someday':
       run(`state = 'someday', surface_after = NULL`)
       return
@@ -903,10 +924,12 @@ function buildPromptIndex(db: Connection): string {
   if (rows.length === 0) return '（目前还没有跟进中的待办。用户交代、你承诺或在等的事，用 `loop_capture` 记录。）'
   const lines = rows.slice(0, PROMPT_INDEX_SIZE).map((row) => {
     const ref = focusIdOf(row.source_key) ?? row.id
+    const continuation = readContinuation(db, row.id)
     const tags = [COURT_TEXT[row.court], ...(row.due_at ? [`截止 ${shortTime(row.due_at)}`] : []),
       ...(row.surface_after && Date.parse(row.surface_after) > Date.now() ? [`暂缓到 ${shortTime(row.surface_after)}`] : []),
       ...(row.fulfillment ? ['有结果要告诉用户'] : []), ...(row.probe_kind && row.close_by === 'evidence' ? [`自动核实：${row.probe_kind}`] : []),
-      ...(row.state === 'presumed_done' ? ['疑似已完成，等用户确认'] : row.state === 'someday' ? ['以后再说'] : [])]
+      ...(row.state === 'presumed_done' ? ['疑似已完成，等用户确认'] : row.state === 'someday' ? ['以后再说'] : []),
+      ...(continuation ? [`续跑进度 ${continuation.hops_used}/${continuation.max_hops}${continuation.stage_note ? `：${continuation.stage_note}` : ''}`] : [])]
     return `- [${ref}] ${row.title}（${tags.join('｜')}）`
   })
   const more = rows.length > PROMPT_INDEX_SIZE ? [`（共 ${rows.length} 件在跟，以上是前 ${PROMPT_INDEX_SIZE} 件。）`] : []
@@ -919,6 +942,7 @@ function projectedLoops(db: Connection): ProjectedLoop[] {
     ref: focusIdOf(row.source_key), title: row.title, court: row.court, closeBy: row.close_by, probeKind: row.probe_kind,
     trust: row.trust, state: row.state, dueAt: row.due_at, surfaceAfter: row.surface_after, deferCount: row.defer_count,
     objectKeys: keys.get(row.id) ?? [], closedAt: row.closed_at, closeNote: row.close_note,
+    stageNote: readContinuation(db, row.id)?.stage_note,
   }))
 }
 
@@ -940,7 +964,7 @@ function buildLedger(db: Connection, now: Date, config: AttentionConfig, extras:
   const keys = objectKeysByLoop(db)
   const all = db.prepare<[], LoopRow>(`SELECT * FROM loops ORDER BY CASE state WHEN 'open' THEN 0 WHEN 'presumed_done' THEN 1
     WHEN 'soft_closed' THEN 2 ELSE 3 END, updated_at DESC, id`).all()
-  const contract = (row: LoopRow) => toContract(row, keys.get(row.id) ?? [])
+  const contract = (row: LoopRow) => toContract(db, row, keys.get(row.id) ?? [])
   const [dayStart] = logicalDayBounds(now)
   const cardRows = db.prepare<[string], CardTouchRow>(`SELECT * FROM touches WHERE shadow = 0 AND posture = 'card' AND reaction IS NULL
     AND at >= ? ORDER BY at DESC, rowid DESC`).all(new Date(now.getTime() - DAY).toISOString())
@@ -1017,6 +1041,7 @@ function buildLedger(db: Connection, now: Date, config: AttentionConfig, extras:
     budget: {
       spentTokens: spentToday(db, now), tokenCap: config.dailyTokenCap, cardsToday: quotaCardsToday(db, now), dailyQuota: config.dailyQuota,
       prepTokens: prepSpentToday(db, now), prepCap: config.prepDailyCap,
+      continuationTokens: continuationSpentToday(db, now), continuationCap: config.continuationDailyCap ?? DEFAULT_CONTINUATION_DAILY_CAP,
     },
     today: { captured: counts.captured, closed: counts.closed, nextUp: null },
     whisper,
@@ -1056,6 +1081,7 @@ export interface AttentionOptions {
 
 /** Bound by the brain layer, which owns model access and the Pi sessions. */
 export interface AttentionBrainBridge {
+  readonly continueLoop?: (request: ContinuationAttempt, signal: AbortSignal) => Promise<ContinuationResult>
   readonly judge?: PhraseLine
   readonly classifier?: () => Promise<ClassifyCase | undefined>
   readonly patrol?: PhraseLine
@@ -1802,6 +1828,230 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
       })
       const ensureFocusMigrated = (now: Date) => Effect.suspend(() => focusMigrated ? Effect.void : locked(migrateFocus(now)))
 
+      type ContinuationStop = 'continuation_escalated' | 'continuation_limit' | 'continuation_budget_stopped'
+      const continuationNotice = (tx: WriteTransaction, loop: LoopRow, row: ContinuationRow, now: Date, report: string,
+        reason: ContinuationStop, extend: boolean, decisions: readonly { label: string; replyText?: string }[] = []) => {
+        const title = `「${loop.title}」`
+        const content = `${title}${report}${extend && row.stage_note ? `\n最新进度：${row.stage_note}` : ''}`
+        const choices: AttentionCardOption[] = extend ? [
+          { id: 'extend', label: '继续盯 5 轮', action: 'extend_continuation', replyText: null },
+          { id: 'ack', label: '我自己看', action: 'ack', replyText: null },
+        ] : decisions.map(({ label, replyText }, index) => ({ id: `reply_${index}`, label, action: 'reply', replyText: replyText ?? label }))
+        const touchId = `touch_${randomUUID()}`
+        const ref: AttentionCardRef = { kind: 'attention_card', touchId, loopId: loop.id as LoopId, moment: 'fire',
+          options: choices, receipt: null, calmCount: 0, chained: false }
+        const message = postAssistantMessage(tx, null, content, choices.length ? [ref] : [])
+        insertTouch(tx.db, { id: touchId, at: now, loopId: loop.id, reasonCodes: [reason],
+          posture: choices.length ? 'card' : 'quiet', moment: choices.length ? 'fire' : null, renderedBy: 'template',
+          meta: { title: loop.title, messageId: message.id, options: choices, surface: 'main', continuationCard: true } })
+        tx.db.prepare(`UPDATE loop_continuations SET status = 'escalated', stage_note = ?, next_run_at = NULL,
+          pending_digest = NULL, pending_summary = NULL, run_id = NULL, resume_touch_id = ? WHERE loop_id = ?`)
+          .run(row.stage_note ?? compactInboundText(report, 160), extend ? touchId : null, loop.id)
+        tx.db.prepare(`UPDATE loops SET state = 'open', court = 'you', updated_at = ? WHERE id = ?`).run(now.toISOString(), loop.id)
+        ledgerChanged(tx, reason, loop.id)
+        return message
+      }
+
+      const checkContinuationProbe = async (binding: LoopProbeBinding, now: Date, cancellation: AbortSignal) => {
+        const signal = AbortSignal.any([cancellation, AbortSignal.timeout(options.probes?.timeoutMs ?? DELIVERY_TIMEOUT_MS)])
+        return abortable(signal, async () => {
+          const args = withoutPin(binding.args)
+          const parsed = parseProbeArgs(binding.kind, args)
+          if (parsed.kind === 'shell_ro') {
+            validateUnattendedReadOnlyCommand(parsed.command)
+            if (!parsed.expect) {
+              throw new ValidationError({ message: '续跑使用 shell_ro 探针时必须提供 expect 完成判据，否则无法唤醒。' })
+            }
+          }
+          return dryRunProbe(binding.kind, args, await probeDeps(now, signal))
+        }).catch((error: unknown) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }))
+      }
+
+      const CONTINUATION_TEARDOWN_GRACE_MS = 10_000
+      const settleContinuationExecution = (signal: AbortSignal, run: () => Promise<ContinuationResult>): Promise<ContinuationResult> => {
+        const execution = Promise.resolve().then(run)
+          .catch((error: unknown): ContinuationResult => ({ failure: compactInboundText(error instanceof Error ? error.message : String(error), 1200) }))
+        return new Promise<ContinuationResult>((resolve) => {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const finish = (result: ContinuationResult) => {
+            if (timer) clearTimeout(timer)
+            signal.removeEventListener('abort', startGrace)
+            resolve(result)
+          }
+          const startGrace = () => {
+            timer = setTimeout(() => finish({ failure: '后台核实中止超时。' }), CONTINUATION_TEARDOWN_GRACE_MS)
+            timer.unref?.()
+          }
+          if (signal.aborted) startGrace()
+          else signal.addEventListener('abort', startGrace, { once: true })
+          void execution.then(finish)
+        })
+      }
+
+      let activeContinuation: { loopId: string; controller: AbortController } | undefined
+      const abortContinuation = (loopId: string) => {
+        if (activeContinuation?.loopId === loopId) activeContinuation.controller.abort()
+      }
+      const runContinuation = (loop: LoopRow, row: ContinuationRow, runId: string, tokenBudget: number, started: Date,
+        clock: () => Date, controller: AbortController, execute: NonNullable<AttentionBrainBridge['continueLoop']>) => Effect.gen(function* () {
+        const deadline = Date.parse(row.deadline_at!)
+        const timeout = AbortSignal.timeout(Math.max(0, deadline - +started))
+        const signal = AbortSignal.any([lifecycle.signal, controller.signal, timeout])
+        let tokens = 0
+        const reportUsage = (used: number) => { if (Number.isFinite(used)) tokens = Math.max(tokens, Math.ceil(used)) }
+        const result: ContinuationResult = yield* Effect.promise(() => settleContinuationExecution(signal, () => execute({
+          title: loop.title, prompt: row.prompt, previousSummary: row.last_summary,
+          evidence: row.pending_summary ?? '等待时间已到，请重新核实现状。',
+          hop: row.hops_used, maxHops: row.max_hops, tokenBudget, reportUsage,
+          checkProbe: async (binding, probeSignal) => {
+            const checked = await checkContinuationProbe(binding, clock(), probeSignal)
+            if (!checked.ok) throw new Error(`新探针试跑失败：${checked.reason}`)
+            return checked
+          },
+        }, signal)))
+        if (lifecycle.signal.aborted) return
+        const current = yield* config
+        const now = clock()
+        const iso = now.toISOString()
+        const message = yield* orDie(store.write((tx) => {
+          const db = tx.db
+          const latest = readContinuation(db, loop.id)
+          const live = readLoop(db, loop.id)
+          db.prepare('UPDATE touches SET tokens = ? WHERE id = ?').run(tokens, runId)
+          db.prepare('UPDATE loop_continuations SET tokens_used = tokens_used + ? WHERE loop_id = ?').run(tokens, loop.id)
+          if (latest?.run_id !== runId || !live || !isLive(live.state)) return null
+          const settlement = result.settlement
+          const after = { ...latest, stage_note: settlement?.outcome === 'wait' ? settlement.stageNote
+            : settlement?.outcome === 'escalate' ? settlement.stageNote ?? latest.stage_note : latest.stage_note }
+          if (settlement?.outcome === 'wait') db.prepare('UPDATE loop_continuations SET last_summary = ? WHERE loop_id = ?')
+            .run(settlement.summary, loop.id)
+          if (settlement?.outcome === 'done') {
+            db.prepare(`UPDATE loop_continuations SET status = 'done', run_id = NULL, stage_note = ? WHERE loop_id = ?`)
+              .run(compactInboundText(settlement.report, 160), loop.id)
+            db.prepare(`UPDATE loops SET state = 'closed', closed_by = 'evidence', closed_at = ?, close_note = ?,
+              next_verify_at = NULL, updated_at = ? WHERE id = ?`).run(iso, settlement.report, iso, loop.id)
+            insertTouch(db, { at: now, loopId: loop.id, moment: null, posture: 'quiet', reasonCodes: ['continuation_done'],
+              meta: { title: live.title, evidence: settlement.report } })
+            ledgerChanged(tx, 'continuation_done', loop.id)
+            return postAssistantMessage(tx, null, `「${live.title}」已核实完成。${settlement.report}`)
+          }
+          if (settlement?.outcome === 'escalate') {
+            return continuationNotice(tx, live, after, now,
+              `需要你处理。${settlement.report}`, 'continuation_escalated', false, settlement.options)
+          }
+          if (!settlement) {
+            if (timeout.aborted || +now >= deadline) {
+              return continuationNotice(tx, live, after, now, '的后台核实已达到总时长上限。', 'continuation_limit', true)
+            }
+            if (result.budgetExhausted) {
+              return continuationNotice(tx, live, after, now, '的后台核实已达到本轮或今日用量上限。', 'continuation_budget_stopped', true)
+            }
+            return continuationNotice(tx, live, after, now,
+              `的后台核实已中断。${result.failure ?? '本轮未提交结果。'}`, 'continuation_escalated', true)
+          }
+          if (timeout.aborted || +now >= deadline) {
+            return continuationNotice(tx, live, after, now, '的后台核实已达到总时长上限。', 'continuation_limit', true)
+          }
+          if (latest.hops_used >= latest.max_hops) {
+            return continuationNotice(tx, live, after, now, `已跑完 ${latest.max_hops} 轮后台核实。`, 'continuation_limit', true)
+          }
+          if (result.budgetExhausted || spentToday(db, now) >= current.dailyTokenCap || continuationSpentToday(db, now) >= current.continuationDailyCap) {
+            return continuationNotice(tx, live, after, now, '的今日后台核实额度已用完。', 'continuation_budget_stopped', true)
+          }
+          const checked = settlement.checkedProbe
+          const nextRunAt = settlement.recheckAfterSeconds === undefined ? null : continuationRecheckAt(now, settlement.recheckAfterSeconds)
+          db.prepare(`UPDATE loop_continuations SET status = 'waiting', run_id = NULL, stage_note = ?, next_run_at = ? WHERE loop_id = ?`)
+            .run(settlement.stageNote, nextRunAt, loop.id)
+          db.prepare(`UPDATE loops SET state = 'open', court = 'me', close_by = ?, probe_kind = ?, probe_args_json = ?,
+            probe_status = ?, probe_failures = 0, unchanged_runs = 0, last_verified_at = ?, next_verify_at = ?, updated_at = ? WHERE id = ?`)
+            .run(checked ? 'evidence' : 'you', checked?.args.kind ?? null, checked ? JSON.stringify(pinnedArgs(checked.args, checked.observation.pin)) : '{}',
+              checked ? 'ok' : 'none', checked?.observation.observedAt ?? null, checked ? new Date(+now + MIN_VERIFY_MS).toISOString() : null, iso, loop.id)
+          if (checked) {
+            const object = probeTargetKey(checked.args)
+            db.prepare('INSERT OR IGNORE INTO loop_objects (loop_id, object_key) VALUES (?, ?)').run(loop.id, object)
+            observe(db, readLoop(db, loop.id)!, checked.observation, now, silentProbes(current))
+          }
+          insertTouch(db, { at: now, loopId: loop.id, moment: null, posture: 'quiet', reasonCodes: ['continuation_waiting'] })
+          ledgerChanged(tx, 'continuation_waiting', loop.id)
+          return null
+        }))
+        if (message) speak([message])
+        yield* locked(project(now))
+      }).pipe(Effect.ensuring(Effect.sync(() => { activeContinuation = undefined })))
+
+      const continuationDue = (now: Date, clock: () => Date) => Effect.uninterruptible(Effect.gen(function* () {
+        const current = yield* config
+        const execute = bridge?.continueLoop
+        const iso = now.toISOString()
+        const { messages, claim } = yield* orDie(store.write((tx) => {
+          const db = tx.db
+          const messages: Message[] = []
+          const queued = db.prepare<[string, string], ContinuationRow>(`SELECT c.* FROM loop_continuations c JOIN loops l ON l.id = c.loop_id
+            WHERE c.status IN ('armed', 'waiting') AND l.state IN ('open', 'presumed_done', 'someday')
+            AND (pending_digest IS NOT NULL OR next_run_at <= ? OR deadline_at <= ?
+              OR next_run_at IS NULL AND l.probe_status IN ('none', 'broken'))
+            ORDER BY COALESCE(started_at, next_run_at), loop_id`).all(iso, iso)
+          for (const row of queued) {
+            const loop = readLoop(db, row.loop_id)!
+            if (row.deadline_at && row.deadline_at <= iso) {
+              messages.push(continuationNotice(tx, loop, row, now, '的后台核实已达到总时长上限。', 'continuation_limit', true))
+            } else if (!row.pending_digest && row.next_run_at === null) {
+              messages.push(continuationNotice(tx, loop, row, now, '的只读探针暂不可用，后台核实已暂停。', 'continuation_escalated', true))
+            }
+          }
+          if (activeContinuation || db.prepare("SELECT 1 FROM loop_continuations WHERE status = 'running'").get()) return { messages }
+          const pending = queued.find(({ loop_id }) => {
+            const row = readContinuation(db, loop_id)!
+            return row.status !== 'escalated' && (row.pending_digest || row.next_run_at && row.next_run_at <= iso)
+          })
+          if (!pending) return { messages }
+          const loop = readLoop(db, pending.loop_id)!
+          const row = { ...pending, stage_note: pending.stage_note ?? (pending.pending_summary ? compactInboundText(pending.pending_summary, 160) : null) }
+          const tokens = Math.min(CONTINUATION_MAX_TOKENS, current.dailyTokenCap - spentToday(db, now),
+            current.continuationDailyCap - continuationSpentToday(db, now))
+          if (row.hops_used >= row.max_hops || tokens <= 0 || !execute) {
+            const stop: ContinuationStop = row.hops_used >= row.max_hops ? 'continuation_limit'
+              : tokens <= 0 ? 'continuation_budget_stopped' : 'continuation_escalated'
+            const report = stop === 'continuation_limit' ? '已达到后台核实轮数上限。'
+              : stop === 'continuation_budget_stopped' ? '的今日后台核实额度已用完。' : '暂时没有可用的后台模型。'
+            messages.push(continuationNotice(tx, loop, row, now, report, stop, true))
+            return { messages }
+          }
+          const runId = `touch_${randomUUID()}`
+          const deadline = row.deadline_at ?? continuationDeadline(now, row.max_duration_minutes)
+          const changed = db.prepare(`UPDATE loop_continuations SET status = 'running', hops_used = hops_used + 1,
+            started_at = COALESCE(started_at, ?), deadline_at = ?, run_id = ?, stage_note = ?, next_run_at = NULL,
+            pending_digest = NULL, pending_summary = NULL WHERE loop_id = ? AND status IN ('armed', 'waiting')`)
+            .run(iso, deadline, runId, row.stage_note, loop.id).changes
+          if (!changed) return { messages }
+          insertTouch(db, { id: runId, at: now, loopId: loop.id, moment: null, posture: 'quiet', reasonCodes: ['continuation_running'],
+            digest: row.pending_digest, tokens, meta: { continuationRun: 1 } })
+          db.prepare(`UPDATE loops SET court = 'me', updated_at = ? WHERE id = ?`).run(iso, loop.id)
+          ledgerChanged(tx, 'continuation_running', loop.id)
+          return { messages, claim: { loop, row: { ...row, hops_used: row.hops_used + 1, deadline_at: deadline }, runId, tokens, execute } }
+        }))
+        speak(messages)
+        if (claim) {
+          const controller = new AbortController()
+          activeContinuation = { loopId: claim.loop.id, controller }
+          // A close can commit between the claim transaction and the fork.
+          const stillClaimed = yield* orDie(store.read((db) => readContinuation(db, claim.loop.id)?.run_id === claim.runId))
+          if (!stillClaimed) controller.abort()
+          yield* background(Effect.interruptible(runContinuation(claim.loop, claim.row, claim.runId, claim.tokens, now, clock, controller, claim.execute)))
+        }
+      }))
+
+      const recoverContinuations = (now: Date) => orDie(store.write((tx) => {
+        const messages: Message[] = []
+        for (const row of tx.db.prepare<[], ContinuationRow>("SELECT * FROM loop_continuations WHERE status = 'running'").all()) {
+          const loop = readLoop(tx.db, row.loop_id)!
+          if (isLive(loop.state)) {
+            messages.push(continuationNotice(tx, loop, row, now, '的后台核实因服务重启中断。', 'continuation_escalated', true))
+          } else cancelContinuation(tx.db, loop.id)
+        }
+        return messages
+      })).pipe(Effect.tap((messages) => Effect.sync(() => speak(messages))), Effect.asVoid)
+
       /**
        * Due probes on the single clock; rest time pauses all but first runs and items that cannot wait until arrival.
        * A soft close is re-read for its 7-day undo window, a merged ref for as long as it lasts: an ordinary `git revert`
@@ -1814,15 +2064,16 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         const due = yield* orDie(store.read((db) => {
           const existing = db.prepare<[string, string], LoopRow>(`SELECT * FROM loops
           WHERE probe_kind IS NOT NULL AND probe_status IN ('pending', 'ok')
+            AND NOT EXISTS (SELECT 1 FROM loop_continuations c WHERE c.loop_id = loops.id AND c.status IN ('running', 'escalated'))
             AND (state IN ('open', 'presumed_done') OR (state = 'soft_closed' AND (closed_at > ? OR probe_kind = 'git_ref')))
             AND (probe_status = 'pending' OR next_verify_at IS NULL OR next_verify_at <= ?)
           ORDER BY next_verify_at, id LIMIT 200`).all(new Date(now.getTime() - UNDO_WINDOW_MS).toISOString(), now.toISOString())
           const legacy = db.prepare<[string], LoopRow & { keys: string }>(`SELECT loops.*,
             (SELECT json_group_array(object_key) FROM loop_objects WHERE loop_id = loops.id) AS keys
             FROM loops WHERE probe_kind IS NULL AND probe_status = 'none' AND state IN ('open', 'presumed_done')
-            AND ${sourceProbeEligibleSql} AND (next_verify_at IS NULL OR next_verify_at <= ?) ORDER BY next_verify_at, id`).all(now.toISOString())
+            AND ${sourceProbeEligibleSql} AND ${withoutContinuationSql} AND (next_verify_at IS NULL OR next_verify_at <= ?) ORDER BY next_verify_at, id`).all(now.toISOString())
           const eligible = existing.filter((row) => row.probe_status === 'pending' || !inRestWindow(now, row.lane)
-            || critical(row) || pendingCompletion(db, row))
+            || critical(row) || continuationManaged(db, row.id) || pendingCompletion(db, row))
           return [...legacy.filter((row) => (!inRestWindow(now, row.lane) || critical(row))
             && inferProbeFromObjectKeys(JSON.parse(row.keys) as string[])), ...eligible]
             .sort((a, b) => (a.next_verify_at ?? '').localeCompare(b.next_verify_at ?? ''))
@@ -1865,7 +2116,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                   metadataChanged = true
                 }
                 const probe = sensorProbeArgs(signal.sourceProbe, objectKey!)
-                if (probe && signal.level >= 2 && signal.verdict !== 'reopened' && bindSourceProbe(tx.db, id, probe, now, silent)) {
+                if (probe && !continuationManaged(tx.db, id) && signal.level >= 2 && signal.verdict !== 'reopened' && bindSourceProbe(tx.db, id, probe, now, silent)) {
                   before = readLoop(tx.db, id)!
                   metadataChanged = true
                 }
@@ -2025,7 +2276,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           const tracked = readTracked(db, picked)
           const byId = new Map(tracked.map((item) => [item.row.id, item]))
           const returned = handoffPool(db, picked).returned.map(({ id }) => byId.get(id)!)
-          const target = [...returned, ...tracked].find(({ row, view }) => row.trust === 'explicit' && row.state === 'open'
+          const target = [...returned, ...tracked].find(({ row, view }) => row.trust === 'explicit' && row.state === 'open' && !continuationManaged(db, row.id)
             && row.court === 'you' && !tried(db, row.id, picked, view.evidenceDigest ?? '')
             && (row.due_at !== null && Date.parse(row.due_at) <= horizon
               || (!row.surface_after || Date.parse(row.surface_after) <= picked.getTime()) && !view.toldAt))
@@ -2072,7 +2323,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
       const postJudgeCard = (tx: WriteTransaction, delivery: PendingJudgeDelivery, current: AttentionConfig, now: Date, postedMessages: Message[]) => {
         const { loopId, unit, ruling } = delivery
         const row = readLoop(tx.db, loopId)
-        if (!row || row.state !== 'open' || row.court !== 'you' || row.surface_after && Date.parse(row.surface_after) > now.getTime()
+        if (!row || continuationManaged(tx.db, row.id) || row.state !== 'open' || row.court !== 'you' || row.surface_after && Date.parse(row.surface_after) > now.getTime()
           || judgeSourceMuted(quietSources(tx.db, now), unit)) return false
         if (tx.db.prepare('SELECT 1 FROM touches WHERE loop_id = ? AND posture = ? AND digest = ?').get(loopId, 'card', unit.digest)) return true
         const urgent = ruling.verdict === 'notify_urgent'
@@ -2103,7 +2354,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
       const readyForChain = (db: Connection, now: Date, exclude?: string) => {
         const blocked = quietSources(db, now)
         const keys = objectKeysByLoop(db)
-        return readTracked(db, now).filter(({ row, view }) => row.id !== exclude && row.state === 'open'
+        return readTracked(db, now).filter(({ row, view }) => row.id !== exclude && row.state === 'open' && !continuationManaged(db, row.id)
           && row.court === 'you' && (!row.surface_after || Date.parse(row.surface_after) <= now.getTime())
           && !view.toldUnanswered
           && !blocked.has(row.source_key?.toLowerCase() ?? '') && !(keys.get(row.id) ?? []).some((key) => blocked.has(key)))
@@ -2145,7 +2396,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             AND (json_extract(meta_json, '$.deadline') = ? OR json_extract(meta_json, '$.deadline') IS NULL AND at >= ?) LIMIT 1`)
           return readTracked(db, now).flatMap((item) => {
             const { row, view } = item
-            if (row.state !== 'open') return []
+            if (row.state !== 'open' || continuationManaged(db, row.id)) return []
             const lastTold = Date.parse(view.toldAt ?? '') || 0
             if (view.fulfillment && view.resultAt && Date.parse(view.resultAt) > lastTold
               && Date.parse(view.resultAt) > (Date.parse(view.lastTouchedAt ?? '') || 0)) return [{ item, tier: 0, lead: 0 }]
@@ -2201,7 +2452,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           const blocked = quietSources(db, now)
           const keys = objectKeysByLoop(db)
           const deadlineEdges = new Map<string, { factId: string; at: string; loopIds: string[] }>()
-          const candidates = readTracked(db, now).filter(({ row }) => row.state === 'open' && isFocusLoop(row)
+          const candidates = readTracked(db, now).filter(({ row }) => row.state === 'open' && isFocusLoop(row) && !continuationManaged(db, row.id)
             && !blocked.has(row.source_key?.toLowerCase() ?? '') && !(keys.get(row.id) ?? []).some((key) => blocked.has(key)))
             .map(({ row, view }) => {
               const snoozed = !!row.surface_after && Date.parse(row.surface_after) > now.getTime()
@@ -2435,6 +2686,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           })).catch(() => {})
         }
         const outcomes = [...(ingested?.outcomes ?? []), ...(outcome ? [outcome] : []), ...yield* verifyDue(now)]
+        yield* continuationDue(sampleNow(), sampleNow)
         const touchIds = yield* deliverCommitments(now, current)
         yield* locked(syncMessages(now))
         yield* locked(project(now))
@@ -2454,14 +2706,27 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         if (input.loopId && (!existing || !isLive(existing.state))) {
           return yield* Effect.fail(new NotFoundError({ message: `未找到跟进中的事项 ${input.loopId}` }))
         }
+        const managed = existing && (yield* orDie(store.read((db) => continuationManaged(db, existing.id))))
+        const existingArgs = existing ? probeArgsOf(existing) : null
+        if (input.continuation && !input.probe && !existingArgs) {
+          return yield* Effect.fail(new ValidationError({ message: '续跑需要先绑定一个可用的只读探针。' }))
+        }
         const objectKeys = [...new Set((input.objects ?? []).map(normalizeObjectKey).filter((key): key is string => key !== null))]
         // Dry run at birth: a probe that cannot run now never gets the authority to close the loop.
         // A git_ref pin is only ever the probe's own reading, never something a caller hands in.
-        const dry = input.probe
-          ? yield* Effect.promise((signal) => probeDeps(now, signal).then((deps) => dryRunProbe(input.probe!.kind, withoutPin(input.probe!.args), deps)))
+        const binding = input.probe ?? (input.continuation && existingArgs ? { kind: existingArgs.kind, args: { ...existingArgs } } : undefined)
+        const dry = binding
+          ? yield* Effect.promise((signal) => input.continuation || managed ? checkContinuationProbe(binding, now, signal)
+            : probeDeps(now, signal).then((deps) => dryRunProbe(binding.kind, withoutPin(binding.args), deps)))
           : null
+        if ((input.continuation || managed) && dry && !dry.ok) {
+          return yield* Effect.fail(new ValidationError({ message: `续跑探针试跑失败：${dry.reason}` }))
+        }
         return yield* store.write((tx) => {
           guard?.(tx.db)
+          if (existing && (input.continuation || input.probe) && readContinuation(tx.db, existing.id)?.status === 'running') {
+            throw new ConflictError({ message: '正在后台核实，请在本轮交卷后调整探针或续跑设置。' })
+          }
           const iso = now.toISOString()
           const id = existing?.id ?? `loop_${randomUUID()}`
           const keys = [...new Set([...objectKeys, ...(dry?.ok ? [probeTargetKey(dry.args)] : [])])].sort()
@@ -2492,6 +2757,12 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
                 unchanged_runs = 0, next_verify_at = ?, last_verified_at = ? WHERE id = ?`).run(probe.closeBy, probe.kind, probe.json,
                 probe.kind ? 'ok' : 'none', probe.kind ? new Date(now.getTime() + MIN_VERIFY_MS).toISOString() : null, probe.kind ? iso : null, id)
             }
+          }
+          if (input.continuation) {
+            armContinuation(tx.db, id, input.continuation)
+            tx.db.prepare("UPDATE loops SET court = 'me', state = 'open' WHERE id = ?").run(id)
+          } else if (managed && probe) {
+            tx.db.prepare('UPDATE loop_continuations SET pending_digest = NULL, pending_summary = NULL WHERE loop_id = ?').run(id)
           }
           const link = tx.db.prepare('INSERT OR IGNORE INTO loop_objects (loop_id, object_key) VALUES (?, ?)')
           for (const key of keys) link.run(id, key)
@@ -2556,7 +2827,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           }
           ledgerChanged(tx, input.action, row.id)
           return contractOf(tx.db, row.id)
-        }).pipe(domainErrors)
+        }).pipe(domainErrors, Effect.tap((loop) => Effect.sync(() => {
+          if (input.action === 'done' || input.action === 'drop') abortContinuation(loop.id)
+        })))
       })
 
       const remainingAfter = (now: Date) => orDie(store.read((db) => readyForChain(db, now).length))
@@ -2580,7 +2853,9 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             ledgerChanged(tx, 'dismissed', row.id)
             return { reaction: 'dismiss', loopId: row.id, busy: false }
           }
+          const meta = JSON.parse(touch.meta_json) as TouchMeta
           if ('next' in input) {
+            if (meta.continuationCard) throw new ConflictError({ message: '这条续跑结果没有下一条提醒。' })
             if (touch.reaction === null) throw new ConflictError({ message: '先处理完当前提醒，再看下一条。' })
             if (Date.parse(touch.at) < now.getTime() - DAY) throw new ConflictError({ message: '这条提醒已经过期了。' })
             const chained = () => new ConflictError({ message: '已经展示过下一条提醒了。' })
@@ -2591,7 +2866,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             if (asked === 0) throw chained()
             return { reaction: touch.reaction, loopId: row.id, busy: false }
           }
-          const option = (JSON.parse(touch.meta_json) as TouchMeta).options?.find((candidate) => candidate.id === input.optionId)
+          const option = meta.options?.find((candidate) => candidate.id === input.optionId)
           if (!option) throw new ValidationError({ message: '这条提醒没有这个选项' })
           if (!cardOpen(touch, row, now)) throw new ConflictError({ message: '这条提醒已经过期了。' })
           const offeredUntil = (option.action === 'defer' || option.action === 'snooze') && option.until ? option.until : undefined
@@ -2607,19 +2882,24 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           const iso = now.toISOString()
           if (option.action === 'ack' || option.action === 'reply') {
             tx.db.prepare('UPDATE loops SET last_touched_at = ?, updated_at = ? WHERE id = ?').run(iso, iso, row.id)
+            if (meta.continuationCard) tx.db.prepare('UPDATE loop_continuations SET resume_touch_id = NULL WHERE loop_id = ? AND resume_touch_id = ?')
+              .run(row.id, touchId)
+          } else if (option.action === 'extend_continuation') {
+            extendContinuation(tx.db, row.id, now, touchId)
           } else {
             applyFeedback(tx.db, row, { action: option.action, ...(offeredUntil ? { until: offeredUntil } : {}) }, now, arrivalHour)
           }
           if (option.action === 'reply' && option.replyText) postUserMessage(tx, option.replyText)
           ledgerChanged(tx, 'reacted', row.id)
-          return { reaction: option.action, loopId: row.id, busy: false }
+          return { reaction: option.action, loopId: row.id, busy: false, continuationCard: meta.continuationCard }
         }).pipe(domainErrors)
+        if (answered.reaction === 'done' || answered.reaction === 'drop') abortContinuation(answered.loopId)
         const next = !('next' in input) ? { nextTouchId: null, nextStatus: null }
           : answered.busy ? { nextTouchId: null, nextStatus: 'busy' as const }
             : yield* chainNext(touchId, now)
         return {
           touchId, reaction: answered.reaction, loop: yield* orDie(store.read((db) => contractOf(db, answered.loopId))),
-          remaining: yield* remainingAfter(now), ...next,
+          remaining: answered.continuationCard ? 0 : yield* remainingAfter(now), ...next,
         }
       })
 
@@ -2754,7 +3034,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
       })
 
       const service: AttentionServiceShape = {
-        initialize: () => ensureFocusMigrated(liveClock()),
+        initialize: () => ensureFocusMigrated(liveClock()).pipe(Effect.andThen(Effect.suspend(() => recoverContinuations(liveClock())))),
         logs: (limit) => orDie(store.read((db) => readAttentionLogs(db, limit))),
         isMuted: () => config.pipe(Effect.map(({ mutedUntil }) => mutedUntil !== null && Date.parse(mutedUntil) > liveClock().getTime())),
         recordChatActivity: (at) => backgroundLimits.pipe(Effect.flatMap(({ returnThresholdMs }) =>
@@ -2870,20 +3150,26 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           ledgerChanged(tx, 'undo_close', row.id)
           return contractOf(tx.db, row.id)
         }).pipe(Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error)))), now),
-        capture: (input, now = liveClock(), guard) => withLedger((at) => capture(input, at, guard), now),
+        capture: (input, now = liveClock(), guard) => withLedger((at) => capture(input, at, guard), now).pipe(
+          Effect.tap((receipt) => receipt.loop.continuation ? continuationDue(now, () => new Date(Math.max(+now, +liveClock()))) : Effect.void),
+        ),
         rescueInbound: (input, now = liveClock()) => withLedger(() => store.write((tx) => {
           const id = rescueInbound(tx.db, input, now)
           ledgerChanged(tx, 'rescued', id)
           return contractOf(tx.db, id)
         }).pipe(Effect.catch((error) => error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error))), now),
-        updateLoop: (loopId, input, now = liveClock()) => withLedger((at) => updateLoop(loopId, input, at), now),
+        updateLoop: (loopId, input, now = liveClock()) => withLedger((at) => updateLoop(loopId, input, at), now).pipe(
+          Effect.tap(() => input.action === 'extend_continuation' ? continuationDue(now, () => new Date(Math.max(+now, +liveClock()))) : Effect.void),
+        ),
         expose: (touchId, now = liveClock()) => store.write((tx) => {
           const changed = tx.db.prepare(`UPDATE touches SET exposed_at = COALESCE(exposed_at, ?) WHERE id = ? AND shadow = 0 AND posture = 'card'`)
             .run(now.toISOString(), touchId).changes
           if (changed === 0) throw new NotFoundError({ message: '未找到这条提醒' })
           return { touchId, exposedAt: tx.db.prepare<[string], { at: string }>('SELECT exposed_at AS at FROM touches WHERE id = ?').get(touchId)!.at }
         }).pipe(Effect.catch((error) => (error instanceof NotFoundError ? Effect.fail(error) : Effect.die(error)))),
-        react: (touchId, input, now = liveClock()) => withLedger((at) => react(touchId, input, at), now),
+        react: (touchId, input, now = liveClock()) => withLedger((at) => react(touchId, input, at), now).pipe(
+          Effect.tap((result) => result.reaction === 'extend_continuation' ? continuationDue(now, () => new Date(Math.max(+now, +liveClock()))) : Effect.void),
+        ),
         promptIndex: (now = liveClock()) => ensureFocusMigrated(now).pipe(Effect.andThen(orDie(store.read(buildPromptIndex)))),
         worldFactsPrompt,
         activeWorldFacts: () => orDie(store.read((db) => listActiveWorldFacts(db, liveClock()))),

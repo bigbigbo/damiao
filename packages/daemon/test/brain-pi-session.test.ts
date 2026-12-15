@@ -21,6 +21,7 @@ import {
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { DaemonConfig } from '../src/platform/config.js'
+import { continuationSettlementTool, type CheckedSettlement } from '../src/contexts/attention/continuation.js'
 import { scheduledQueryInstructions } from '../src/contexts/schedules/query.js'
 import { readSoul } from '../src/contexts/brain/soul.js'
 
@@ -87,7 +88,7 @@ const toolCallReply = (name: string, args: object, text?: string): ModelReply =>
 async function loopbackModel(context: TestContext, root: string, replies: ModelReply[], contextWindow = 128_000) {
   const requests: {
     messages: { role: string; content: string | { type: string; text?: string }[] | null }[]
-    tools?: { function: { name: string } }[]
+    tools?: { function: { name: string; parameters?: Record<string, unknown> } }[]
   }[] = []
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
@@ -994,4 +995,51 @@ test('tailWithinBudget keeps the newest messages that fit, and tool steps and qu
     buildUserPrompt({ ...plain, quotedMessage: { role: 'assistant', content: '方案 "A"' } }),
     'Quoted earlier message (context only, not a new request):\n{"role":"assistant","content":"方案 \\"A\\""}\n\nCurrent user message:\n继续上面的方案',
   )
+})
+
+test('unattended continuation session exports an object tool schema, omits mutating tools, blocks bash write bypasses, and ends on settle', async (context) => {
+  const dirs = await fixture(context)
+  const { root } = dirs
+  const target = join(root, 'should-not-exist.txt')
+  const { provider, requests, wireText } = await loopbackModel(context, root, [
+    toolCallReply('bash', { command: `echo 'pwned' | uniq - ${target}` }),
+    toolCallReply('loop_continuation_settle', { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' }),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  let settled: CheckedSettlement | undefined
+  const controller = new AbortController()
+  const settle = continuationSettlementTool({
+    title: '交付物核实', prompt: '只读核实', evidence: '文件已就绪', previousSummary: null,
+    hop: 1, maxHops: 5, tokenBudget: 16_000,
+    checkProbe: async () => { throw new Error('unexpected probe check') },
+    reportUsage() {},
+  }, controller.signal, (result) => { settled = result })
+
+  await infer(turnRequest({ message: message(1, 'user', '{"hop":1}'), history: [] }, {
+    cwd: root,
+    instructions: '',
+    sessionMode: 'ephemeral',
+    scheduledQuery: { instructions: '仅执行只读核实并调用 loop_continuation_settle 交卷。' },
+    readOnlyGuard: { allowFullTools: false, allowedWritePaths: [], unattended: true },
+    thinkingOverride: 'low',
+    tools: [settle],
+    tokenBudget: 16_000,
+  }))
+
+  assert.equal(requests.length, 2)
+  const toolNames = (requests[0]?.tools ?? []).map(({ function: fn }) => fn.name)
+  assert.ok(toolNames.includes('read'))
+  assert.ok(toolNames.includes('bash'))
+  assert.ok(toolNames.includes('loop_continuation_settle'))
+  assert.equal(toolNames.includes('edit'), false)
+  assert.equal(toolNames.includes('write'), false)
+  assert.equal(toolNames.includes('tool_search'), false)
+
+  const wireSettle = requests[0]?.tools?.find(({ function: fn }) => fn.name === 'loop_continuation_settle')
+  assert.equal(wireSettle?.function.parameters?.type, 'object')
+  assert.equal(wireSettle?.function.parameters?.anyOf, undefined)
+
+  assert.match(wireText(1, 'tool').join('\n'), /只读|禁止指定输出文件/u)
+  await assert.rejects(stat(target), { code: 'ENOENT' })
+  assert.deepEqual(settled, { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' })
 })

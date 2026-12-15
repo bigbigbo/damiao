@@ -1,3 +1,33 @@
+export const migrateV20ToV21Sql = `
+  CREATE TABLE IF NOT EXISTS loop_continuations (
+    loop_id TEXT PRIMARY KEY REFERENCES loops(id) ON DELETE CASCADE,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('armed', 'running', 'waiting', 'done', 'escalated', 'cancelled')),
+    hops_used INTEGER NOT NULL DEFAULT 0,
+    max_hops INTEGER NOT NULL CHECK (max_hops BETWEEN 1 AND 8),
+    max_duration_minutes INTEGER NOT NULL CHECK (max_duration_minutes BETWEEN 10 AND 360),
+    started_at TEXT,
+    deadline_at TEXT,
+    stage_note TEXT,
+    last_summary TEXT,
+    next_run_at TEXT,
+    pending_digest TEXT,
+    pending_summary TEXT,
+    run_id TEXT,
+    resume_touch_id TEXT,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    CHECK ((status = 'running') = (run_id IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS loop_continuations_status ON loop_continuations(status, next_run_at);
+`
+
+export const rollbackV21ToV20Sql = `
+  BEGIN IMMEDIATE;
+  DROP TABLE IF EXISTS loop_continuations;
+  PRAGMA user_version = 20;
+  COMMIT;
+`
+
 // Backfill after adding source_url and registering the migration helpers in sqlite-store.
 export const backfillV20LoopSourceUrlsSql = `
   UPDATE loops

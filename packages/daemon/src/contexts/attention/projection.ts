@@ -22,6 +22,7 @@ export interface ProjectedLoop {
   readonly objectKeys: readonly string[]
   readonly closedAt: string | null
   readonly closeNote: string | null
+  readonly stageNote?: string | null | undefined
 }
 
 const WAITING: Record<LoopCourt, string> = { you: '用户', me: '自己', them: '外部', time: '用户' }
@@ -61,6 +62,7 @@ export function renderProjection(loops: readonly ProjectedLoop[], goalsMarkdown:
     if (loop.surfaceAfter && Date.parse(loop.surfaceAfter) > now.getTime()) lines.push(`- 暂缓至：${loop.surfaceAfter}`)
     if (loop.deferCount > 0) lines.push(`- 暂缓次数：${loop.deferCount}`)
     if (STATE_NOTE[loop.state]) lines.push(`- 状态：${STATE_NOTE[loop.state]}`)
+    if (loop.stageNote) lines.push(`- 续跑进度：${oneLine(loop.stageNote)}`)
   })
   lines.push('', '## 已关闭', '')
   for (const loop of closed) {
