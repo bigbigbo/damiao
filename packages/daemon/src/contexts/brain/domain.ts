@@ -79,6 +79,7 @@ export interface InferenceTokenUsage {
   readonly cacheRead: number
   readonly cacheWrite: number
   readonly total: number
+  readonly effective: number
 }
 
 export interface BackgroundReadOnlyGuard {

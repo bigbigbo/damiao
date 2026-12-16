@@ -5,7 +5,7 @@ import { copyFile, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
-  ConflictError, NotFoundError, ReasonCode as ReasonCodeSchema, ValidationError,
+  ConflictError, CONTINUATION_DAILY_WAIVER_LABEL, NotFoundError, ReasonCode as ReasonCodeSchema, ValidationError,
   type AttentionCardOption, type AttentionCardRef, type AttentionConfig, type AttentionExplanation,
   type AttentionExposeResult, type AttentionHabitsResult, type AttentionLedger, type AttentionLoop, type AttentionMoment, type AttentionPsRef,
   type AttentionOnboarding, type AttentionReactResult, type AttentionRuleInput, type AttentionLogs, type PresenceSnapshot, type ReportPresenceInput,
@@ -35,7 +35,7 @@ import {
   type ContinuationAttempt, type ContinuationResult, type ContinuationRow,
 } from './continuation.js'
 import {
-  afterProbeRun, applyClosureMatrix, confirmObservation, CONTINUATION_MAX_TOKENS, DEFAULT_CONTINUATION_DAILY_CAP, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow, isEntityObjectKey,
+  afterProbeRun, applyClosureMatrix, confirmObservation, CONTINUATION_MAX_HOP_MS, CONTINUATION_MAX_TOKENS, digestOf, explainReason, explainReasons, inRestWindow, inWrapWindow, isEntityObjectKey,
   logicalDay, logicalDayBounds, MIN_VERIFY_MS, nextArrival, P3_SILENT_PROBES, parseProbeArgs, PREP_STOP_RATIO, probeTargetKey, PROBE_BROKEN_AFTER_FAILURES, PROBE_MAX_LEVEL, safeHttpUrl,
   saidGoodbye, saidPhaseDone, UNDO_WINDOW_MS, waitingSince, wrapLine,
   type CandidateTrace, type LoopView, type Observation, type ProbeArgs,
@@ -154,7 +154,7 @@ function toContract(db: Connection, row: LoopRow, objectKeys: readonly string[])
     fulfillment: row.fulfillment === 1, blocking: row.blocking === 1, state: row.state, dueAt: row.due_at,
     lastTouchedAt: row.last_touched_at, waitedWorkUnits: row.waited_work_units, deferCount: row.defer_count,
     surfaceAfter: row.surface_after, nextVerifyAt: row.next_verify_at, closedBy: row.closed_by, closedAt: row.closed_at,
-    closeNote: row.close_note, objectKeys: [...objectKeys], ...(continuation ? { continuation: continuationView(continuation) } : {}),
+    closeNote: row.close_note, objectKeys: [...objectKeys], ...(continuation ? { continuation: continuationView(db, continuation) } : {}),
   }
 }
 
@@ -219,6 +219,11 @@ const spentToday = (db: Connection, now: Date, bounds = logicalDayBounds(now)) =
     'SELECT COALESCE(SUM(tokens), 0) AS spent FROM touches WHERE shadow = 0 AND at >= ? AND at < ?',
   ).get(...bounds)!.spent
 
+const continuationTokenBudget = (db: Connection, now: Date, config: EffectiveAttentionConfig, row: ContinuationRow) =>
+  config.continuationDailyCap === null || row.budget_waived === 1 ? CONTINUATION_MAX_TOKENS
+    : Math.min(CONTINUATION_MAX_TOKENS, config.dailyTokenCap - spentToday(db, now),
+      config.continuationDailyCap - continuationSpentToday(db, now))
+
 /** Proactive Prep's share of today's spend: its own sub-bucket inside the zero-exemption cap. */
 const prepSpentToday = (db: Connection, now: Date) => db.prepare<[string, string], { spent: number }>(`SELECT COALESCE(SUM(tokens), 0) AS spent
   FROM touches WHERE shadow = 0 AND at >= ? AND at < ? AND json_extract(meta_json, '$.prep') IS NOT NULL`).get(...logicalDayBounds(now))!.spent
@@ -250,6 +255,7 @@ interface TouchMeta {
   readonly background?: 'agent_patrol' | 'memory_consolidation'
   readonly continuationRun?: 1
   readonly continuationCard?: true
+  readonly continuationBudgetWaiver?: true
   readonly title?: string
   readonly focusId?: string | null
   readonly state?: LoopState
@@ -1041,7 +1047,7 @@ function buildLedger(db: Connection, now: Date, config: AttentionConfig, extras:
     budget: {
       spentTokens: spentToday(db, now), tokenCap: config.dailyTokenCap, cardsToday: quotaCardsToday(db, now), dailyQuota: config.dailyQuota,
       prepTokens: prepSpentToday(db, now), prepCap: config.prepDailyCap,
-      continuationTokens: continuationSpentToday(db, now), continuationCap: config.continuationDailyCap ?? DEFAULT_CONTINUATION_DAILY_CAP,
+      continuationTokens: continuationSpentToday(db, now), continuationCap: config.continuationDailyCap,
     },
     today: { captured: counts.captured, closed: counts.closed, nextUp: null },
     whisper,
@@ -1832,20 +1838,23 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
       const continuationNotice = (tx: WriteTransaction, loop: LoopRow, row: ContinuationRow, now: Date, report: string,
         reason: ContinuationStop, extend: boolean, decisions: readonly { label: string; replyText?: string }[] = []) => {
         const title = `「${loop.title}」`
-        const content = `${title}${report}${extend && row.stage_note ? `\n最新进度：${row.stage_note}` : ''}`
-        const choices: AttentionCardOption[] = extend ? [
-          { id: 'extend', label: '继续盯 5 轮', action: 'extend_continuation', replyText: null },
-          { id: 'ack', label: '我自己看', action: 'ack', replyText: null },
-        ] : decisions.map(({ label, replyText }, index) => ({ id: `reply_${index}`, label, action: 'reply', replyText: replyText ?? label }))
+        const budgetStop = reason === 'continuation_budget_stopped'
+        const waiveBudget = budgetStop && extend
+        const content = `${title}${report}${(extend || budgetStop) && row.stage_note ? `\n最新进度：${row.stage_note}` : ''}`
+        const choices: AttentionCardOption[] = decisions.map(({ label, replyText }, index) =>
+          ({ id: `reply_${index}`, label, action: 'reply', replyText: replyText ?? label }))
+        if (extend) choices.push({ id: 'extend', label: waiveBudget ? CONTINUATION_DAILY_WAIVER_LABEL : '继续盯 5 轮', action: 'extend_continuation', replyText: null })
+        if (extend || budgetStop) choices.push({ id: 'ack', label: '我自己看', action: 'ack', replyText: null })
         const touchId = `touch_${randomUUID()}`
         const ref: AttentionCardRef = { kind: 'attention_card', touchId, loopId: loop.id as LoopId, moment: 'fire',
           options: choices, receipt: null, calmCount: 0, chained: false }
         const message = postAssistantMessage(tx, null, content, choices.length ? [ref] : [])
         insertTouch(tx.db, { id: touchId, at: now, loopId: loop.id, reasonCodes: [reason],
           posture: choices.length ? 'card' : 'quiet', moment: choices.length ? 'fire' : null, renderedBy: 'template',
-          meta: { title: loop.title, messageId: message.id, options: choices, surface: 'main', continuationCard: true } })
+          meta: { title: loop.title, messageId: message.id, options: choices, surface: 'main', continuationCard: true,
+            ...(waiveBudget ? { continuationBudgetWaiver: true } : {}) } })
         tx.db.prepare(`UPDATE loop_continuations SET status = 'escalated', stage_note = ?, next_run_at = NULL,
-          pending_digest = NULL, pending_summary = NULL, run_id = NULL, resume_touch_id = ? WHERE loop_id = ?`)
+          pending_digest = NULL, pending_summary = NULL, run_id = NULL, budget_waived = 0, resume_touch_id = ? WHERE loop_id = ?`)
           .run(row.stage_note ?? compactInboundText(report, 160), extend ? touchId : null, loop.id)
         tx.db.prepare(`UPDATE loops SET state = 'open', court = 'you', updated_at = ? WHERE id = ?`).run(now.toISOString(), loop.id)
         ledgerChanged(tx, reason, loop.id)
@@ -1895,20 +1904,25 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
       const runContinuation = (loop: LoopRow, row: ContinuationRow, runId: string, tokenBudget: number, started: Date,
         clock: () => Date, controller: AbortController, execute: NonNullable<AttentionBrainBridge['continueLoop']>) => Effect.gen(function* () {
         const deadline = Date.parse(row.deadline_at!)
-        const timeout = AbortSignal.timeout(Math.max(0, deadline - +started))
+        const stopAt = Math.min(deadline, +started + CONTINUATION_MAX_HOP_MS)
+        const remaining = stopAt - Math.max(+started, +clock())
+        const timeout = remaining > 0 ? AbortSignal.timeout(remaining) : AbortSignal.abort()
         const signal = AbortSignal.any([lifecycle.signal, controller.signal, timeout])
         let tokens = 0
         const reportUsage = (used: number) => { if (Number.isFinite(used)) tokens = Math.max(tokens, Math.ceil(used)) }
-        const result: ContinuationResult = yield* Effect.promise(() => settleContinuationExecution(signal, () => execute({
-          title: loop.title, prompt: row.prompt, previousSummary: row.last_summary,
-          evidence: row.pending_summary ?? '等待时间已到，请重新核实现状。',
-          hop: row.hops_used, maxHops: row.max_hops, tokenBudget, reportUsage,
-          checkProbe: async (binding, probeSignal) => {
-            const checked = await checkContinuationProbe(binding, clock(), probeSignal)
-            if (!checked.ok) throw new Error(`新探针试跑失败：${checked.reason}`)
-            return checked
-          },
-        }, signal)))
+        const result: ContinuationResult = yield* Effect.promise(() => settleContinuationExecution(signal, () => {
+          signal.throwIfAborted()
+          return execute({
+            title: loop.title, prompt: row.prompt, previousSummary: row.last_summary,
+            evidence: row.pending_summary ?? '等待时间已到，请重新核实现状。',
+            hop: row.hops_used, maxHops: row.max_hops, tokenBudget, reportUsage,
+            checkProbe: async (binding, probeSignal) => {
+              const checked = await checkContinuationProbe(binding, clock(), probeSignal)
+              if (!checked.ok) throw new Error(`新探针试跑失败：${checked.reason}`)
+              return checked
+            },
+          }, signal)
+        }))
         if (lifecycle.signal.aborted) return
         const current = yield* config
         const now = clock()
@@ -1926,7 +1940,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           if (settlement?.outcome === 'wait') db.prepare('UPDATE loop_continuations SET last_summary = ? WHERE loop_id = ?')
             .run(settlement.summary, loop.id)
           if (settlement?.outcome === 'done') {
-            db.prepare(`UPDATE loop_continuations SET status = 'done', run_id = NULL, stage_note = ? WHERE loop_id = ?`)
+            db.prepare(`UPDATE loop_continuations SET status = 'done', run_id = NULL, budget_waived = 0, stage_note = ? WHERE loop_id = ?`)
               .run(compactInboundText(settlement.report, 160), loop.id)
             db.prepare(`UPDATE loops SET state = 'closed', closed_by = 'evidence', closed_at = ?, close_note = ?,
               next_verify_at = NULL, updated_at = ? WHERE id = ?`).run(iso, settlement.report, iso, loop.id)
@@ -1939,24 +1953,33 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             return continuationNotice(tx, live, after, now,
               `需要你处理。${settlement.report}`, 'continuation_escalated', false, settlement.options)
           }
-          if (!settlement) {
-            if (timeout.aborted || +now >= deadline) {
-              return continuationNotice(tx, live, after, now, '的后台核实已达到总时长上限。', 'continuation_limit', true)
-            }
-            if (result.budgetExhausted) {
-              return continuationNotice(tx, live, after, now, '的后台核实已达到本轮或今日用量上限。', 'continuation_budget_stopped', true)
-            }
+          const timedOut = timeout.aborted || +now >= stopAt
+          if (timedOut && stopAt === deadline) {
+            return continuationNotice(tx, live, after, now, '的后台核实已达到总时长上限。', 'continuation_limit', true)
+          }
+          const hitTokenBudget = !settlement && (result.budgetExhausted || tokens >= tokenBudget)
+          const hitTokenFuse = hitTokenBudget && (tokens >= CONTINUATION_MAX_TOKENS || tokenBudget >= CONTINUATION_MAX_TOKENS)
+          if (timedOut || hitTokenFuse) {
+            const report = timedOut ? '的本轮后台核实耗时达到单轮安全上限，已熔断暂停。' : '的本轮后台核实调用量已达到单轮安全上限，已熔断暂停。'
+            return continuationNotice(tx, live, after, now, report, 'continuation_budget_stopped', false)
+          }
+          if ((settlement || hitTokenBudget) && continuationTokenBudget(db, now, current, latest) <= 0) {
+            return continuationNotice(tx, live, after, now, '的今日后台核实额度已用完。', 'continuation_budget_stopped', true)
+          }
+          if (!settlement && !hitTokenBudget) {
             return continuationNotice(tx, live, after, now,
               `的后台核实已中断。${result.failure ?? '本轮未提交结果。'}`, 'continuation_escalated', true)
-          }
-          if (timeout.aborted || +now >= deadline) {
-            return continuationNotice(tx, live, after, now, '的后台核实已达到总时长上限。', 'continuation_limit', true)
           }
           if (latest.hops_used >= latest.max_hops) {
             return continuationNotice(tx, live, after, now, `已跑完 ${latest.max_hops} 轮后台核实。`, 'continuation_limit', true)
           }
-          if (result.budgetExhausted || spentToday(db, now) >= current.dailyTokenCap || continuationSpentToday(db, now) >= current.continuationDailyCap) {
-            return continuationNotice(tx, live, after, now, '的今日后台核实额度已用完。', 'continuation_budget_stopped', true)
+          if (!settlement) {
+            // The launch budget ran out, but there's headroom now. Keep this attempt counted and retry on the next tick.
+            db.prepare(`UPDATE loop_continuations SET status = 'waiting', run_id = NULL, next_run_at = ?, pending_summary = ?
+              WHERE loop_id = ?`).run(iso, row.pending_summary, loop.id)
+            insertTouch(db, { at: now, loopId: loop.id, moment: null, posture: 'quiet', reasonCodes: ['continuation_waiting'] })
+            ledgerChanged(tx, 'continuation_waiting', loop.id)
+            return null
           }
           const checked = settlement.checkedProbe
           const nextRunAt = settlement.recheckAfterSeconds === undefined ? null : continuationRecheckAt(now, settlement.recheckAfterSeconds)
@@ -2007,8 +2030,7 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
           if (!pending) return { messages }
           const loop = readLoop(db, pending.loop_id)!
           const row = { ...pending, stage_note: pending.stage_note ?? (pending.pending_summary ? compactInboundText(pending.pending_summary, 160) : null) }
-          const tokens = Math.min(CONTINUATION_MAX_TOKENS, current.dailyTokenCap - spentToday(db, now),
-            current.continuationDailyCap - continuationSpentToday(db, now))
+          const tokens = continuationTokenBudget(db, now, current, row)
           if (row.hops_used >= row.max_hops || tokens <= 0 || !execute) {
             const stop: ContinuationStop = row.hops_used >= row.max_hops ? 'continuation_limit'
               : tokens <= 0 ? 'continuation_budget_stopped' : 'continuation_escalated'

@@ -36,8 +36,11 @@ export const LoopContinuation = Schema.Struct({
   startedAt: Schema.NullOr(Timestamp),
   nextCheckAt: Schema.NullOr(Timestamp),
   canExtend: Schema.Boolean,
+  extendKind: Schema.optionalKey(Schema.Literal('daily_budget_waiver')),
 })
 export type LoopContinuation = typeof LoopContinuation.Type
+
+export const CONTINUATION_DAILY_WAIVER_LABEL = '豁免今日上限并继续盯 5 轮'
 
 export const WorldFactImpact = Schema.Literals(['normal', 'global'])
 export type WorldFactImpact = typeof WorldFactImpact.Type
@@ -182,7 +185,7 @@ export const AttentionConfig = Schema.Struct({
   arrivalHour: AttentionHour,
   wrapHour: AttentionHour,
   prepDailyCap: AttentionPrepCap,
-  continuationDailyCap: Schema.optionalKey(AttentionContinuationCap),
+  continuationDailyCap: Schema.optionalKey(Schema.NullOr(AttentionContinuationCap)),
   staleReturnMinutes: Schema.optionalKey(AttentionStaleReturnMinutes),
   moments: AttentionMomentSwitches,
   /** One-click mute: every switchable moment holds back until then; fulfillment and fire still come. */
@@ -201,7 +204,7 @@ export const UpdateAttentionConfigInput = Schema.Struct({
   dailyQuota: Schema.optionalKey(AttentionDailyQuota),
   dailyTokenCap: Schema.optionalKey(AttentionTokenCap),
   prepDailyCap: Schema.optionalKey(AttentionPrepCap),
-  continuationDailyCap: Schema.optionalKey(AttentionContinuationCap),
+  continuationDailyCap: Schema.optionalKey(Schema.NullOr(AttentionContinuationCap)),
   staleReturnMinutes: Schema.optionalKey(AttentionStaleReturnMinutes),
   moments: Schema.optionalKey(Schema.Struct({
     arrival: Schema.optionalKey(LaneSwitchesPatch),
@@ -438,7 +441,7 @@ export const AttentionBudget = Schema.Struct({
   spentTokens: Schema.Int, tokenCap: Schema.Int, cardsToday: Schema.Int, dailyQuota: Schema.Int,
   /** Proactive Prep's share of `spentTokens` today and its own cap. */
   prepTokens: Schema.Int, prepCap: Schema.Int,
-  continuationTokens: Schema.optionalKey(Schema.Int), continuationCap: Schema.optionalKey(Schema.Int),
+  continuationTokens: Schema.optionalKey(Schema.Int), continuationCap: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 })
 export type AttentionBudget = typeof AttentionBudget.Type
 

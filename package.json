@@ -24,7 +24,7 @@
     "preview:web": "pnpm --filter @damiao/web build && pnpm --filter @damiao/web preview",
     "build": "pnpm --filter @damiao/web build",
     "typecheck": "pnpm -r typecheck",
-    "verify": "pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify",
+    "verify": "pnpm --filter @damiao/daemon test '../contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify",
     "launchd:plist": "pnpm --silent --filter @damiao/daemon launchd:plist"
   },
   "devDependencies": {
