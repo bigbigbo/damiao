@@ -18,7 +18,9 @@ import type {
   JsonValue,
   LiveActivitySnapshot,
   MessageId,
+  MessagePage,
   MessageReadReceipt,
+  PageQuery,
   RunSensorV2Input,
   ScheduleAction,
   SensorsListPayload,
@@ -546,11 +548,15 @@ export function useUpdateConnectorsConfig(api: ApiClient) {
 }
 
 export function useTimelineMessages(api: ApiClient, enabled: boolean) {
+  const queryClient = useQueryClient()
   const query = useInfiniteQuery({
     queryKey: queryKeys.timeline,
     initialPageParam: undefined as EventSeq | undefined,
-    queryFn: ({ pageParam, signal }) =>
-      Effect.runPromise(api.getMessages({ limit: 50, before: pageParam }, signal)),
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await Effect.runPromise(api.getMessages({ limit: 50, before: pageParam }, signal))
+      if (page.readReceipts?.length) upsertReadReceipts(queryClient, page.readReceipts)
+      return page
+    },
     getNextPageParam: (lastPage) => lastPage.nextBefore ?? undefined,
     enabled,
     staleTime: Infinity,
@@ -558,6 +564,33 @@ export function useTimelineMessages(api: ApiClient, enabled: boolean) {
 
   const messages = query.data ? flattenTimelinePages(query.data.pages) : []
   return { ...query, messages }
+}
+
+export function useConversationHistory(api: ApiClient, threadId: ThreadId | null, aroundSeq?: EventSeq) {
+  const query = useInfiniteQuery({
+    queryKey: ['conversationHistory', threadId, aroundSeq],
+    initialPageParam: { aroundSeq } as PageQuery,
+    queryFn: ({ pageParam, signal }): Promise<MessagePage> => {
+      const window = { ...pageParam, limit: 50 }
+      return Effect.runPromise(threadId ? api.getThread(threadId, window, signal) : api.getMessages(window, signal))
+    },
+    getPreviousPageParam: (page): PageQuery | undefined => page.nextBefore != null ? { before: page.nextBefore } : undefined,
+    getNextPageParam: (page): PageQuery | undefined => page.nextAfter != null ? { after: page.nextAfter } : undefined,
+    enabled: aroundSeq !== undefined,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  })
+  const messages = useMemo(() => query.data ? flattenTimelinePages(query.data.pages) : [], [query.data])
+  const readReceipts = useMemo(() => query.data?.pages.reduce<Record<string, MessageReadReceipt>>(
+    (acc, page) => mergeReadReceiptRecords(acc, page.readReceipts ?? []), {},
+  ) ?? EMPTY_READ_RECEIPTS, [query.data])
+  return {
+    ...query, messages, readReceipts,
+    anchorId: messages.find(({ seq }) => seq === aroundSeq)?.id,
+    fetchOlder: () => void query.fetchPreviousPage({ cancelRefetch: false }),
+    fetchNewer: () => void query.fetchNextPage({ cancelRefetch: false }),
+  }
 }
 
 export function useThreadMessages(api: ApiClient, threadId: ThreadId | null) {

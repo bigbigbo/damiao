@@ -1,6 +1,6 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { cn } from './cn.js'
 
 const backdrop = 'fixed inset-0 z-40 bg-[#1c1917]/20 backdrop-blur-[3px] dark:bg-black/60'
@@ -16,6 +16,7 @@ export interface ModalDialogProps {
   readonly title: string
   readonly description?: string
   readonly closeDisabled?: boolean
+  readonly initialFocus?: RefObject<HTMLElement | null>
   readonly children: ReactNode
   readonly className?: string
 }
@@ -26,6 +27,7 @@ export function ModalDialog({
   title,
   description,
   closeDisabled = false,
+  initialFocus,
   children,
   className,
 }: ModalDialogProps) {
@@ -67,6 +69,7 @@ export function ModalDialog({
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className={backdrop} />
         <BaseDialog.Popup
+          initialFocus={initialFocus}
           className={cn(
             modalLayout, popup,
             className,

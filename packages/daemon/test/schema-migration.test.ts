@@ -17,7 +17,7 @@ import { HerdrGateway, makeHerdrGateway } from '../src/platform/herdr-gateway.js
 import { DaemonConfig } from '../src/platform/config.js'
 import { SCHEMA_VERSION, SqliteStore, type Connection } from '../src/platform/sqlite-store.js'
 import {
-  migrateV16ToV17Sql, migrateV17ToV18Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql,
+  migrateV16ToV17Sql, migrateV17ToV18Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql, rollbackV23ToV21Sql,
   initialSchema, migrateV11ToV12Sql, migrateV12ToV13Sql, migrateV13ToV14Sql, migrateV14ToV15Sql, migrateV9ToV10Sql, rollbackV13ToV12Sql, rollbackV14ToV13Sql, rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, migrateV15ToV16Sql,
 } from '../src/platform/schema.js'
 import { schemaV5Sql } from './fixtures/schema-v5.js'
@@ -144,6 +144,7 @@ test('v19 source links backfill safely, match the fresh schema and survive a rol
   await initial.stop()
   const path = join(directory, 'damiao.db')
   const db = new Database(path)
+  db.exec(rollbackV23ToV21Sql)
   db.exec(rollbackV21ToV20Sql)
   db.exec(rollbackV20ToV19Sql)
   const v19Schema = schemaOf(db)
@@ -193,6 +194,7 @@ test('v19 source links backfill safely, match the fresh schema and survive a rol
   await assertLatest()
   await assertLatest()
   const rolledBack = new Database(path)
+  rolledBack.exec(rollbackV23ToV21Sql)
   rolledBack.exec(rollbackV21ToV20Sql)
   rolledBack.exec(rollbackV20ToV19Sql)
   rolledBack.close()
@@ -366,6 +368,7 @@ test('a v13 database rolls back to v12 with the documented SQL, keeping v12 data
   await upgraded.stop()
 
   const rolledBack = new Database(path)
+  rolledBack.exec(rollbackV23ToV21Sql)
   rolledBack.exec(rollbackV21ToV20Sql)
   rolledBack.exec(rollbackV20ToV19Sql)
   rolledBack.exec(rollbackV19ToV18Sql)
@@ -463,6 +466,7 @@ test('a v13 database upgrades to the v14 attention ledger and rolls back to v13 
   await upgraded.stop()
 
   const rolledBack = new Database(path)
+  rolledBack.exec(rollbackV23ToV21Sql)
   rolledBack.exec(rollbackV21ToV20Sql)
   rolledBack.exec(rollbackV20ToV19Sql)
   rolledBack.exec(rollbackV19ToV18Sql)
@@ -519,6 +523,7 @@ test('a v14 database retires completed watches and preserves their workers acros
   await upgraded.stop()
   const rolledBack = new Database(join(directory, 'damiao.db'))
   try {
+    rolledBack.exec(rollbackV23ToV21Sql)
     rolledBack.exec(rollbackV21ToV20Sql)
     rolledBack.exec(rollbackV20ToV19Sql)
     rolledBack.exec(rollbackV19ToV18Sql)
@@ -583,6 +588,7 @@ test('v17 to v18 migration matches a fresh database and rolls back without losin
     assert.throws(() => event.run('worker:needs_input:blocked:7:2', at(1)), { code: 'SQLITE_CONSTRAINT_UNIQUE' })
     rolledBack.prepare("UPDATE herdr_workers SET session_id = 'session', question_message_id = 'question'").run()
     assert.deepEqual(rolledBack.pragma('foreign_key_check'), [])
+    rolledBack.exec(rollbackV23ToV21Sql)
     rolledBack.exec(rollbackV21ToV20Sql)
     rolledBack.exec(rollbackV20ToV19Sql)
     rolledBack.exec(rollbackV19ToV18Sql)
@@ -601,6 +607,7 @@ test('v17 to v18 migration matches a fresh database and rolls back without losin
   await reopened.stop()
   const interruptedRollback = new Database(path)
   try {
+    interruptedRollback.exec(rollbackV23ToV21Sql)
     interruptedRollback.exec(rollbackV21ToV20Sql)
     interruptedRollback.exec(rollbackV20ToV19Sql)
     interruptedRollback.exec(rollbackV19ToV18Sql)
@@ -722,6 +729,7 @@ test('v18 to v19 migrates active legacy watches and orphan targets, keeps the qu
   await upgraded.stop()
   const rolledBack = new Database(path)
   try {
+    rolledBack.exec(rollbackV23ToV21Sql)
     rolledBack.exec(rollbackV21ToV20Sql)
     rolledBack.exec(rollbackV20ToV19Sql)
     rolledBack.exec(rollbackV19ToV18Sql)
@@ -784,6 +792,7 @@ test('v20 upgrades cleanly to v21 loop_continuations, enforces constraints, and 
   await initial.stop()
   const path = join(directory, 'damiao.db')
   const legacy = new Database(path)
+  legacy.exec(rollbackV23ToV21Sql)
   legacy.exec(rollbackV21ToV20Sql)
   const v20Schema = schemaOf(legacy)
   assert.equal(legacy.pragma('user_version', { simple: true }), 20)
@@ -815,6 +824,7 @@ test('v20 upgrades cleanly to v21 loop_continuations, enforces constraints, and 
 
   const rolledBack = new Database(path)
   try {
+    rolledBack.exec(rollbackV23ToV21Sql)
     rolledBack.exec(rollbackV21ToV20Sql)
     assert.equal(rolledBack.pragma('user_version', { simple: true }), 20)
     assert.equal(rolledBack.pragma('integrity_check', { simple: true }), 'ok')

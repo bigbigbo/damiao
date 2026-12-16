@@ -1,6 +1,7 @@
 import {
   ConflictError, NotFoundError,
   type AdvanceLastSeen, type AnswerDecision, type Bootstrap, type Command, type CreateDecision, type CreateMessage, type CreateThread,
+  type ConversationSearchInput, type ConversationSearchResult,
   type Decision, type DecisionId, type DomainError, type EventSeq, type LastSeen,
   type Message, type MessageId, type MessagePage, type MessageReadReceipt, type MessageResult, type PageQuery,
   type RenameThread, type Thread, type ThreadId, type ThreadPage, type ThreadStatus,
@@ -13,6 +14,7 @@ type Result<Value> = Effect.Effect<Value, DomainError>
 export class Conversation extends Context.Service<Conversation, {
   bootstrap(query: PageQuery): Result<Bootstrap>
   messages(query: PageQuery): Result<MessagePage>
+  search(input: ConversationSearchInput): Result<ConversationSearchResult>
   messageBookmarkSource(id: MessageId): Result<{ message: Message; threadTitle: string | null }>
   postMessage(input: CreateMessage): Result<MessageResult>
   threads(status?: ThreadStatus): Result<Thread[]>

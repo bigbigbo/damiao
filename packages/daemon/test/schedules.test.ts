@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql } from '../src/platform/schema.js'
+import { rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql, rollbackV23ToV21Sql } from '../src/platform/schema.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -183,6 +183,8 @@ test('upgrading a v9 database preserves an existing weekly row and its next fire
   await app.stop()
   const db = new Database(join(directory, 'damiao.db'))
   try {
+    db.exec(rollbackV23ToV21Sql)
+    db.exec(rollbackV21ToV20Sql)
     db.exec(rollbackV20ToV19Sql)
     db.exec(rollbackV19ToV18Sql)
     db.exec(rollbackV18ToV17Sql)
@@ -985,6 +987,8 @@ test('v9 upgrades legacy reminders once, preserves Markdown and does not replay 
   await writeFile(focusPath, markdown)
   const legacyDb = new Database(join(directory, 'damiao.db'))
   try {
+    legacyDb.exec(rollbackV23ToV21Sql)
+    legacyDb.exec(rollbackV21ToV20Sql)
     legacyDb.exec(rollbackV20ToV19Sql)
     legacyDb.exec(rollbackV19ToV18Sql)
     legacyDb.exec(rollbackV18ToV17Sql)

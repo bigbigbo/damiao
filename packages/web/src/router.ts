@@ -15,18 +15,25 @@ const libraryPath = '/library'
 const appPath = '/apps/$appId'
 
 type WorkspaceCanvas =
-  | { readonly layout: 'mainOnly' | 'focusView' }
-  | { readonly layout: 'focusedThread'; readonly threadId: string }
+  | { readonly layout: 'mainOnly'; readonly aroundSeq?: number }
+  | { readonly layout: 'focusView' }
+  | { readonly layout: 'focusedThread'; readonly threadId: string; readonly aroundSeq?: number }
   | { readonly layout: 'libraryView'; readonly assetId: string | null }
   | { readonly layout: 'miniAppFull' | 'mainWithMiniApp'; readonly appId: string }
 
 export type WorkspaceLayoutState = WorkspaceCanvas['layout']
 
+function conversationAnchor({ aroundSeq }: Record<string, unknown>): { aroundSeq?: number } {
+  return typeof aroundSeq === 'number' && Number.isSafeInteger(aroundSeq) && aroundSeq > 0
+    ? { aroundSeq }
+    : {}
+}
+
 export function getWorkspaceCanvas(state: RouterState): WorkspaceCanvas {
   const match = state.matches.at(-1)
   switch (match?.routeId) {
     case threadPath:
-      return { layout: 'focusedThread', threadId: match.params.threadId }
+      return { layout: 'focusedThread', threadId: match.params.threadId, ...conversationAnchor(match.search) }
     case focusPath:
       return { layout: 'focusView' }
     case libraryPath:
@@ -34,14 +41,14 @@ export function getWorkspaceCanvas(state: RouterState): WorkspaceCanvas {
     case appPath:
       return { layout: match.search.split === 1 ? 'mainWithMiniApp' : 'miniAppFull', appId: match.params.appId }
     default:
-      return { layout: 'mainOnly' }
+      return { layout: 'mainOnly', ...conversationAnchor(match?.search ?? {}) }
   }
 }
 
 export function createWorkspaceRouter(component: RouteComponent, history: RouterHistory = createBrowserHistory()) {
   const root = createRootRoute({ component })
-  const main = createRoute({ getParentRoute: () => root, path: '/' })
-  const thread = createRoute({ getParentRoute: () => root, path: threadPath })
+  const main = createRoute({ getParentRoute: () => root, path: '/', validateSearch: conversationAnchor })
+  const thread = createRoute({ getParentRoute: () => root, path: threadPath, validateSearch: conversationAnchor })
   const focus = createRoute({ getParentRoute: () => root, path: focusPath })
   const library = createRoute({
     getParentRoute: () => root,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type Bootstrap, type Message, type Thread } from '@damiao/contracts'
+import { EventSeq, MessageId, ThreadId, type Bootstrap, type ConversationSearchHit, type Message, type Thread } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { queryKeys } from '../src/queries/keys.js'
@@ -117,6 +117,325 @@ async function mountWorkspace(
     get client() { return client }, get history() { return history },
   }
 }
+
+test('search debounce, scopes and keyboard activation open archived history from real focus', async (context) => {
+  const message = (seq: number, threadId: ThreadId | null): Message => ({
+    id: MessageId.make(`search-${seq}`), seq: EventSeq.make(seq), threadId,
+    role: threadId ? 'system' : 'assistant', content: `第 ${seq} 条压测记录`, refs: [], version: 1, createdAt: active.updatedAt,
+  })
+  const hit = (seq: number, thread: Thread | null): ConversationSearchHit => ({
+    kind: 'message', isMain: !thread, threadId: thread?.id ?? null, title: thread?.title ?? null,
+    status: thread?.status ?? 'open', messageId: message(seq, thread?.id ?? null).id,
+    seq: EventSeq.make(seq), role: thread ? 'system' : 'assistant', timestamp: active.updatedAt,
+    snippet: [{ text: '这条', match: false }, { text: '压测', match: true }, { text: '记录', match: false }],
+  })
+  const mainHit = hit(11, null)
+  const archivedHit = hit(31, archived)
+  const localCalls: object[] = []
+  const aiCalls: object[] = []
+  const aiResult = Promise.withResolvers<Response>()
+  const historyCalls: string[] = []
+  const centered: string[] = []
+  const pulsed: string[] = []
+  const workspace = await mountWorkspace(context, ['/'], (url, init) => {
+    if (url.pathname === '/v1/conversations/search') {
+      const body = JSON.parse(String(init.body))
+      localCalls.push(body)
+      return Response.json({ hits: 'threadId' in body ? [mainHit] : [mainHit, archivedHit] })
+    }
+    if (url.pathname === '/v1/conversations/search/ai') {
+      aiCalls.push(JSON.parse(String(init.body)))
+      return aiResult.promise
+    }
+    if (url.pathname === '/v1/threads' && url.searchParams.get('status') === 'closed') return Response.json([archived])
+    if (url.pathname === `/v1${archivePath}`) {
+      historyCalls.push(url.search)
+      const page = (seqs: number[], nextBefore: number | null, nextAfter?: number | null) => Response.json({
+        thread: archived, messages: seqs.map((seq) => message(seq, archived.id)), nextBefore, nextAfter,
+      })
+      if (url.searchParams.has('aroundSeq')) return page([30, 31, 32], 30, 32)
+      if (url.searchParams.has('before')) return page([28, 29], null)
+      if (url.searchParams.has('after')) return page([33, 34], null, null)
+      return page([90], null)
+    }
+    if (url.pathname === '/v1/messages' && url.searchParams.has('aroundSeq')) {
+      historyCalls.push(url.search)
+      return Response.json({ messages: [message(11, null)], nextBefore: 11, nextAfter: null })
+    }
+    if (url.pathname === '/v1/messages' && url.searchParams.get('before') === '11') {
+      const readMessage = { ...message(10, null), role: 'user' }
+      return Response.json({
+        messages: [readMessage], nextBefore: null, readReceipts: [{
+          messageId: readMessage.id, threadId: null, mode: 'acknowledged', readAt: active.updatedAt, note: '历史回执',
+        }],
+      })
+    }
+  }, true, ({ window, setDesktop }) => {
+    setDesktop(true)
+    window.HTMLElement.prototype.scrollIntoView = function (options) {
+      if (typeof options === 'object' && options.block === 'center') centered.push(this.id)
+    }
+    window.HTMLElement.prototype.animate = function () {
+      pulsed.push(this.id)
+      return { cancel() {} } as Animation
+    }
+  })
+  const { act, until, query, click, window, history } = workspace
+  const button = (text: string) => [...window.document.querySelectorAll('button')].find((element) => element.textContent?.trim() === text)
+  const keyboard = (target: EventTarget, name: string, args?: KeyboardEventInit) => act(() => {
+    const defaultAllowed = target.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...args }))
+    // jsdom does not synthesize the native button click for Enter.
+    if (defaultAllowed && name === 'Enter' && target instanceof window.HTMLButtonElement) target.click()
+  })
+  const focusedKey = (name: string, args?: KeyboardEventInit) => keyboard(window.document.activeElement!, name, args)
+  const setSearch = (value: string) => act(() => {
+    const input = query<HTMLInputElement>('[role="combobox"][aria-label="搜索关键词"]')!
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  const searchInput = () => query<HTMLInputElement>('input[aria-label="搜索关键词"]')!
+  await until(() => query('button[aria-keyshortcuts="Meta+K Control+K"]'))
+  await click('button[aria-keyshortcuts="Meta+K Control+K"]')
+  await until(() => window.document.activeElement === searchInput())
+  await focusedKey('Escape')
+  await until(() => !searchInput())
+
+  await keyboard(window, 'k', { ctrlKey: true })
+  await until(searchInput)
+  await setSearch('压')
+  await setSearch('压测')
+  assert.deepEqual(localCalls, [])
+  await until(() => query('[role="option"] mark')?.textContent === '压测')
+  assert.deepEqual(localCalls, [{ query: '压测' }])
+  assert.deepEqual(aiCalls, [])
+
+  await act(() => button('当前会话')!.click())
+  await until(() => localCalls.length === 2)
+  assert.deepEqual(localCalls[1], { query: '压测', threadId: null })
+  await until(() => window.document.querySelectorAll('[role="option"]').length === 1)
+  await act(() => button('全部会话')!.click())
+  await until(() => window.document.querySelectorAll('[role="option"]').length === 2)
+  await act(() => button('AI 帮找')!.focus())
+  assert.equal(window.document.activeElement, button('AI 帮找'))
+  await focusedKey('Enter')
+  await until(() => button('AI 查找中…')?.disabled)
+  assert.equal(window.document.activeElement, searchInput())
+  assert.deepEqual(aiCalls, [{ query: '压测' }])
+  await act(() => aiResult.resolve(Response.json({
+    hits: [{ hit: mainHit, explanation: null }, { hit: archivedHit, explanation: '相关片段提到「压测」。' }],
+    notice: null,
+  })))
+  await until(() => query('[role="listbox"]')?.textContent?.includes('相关片段提到'))
+  await focusedKey('ArrowDown')
+  assert.match(query('[role="option"][aria-selected="true"]')?.textContent ?? '', /已归档/)
+  await focusedKey('Enter', { isComposing: true })
+  assert.equal(history.location.href, '/')
+  await focusedKey('ArrowUp')
+  assert.match(query('[role="option"][aria-selected="true"]')?.textContent ?? '', /主对话/)
+  await focusedKey('ArrowDown')
+  await focusedKey('Enter')
+  await until(() => query('#message-search-31'))
+  assert.equal(history.location.href, `${archivePath}?aroundSeq=31`)
+  assert.ok(query('[data-testid="thread-readonly-banner"]'))
+  assert.equal(query('[data-testid="thread-composer"]'), null)
+  assert.equal(query('#message-search-90'), null)
+  assert.deepEqual(centered, ['message-search-31'])
+  assert.deepEqual(pulsed, centered)
+  await act(() => button('加载更早回复')!.click())
+  await until(() => query('#message-search-28'))
+  await act(() => button('加载更新消息')!.click())
+  await until(() => query('#message-search-34'))
+  assert.ok(query('#message-search-31'))
+  assert.equal(centered.length, 1, 'pagination must leave the selected scroll position alone')
+  assert.ok(historyCalls.some((params) => new URLSearchParams(params).get('before') === '30'))
+  assert.ok(historyCalls.some((params) => new URLSearchParams(params).get('after') === '32'))
+  await act(() => button('回到最新')!.click())
+  await until(() => query('#message-search-90'))
+  assert.equal(history.location.href, archivePath)
+  assert.equal(query('#message-search-31'), null)
+  assert.ok(query('[data-testid="thread-readonly-banner"]'))
+
+  await keyboard(window, 'k', { metaKey: true })
+  await until(searchInput)
+  await setSearch('压测')
+  await until(() => query('[role="option"][aria-selected="true"]'))
+  await focusedKey('Enter')
+  await until(() => query('#message-search-11'))
+  assert.equal(history.location.href, '/?aroundSeq=11')
+  assert.deepEqual(centered, ['message-search-31', 'message-search-11'])
+  await act(() => button('加载更早消息')!.click())
+  await until(() => query('[data-testid="message-read-receipt-search-10"]')?.textContent?.includes('历史回执'))
+  assert.equal(query('[data-testid="message-sent-status-search-10"]'), null)
+  await act(() => button('回到最新')!.click())
+  await until(() => query('[data-testid="main-composer"]'))
+  assert.equal(history.location.href, '/')
+})
+
+test('pending AI searches abort on browser back, query edits, scope changes and dialog close', async (context) => {
+  const requests: { body: unknown; signal: AbortSignal; result: ReturnType<typeof Promise.withResolvers<Response>> }[] = []
+  const hit = {
+    kind: 'thread', field: 'title', isMain: false, threadId: active.id, title: active.title,
+    status: 'open', timestamp: active.updatedAt, snippet: [{ text: 'local result', match: true }],
+  } satisfies ConversationSearchHit
+  const { act, click, query, until, window, history } = await mountWorkspace(context, ['/', activePath], (url, init) => {
+    if (url.pathname === '/v1/conversations/search') return Response.json({ hits: [hit] })
+    if (url.pathname === '/v1/conversations/search/ai') {
+      const result = Promise.withResolvers<Response>()
+      requests.push({ body: JSON.parse(String(init.body)), signal: init.signal!, result })
+      return result.promise
+    }
+  }, true, ({ setDesktop }) => setDesktop(true))
+  const button = (text: string) => [...window.document.querySelectorAll('button')].find((item) => item.textContent?.trim() === text)
+  const press = (text: string) => act(() => {
+    assert.ok(button(text), text)
+    button(text)!.click()
+  })
+  const setSearch = (value: string) => act(() => {
+    const input = query<HTMLInputElement>('[role="combobox"]')!
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  const ai = async (count: number, body: unknown) => {
+    await press('AI 帮找')
+    await until(() => requests.length === count)
+    assert.deepEqual(requests[count - 1]!.body, body)
+  }
+  const reply = (index: number, notice: string | null) => act(() => requests[index]!.result.resolve(Response.json({ hits: [], notice })))
+
+  await until(() => query('[data-testid="thread-panel"]'))
+  await click('button[aria-keyshortcuts="Meta+K Control+K"]')
+  await until(() => query('[role="combobox"]'))
+  await setSearch('first')
+  await press('当前会话')
+  await ai(1, { query: 'first', threadId: active.id })
+  await act(() => history.back())
+  await until(() => requests[0]!.signal.aborted && history.location.href === '/')
+  await ai(2, { query: 'first', threadId: null })
+  await reply(0, 'old route')
+  assert.ok(button('AI 查找中…')?.disabled)
+
+  await setSearch('second')
+  assert.ok(requests[1]!.signal.aborted)
+  await ai(3, { query: 'second', threadId: null })
+  await press('全部会话')
+  assert.ok(requests[2]!.signal.aborted)
+  await ai(4, { query: 'second' })
+  await reply(1, 'old query')
+  await reply(2, 'old scope')
+  assert.doesNotMatch(query('[role="dialog"]')?.textContent ?? '', /old route|old query|old scope/)
+  assert.ok(button('AI 查找中…')?.disabled)
+  await reply(3, null)
+  await until(() => query('[role="option"]')?.textContent?.includes('local result') && button('AI 帮找'))
+  assert.match(query('[role="dialog"]')?.textContent ?? '', /已保留本地搜索结果/)
+
+  await ai(5, { query: 'second' })
+  await click('[role="dialog"] button[aria-label="关闭"]')
+  await until(() => requests[4]!.signal.aborted && !query('[role="combobox"]'))
+  await reply(4, 'closed dialog')
+})
+
+test('sidebar labels the search shortcut by platform, and title and summary hits open side-chat routes', async (context) => {
+  const metadata = (thread: Thread, field: 'title' | 'summary'): ConversationSearchHit => ({
+    kind: 'thread', field, isMain: false, threadId: thread.id, title: thread.title,
+    status: thread.status, timestamp: thread.updatedAt, snippet: [{ text: `${field} match`, match: true }],
+  })
+  const workspace = await mountWorkspace(context, ['/'], (url) => {
+    if (url.pathname === '/v1/conversations/search') return Response.json({ hits: [metadata(active, 'title'), metadata(archived, 'summary')] })
+    if (url.pathname === `/v1${archivePath}`) return threadPage(archived)
+    if (url.pathname === '/v1/threads' && url.searchParams.get('status') === 'closed') return Response.json([archived])
+  }, true, ({ window, setDesktop }) => {
+    setDesktop(true)
+    Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel', configurable: true })
+  })
+  const { act, click, query, until, window } = workspace
+  const shortcut = 'button[aria-keyshortcuts="Meta+K Control+K"]'
+  assert.equal(query(`${shortcut} kbd`)?.textContent, '⌘K')
+  const pick = async (index: number) => {
+    await click(shortcut)
+    await until(() => query('[role="combobox"]'))
+    await act(() => {
+      const input = query<HTMLInputElement>('[role="combobox"]')!
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'match')
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    await until(() => window.document.querySelectorAll('[role="option"]').length === 2)
+    await click(`[role="option"]:nth-child(${index})`)
+  }
+  await pick(1)
+  await until(() => workspace.history.location.href === activePath && query('[data-testid="thread-composer"]'))
+  await pick(2)
+  await until(() => workspace.history.location.href === archivePath && query('[data-testid="thread-readonly-banner"]'))
+
+  Object.defineProperty(window.navigator, 'platform', { value: 'Win32' })
+  await workspace.render(['/'])
+  await until(() => query(`${shortcut} kbd`)?.textContent === 'Ctrl+K')
+})
+
+test('thread.closed during historical pagination keeps the side-chat anchor, scroll and read-only state', async (context) => {
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+  let isClosed = false
+  let olderRequested = false
+  const older = Promise.withResolvers<Response>()
+  const archiveList = Promise.withResolvers<Response>()
+  const closed = { ...active, status: 'closed', version: 2 } satisfies Thread
+  const centered: string[] = []
+  const historicalPage = (seq: number, nextBefore: number | null) => Response.json({
+    thread: active, nextBefore, nextAfter: null, messages: [{
+      id: `history-${seq}`, seq, threadId: active.id, role: 'assistant', content: `history ${seq}`,
+      refs: [], version: 1, createdAt: active.updatedAt,
+    }],
+  })
+  const anchoredPath = `${activePath}?aroundSeq=6`
+  const { act, click, query, until, history, window } = await mountWorkspace(context, [anchoredPath], (url, init) => {
+    if (url.pathname === '/v1/events/stream') return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller
+        init.signal?.addEventListener('abort', () => controller.close(), { once: true })
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } })
+    if (url.pathname === '/v1/threads' && isClosed) return url.searchParams.get('status') === 'closed'
+      ? archiveList.promise : Response.json([])
+    if (url.pathname === `/v1${activePath}`) {
+      if (url.searchParams.has('aroundSeq')) return historicalPage(6, 6)
+      if (url.searchParams.has('before')) {
+        olderRequested = true
+        return older.promise
+      }
+      if (isClosed) return threadPage(closed)
+    }
+  }, true, ({ window, setDesktop }) => {
+    setDesktop(true)
+    window.HTMLElement.prototype.scrollIntoView = function (options) {
+      if (typeof options === 'object' && options.block === 'center') centered.push(this.id)
+    }
+  })
+  const scrollSelector = '[data-testid="thread-timeline-scroll"]'
+  await until(() => stream && query('#message-history-6'))
+  const scroller = query(scrollSelector)!
+  await act(() => { scroller.scrollTop = 137 })
+  const earlier = [...window.document.querySelectorAll('button')].find((button) => button.textContent?.includes('加载更早回复'))!
+  await act(() => earlier.click())
+  await until(() => olderRequested)
+  await act(() => {
+    isClosed = true
+    const event = { seq: 9, type: 'thread.closed', entityId: active.id, version: 2, summary: {}, createdAt: active.updatedAt }
+    stream!.enqueue(new TextEncoder().encode(`id: 9\ndata: ${JSON.stringify(event)}\n\n`))
+  })
+  await until(() => query('[data-testid="thread-readonly-banner"]'))
+  assert.equal(history.location.href, anchoredPath)
+  assert.equal(query(scrollSelector), scroller)
+  assert.equal(scroller.scrollTop, 137)
+  await act(() => {
+    archiveList.resolve(Response.json([closed]))
+    older.resolve(historicalPage(5, null))
+  })
+  await until(() => query('#message-history-5'))
+  assert.equal(history.location.href, anchoredPath)
+  assert.ok(query('#message-history-6'))
+  assert.equal(query('[data-testid="thread-composer"]'), null)
+  assert.equal(scroller.scrollTop, 137)
+  assert.deepEqual(centered, ['message-history-6'])
+})
 
 test('a direct sidechat URL survives TokenGate, bootstrap and reload with its draft and read cursor', async (context) => {
   const boot = Promise.withResolvers<void>()

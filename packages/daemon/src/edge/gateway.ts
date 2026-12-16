@@ -6,6 +6,7 @@ import { JudgeTestInput } from '@damiao/contracts'
 import {
   AdvanceLastSeen, AttentionLogLimit, AmbientConnectorSource, AnswerDecision, AssistantSoul, CaptureLoopInput, Command, ComposioManagedAccount, ConflictError, JudgeModelConfig,
   ConnectorSyncRunInput, CreateMessage, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
+  ConversationSearchInput,
   GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, LoopId, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
   ReactAttentionTouchInput, RescueAttentionInboundInput, RenameThread, ReportPresenceInput, RunSensorV2Input, ScheduleCommand, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
   ThreadId, ThreadListQuery, AttentionOnboardingConsent, AttentionRuleInput, ConfirmOnboardingInput, UpdateAttentionHabitInput, UpdateAttentionConfigInput, UpdateAttentionLoopInput, UpdateBrainModelConfig, UpdateCapabilities, UpdateConnectorsConfig, UpdateConnectorV2Input,
@@ -26,6 +27,7 @@ import {
   AmbientConnectorError, AmbientContextService, AmbientReadOnlyViolationError, SensorReadOnlyViolationError,
 } from '../contexts/connectors/index.js'
 import { Conversation } from '../contexts/conversation/domain.js'
+import { aiConversationSearch } from '../contexts/conversation/ai-search.js'
 import {
   GITHUB_INBOX_APP_ID, githubInboxBundle, githubInboxBundleChecks, MiniAppError, MiniAppHost, validateMiniAppBundle,
 } from '../contexts/mini-app/index.js'
@@ -277,6 +279,17 @@ export function createGateway(
   )))
   app.get('/messages', async (context) => context.json(await runtime.runPromise(
     pageQuery(context.req.query()).pipe(Effect.flatMap((query) => Conversation.use((service) => service.messages(query)))),
+  )))
+  app.post('/conversations/search', async (context) => context.json(await runtime.runPromise(
+    jsonBody(context, ConversationSearchInput, true).pipe(
+      Effect.flatMap((input) => Conversation.use((service) => service.search(input))),
+    ), { signal: context.req.raw.signal },
+  )))
+  app.post('/conversations/search/ai', async (context) => context.json(await runtime.runPromise(
+    jsonBody(context, ConversationSearchInput, true).pipe(Effect.flatMap((input) =>
+      brain ? brain.searchConversations(input, context.req.raw.signal)
+        : Conversation.use((service) => aiConversationSearch(input, service.search, undefined, context.req.raw.signal)),
+    )),
   )))
   app.post('/messages', async (context) => context.json(await runtime.runPromise(
     jsonBody(context, CreateMessage).pipe(Effect.flatMap((input) => Conversation.use((service) => service.postMessage(input)))),

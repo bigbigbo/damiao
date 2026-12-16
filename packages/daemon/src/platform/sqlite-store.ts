@@ -24,6 +24,8 @@ import {
   migrateV18ToV19Sql,
   backfillV20LoopSourceUrlsSql,
   migrateV20ToV21Sql,
+  migrateV21ToV23Sql,
+  migrateV22ToV23Sql,
   migrateV5ToV6Sql,
   migrateV6ToV7Sql,
   migrateV7ToV8Sql,
@@ -48,7 +50,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 21
+export const SCHEMA_VERSION = 23
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -151,6 +153,10 @@ function openDatabase(path: string, directory: string) {
     db.pragma('journal_mode = WAL')
     const version = db.pragma('user_version', { simple: true })
     const legacyReminders = [0, 5, 6, 7, 8].includes(Number(version)) ? readLegacyFocusReminders(directory) : []
+    const finishSearchMigration = () => {
+      db.exec(version === 22 ? migrateV22ToV23Sql : migrateV21ToV23Sql)
+      db.pragma(`user_version = ${SCHEMA_VERSION}`)
+    }
     const finishMigration = () => {
       if (version !== 19) db.exec(migrateV18ToV19Sql)
       // SQLite has no ADD COLUMN IF NOT EXISTS; keep the version step retryable.
@@ -168,7 +174,7 @@ function openDatabase(path: string, directory: string) {
       if (violations.length) {
         throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
       }
-      db.pragma(`user_version = ${SCHEMA_VERSION}`)
+      finishSearchMigration()
     }
     if (version !== SCHEMA_VERSION) db.pragma('foreign_keys = OFF')
     if (version === 0) {
@@ -254,10 +260,11 @@ function openDatabase(path: string, directory: string) {
       }).immediate()
     } else if (version === 18 || version === 19) {
       db.transaction(finishMigration).immediate()
-    } else if (version === 20) {
+    } else if (version === 20 || version === 21 || version === 22) {
       db.transaction(() => {
-        db.exec(migrateV20ToV21Sql)
-        db.pragma(`user_version = ${SCHEMA_VERSION}`)
+        if (db.pragma('user_version', { simple: true }) === SCHEMA_VERSION) return
+        if (version === 20) db.exec(migrateV20ToV21Sql)
+        finishSearchMigration()
       }).immediate()
     } else if (version !== SCHEMA_VERSION) {
       throw new Error(`Unsupported database schema version: ${version}`)

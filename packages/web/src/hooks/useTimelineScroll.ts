@@ -1,5 +1,5 @@
 import type { Message } from '@damiao/contracts'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export const DEFAULT_SCROLL_TO_LATEST_THRESHOLD_PX = 160
 
@@ -8,6 +8,9 @@ export interface UseTimelineScrollOptions {
   readonly messages: ReadonlyArray<Pick<Message, 'seq' | 'role'>>
   readonly streamingCount: number
   readonly thresholdPx?: number
+  readonly browsingHistory?: boolean
+  readonly anchorId?: string
+  readonly jumpVersion?: number
 }
 
 function prefersReducedMotion(): boolean {
@@ -25,11 +28,15 @@ export function useTimelineScroll({
   messages,
   streamingCount,
   thresholdPx = DEFAULT_SCROLL_TO_LATEST_THRESHOLD_PX,
+  browsingHistory = false,
+  anchorId,
+  jumpVersion,
 }: UseTimelineScrollOptions) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
-  const lastLaneKeyRef = useRef<string>(laneKey)
+  const scrollLane = browsingHistory ? `${laneKey}:history` : laneKey
+  const lastLaneKeyRef = useRef(scrollLane)
   const lastSeqRef = useRef<number>(0)
   const lastStreamingCountRef = useRef<number>(streamingCount)
   const isScrolledUpRef = useRef<boolean>(false)
@@ -49,7 +56,7 @@ export function useTimelineScroll({
 
   const syncScrollState = useCallback(() => {
     const element = scrollRef.current
-    if (!element) return
+    if (!element || browsingHistory) return
 
     const currentTop = element.scrollTop
     const distance = getDistanceFromBottom(element)
@@ -79,7 +86,7 @@ export function useTimelineScroll({
     if (!scrolledUp) {
       setUnreadCount(0)
     }
-  }, [clearJumpTimer, thresholdPx])
+  }, [browsingHistory, clearJumpTimer, thresholdPx])
 
   const performScrollToBottom = useCallback((behavior: ScrollBehavior, trackSmoothJump: boolean) => {
     const resolvedBehavior: ScrollBehavior = behavior === 'smooth' && prefersReducedMotion() ? 'auto' : behavior
@@ -122,8 +129,8 @@ export function useTimelineScroll({
   const latestRole = messages.at(-1)?.role
 
   useEffect(() => {
-    if (lastLaneKeyRef.current !== laneKey) {
-      lastLaneKeyRef.current = laneKey
+    if (lastLaneKeyRef.current !== scrollLane) {
+      lastLaneKeyRef.current = scrollLane
       lastSeqRef.current = 0
       lastStreamingCountRef.current = streamingCount
       isScrolledUpRef.current = false
@@ -132,6 +139,7 @@ export function useTimelineScroll({
       setShowJumpButton(false)
       setUnreadCount(0)
     }
+    if (browsingHistory) return
 
     const previousSeq = lastSeqRef.current
     if (latestSeq > previousSeq) {
@@ -151,7 +159,19 @@ export function useTimelineScroll({
     }
 
     lastStreamingCountRef.current = streamingCount
-  }, [clearJumpTimer, laneKey, latestRole, latestSeq, messages, performScrollToBottom, streamingCount])
+  }, [browsingHistory, clearJumpTimer, scrollLane, latestRole, latestSeq, messages, performScrollToBottom, streamingCount])
+
+  useLayoutEffect(() => {
+    if (!anchorId) return
+    const target = document.getElementById(`message-${anchorId}`)
+    if (!target || !scrollRef.current?.contains(target)) return
+    target.scrollIntoView?.({ block: 'center', behavior: 'instant' })
+    const visible = { outline: '2px solid var(--damiao-focus-color)', outlineOffset: '4px' }
+    const animation = target.animate?.([
+      visible, prefersReducedMotion() ? visible : { outline: '2px solid transparent', outlineOffset: '4px' },
+    ], { duration: 1200 })
+    return () => animation?.cancel()
+  }, [anchorId, jumpVersion])
 
   useEffect(() => {
     const scrollElement = scrollRef.current
