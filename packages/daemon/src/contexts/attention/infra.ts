@@ -1958,19 +1958,28 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
             return continuationNotice(tx, live, after, now, '的后台核实已达到总时长上限。', 'continuation_limit', true)
           }
           const hitTokenBudget = !settlement && (result.budgetExhausted || tokens >= tokenBudget)
-          if ((settlement || hitTokenBudget || timedOut) && continuationTokenBudget(db, now, current, latest) <= 0) {
-            return continuationNotice(tx, live, after, now, '的今日后台核实额度已用完。', 'continuation_budget_stopped', true)
-          }
-          if (timedOut || hitTokenBudget) {
+          const hitTokenFuse = hitTokenBudget && (tokens >= CONTINUATION_MAX_TOKENS || tokenBudget >= CONTINUATION_MAX_TOKENS)
+          if (timedOut || hitTokenFuse) {
             const report = timedOut ? '的本轮后台核实耗时达到单轮安全上限，已熔断暂停。' : '的本轮后台核实调用量已达到单轮安全上限，已熔断暂停。'
             return continuationNotice(tx, live, after, now, report, 'continuation_budget_stopped', false)
           }
-          if (!settlement) {
+          if ((settlement || hitTokenBudget) && continuationTokenBudget(db, now, current, latest) <= 0) {
+            return continuationNotice(tx, live, after, now, '的今日后台核实额度已用完。', 'continuation_budget_stopped', true)
+          }
+          if (!settlement && !hitTokenBudget) {
             return continuationNotice(tx, live, after, now,
               `的后台核实已中断。${result.failure ?? '本轮未提交结果。'}`, 'continuation_escalated', true)
           }
           if (latest.hops_used >= latest.max_hops) {
             return continuationNotice(tx, live, after, now, `已跑完 ${latest.max_hops} 轮后台核实。`, 'continuation_limit', true)
+          }
+          if (!settlement) {
+            // The launch budget ran out, but there's headroom now. Keep this attempt counted and retry on the next tick.
+            db.prepare(`UPDATE loop_continuations SET status = 'waiting', run_id = NULL, next_run_at = ?, pending_summary = ?
+              WHERE loop_id = ?`).run(iso, row.pending_summary, loop.id)
+            insertTouch(db, { at: now, loopId: loop.id, moment: null, posture: 'quiet', reasonCodes: ['continuation_waiting'] })
+            ledgerChanged(tx, 'continuation_waiting', loop.id)
+            return null
           }
           const checked = settlement.checkedProbe
           const nextRunAt = settlement.recheckAfterSeconds === undefined ? null : continuationRecheckAt(now, settlement.recheckAfterSeconds)
