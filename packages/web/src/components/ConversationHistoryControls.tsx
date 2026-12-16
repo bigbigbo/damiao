@@ -1,0 +1,36 @@
+import { ArrowDown, ChevronDown } from 'lucide-react'
+import type { useConversationHistory } from '../queries/hooks.js'
+import { formatApiError, HttpError } from '../services/errors.js'
+import { Button } from './ui/button.js'
+
+export type ConversationHistory = ReturnType<typeof useConversationHistory>
+
+export function ConversationHistoryControls({ history, onLatest }: {
+  readonly history: ConversationHistory
+  readonly onLatest: () => void
+}) {
+  const error = history.error instanceof HttpError && history.error.status === 404
+    ? '找不到这条历史消息'
+    : history.error ? formatApiError(history.error) : null
+
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2 py-2 text-xs text-[var(--damiao-text-muted)]">
+      {error ? <span role="alert">{error}</span> : (
+        <span role="status">{history.isLoading ? '正在定位历史消息…' : '正在查看历史消息'}</span>
+      )}
+      {error && !history.data ? (
+        <Button variant="outline" size="xs" disabled={history.isFetching} onClick={() => void history.refetch()}>重试</Button>
+      ) : null}
+      {history.hasNextPage ? (
+        <Button variant="outline" size="xs" disabled={history.isFetching} onClick={history.fetchNewer}>
+          <ChevronDown aria-hidden="true" />
+          {history.isFetchingNextPage ? '加载中…' : '加载更新消息'}
+        </Button>
+      ) : null}
+      <Button variant="outline" size="xs" onClick={onLatest}>
+        <ArrowDown aria-hidden="true" />
+        回到最新
+      </Button>
+    </div>
+  )
+}

@@ -19,6 +19,7 @@ import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta } from '../services/payloads.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
+import { ConversationHistoryControls, type ConversationHistory } from './ConversationHistoryControls.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
@@ -43,6 +44,9 @@ export interface MainTimelineProps {
   readonly isFetchingOlder: boolean
   readonly isLoading: boolean
   readonly onLoadOlder: () => void
+  readonly history?: ConversationHistory
+  readonly onExitHistory?: () => void
+  readonly jumpVersion?: number
   readonly onOpenThreadById: (threadId: ThreadId) => void
   readonly assets?: ReadonlyArray<AssetRecord>
   readonly bookmarks?: MessageItemProps['bookmarks']
@@ -76,6 +80,9 @@ export function MainTimeline({
   isFetchingOlder,
   isLoading,
   onLoadOlder,
+  history,
+  onExitHistory,
+  jumpVersion,
   onOpenThreadById,
   assets = [],
   bookmarks,
@@ -101,6 +108,9 @@ export function MainTimeline({
     laneKey: 'main',
     messages,
     streamingCount: streamingDrafts.length,
+    browsingHistory: Boolean(history),
+    anchorId: history?.anchorId,
+    jumpVersion,
   })
 
   const assetsByReply = mapAssetsToReplies(messages, assets)
@@ -130,7 +140,7 @@ export function MainTimeline({
               <Button
                 variant="outline"
                 size="xs"
-                disabled={isFetchingOlder}
+                disabled={history?.isFetching ?? isFetchingOlder}
                 onClick={onLoadOlder}
               >
                 <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -139,13 +149,13 @@ export function MainTimeline({
             </div>
           ) : null}
 
-          {isLoading && messages.length === 0 ? (
+          {!history && isLoading && messages.length === 0 ? (
             <div className="py-16 text-center text-xs text-[var(--damiao-text-muted)]">
               正在铺开桌案与近期记录...
             </div>
           ) : null}
 
-          {!isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
+          {!history && !isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
             <div className="mx-auto my-8 flex w-full max-w-xl flex-col items-center rounded-3xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/65 px-6 py-12 text-center shadow-[var(--damiao-shadow-card)]">
               <span className="mb-3 grid size-16 place-items-center rounded-full bg-[radial-gradient(ellipse_at_50%_70%,#f5af3247,transparent_72%)]">
                 <img src="/favicon-192x192.png" alt="" draggable={false} className="size-12 rounded-2xl object-cover shadow-sm" />
@@ -171,7 +181,7 @@ export function MainTimeline({
               bookmarks={bookmarks}
               onOpenAsset={onOpenAsset}
               onOpenThreadById={onOpenThreadById}
-              onReply={(quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote })}
+              onReply={history ? undefined : (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote })}
               onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
               onAnswerDecision={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
@@ -217,12 +227,12 @@ export function MainTimeline({
 
       <div className="damiao-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--damiao-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
         <ScrollToLatestButton
-          visible={showJumpButton}
+          visible={!history && showJumpButton}
           unreadCount={unreadCount}
           onClick={() => scrollToLatest()}
         />
         <div className="mx-auto w-full max-w-3xl">
-          <Composer
+          {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer
             placeholder="交代任务、追问进展，或随手记下一件事..."
             ariaLabel={`给 ${assistantName} 发消息...`}
             isRunning={isBrainRunning}
@@ -235,7 +245,7 @@ export function MainTimeline({
             onPrefillHandled={onComposerPrefillHandled}
             uploadImage={uploadImage}
             onSubmit={onSendMessage}
-          />
+          />}
         </div>
       </div>
       {share ? (

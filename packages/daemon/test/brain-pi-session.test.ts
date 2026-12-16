@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
 import {
-  ClientRequestId, EventSeq, MessageId, ThreadId, defaultAssistantName,
-  type Bootstrap, type Message, type MessageResult,
+  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, defaultAssistantName,
+  type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Schema } from 'effect'
 import {
@@ -867,10 +867,10 @@ async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, pr
   const address = daemon.server.address()
   assert.ok(address && typeof address === 'object')
   const url = `http://127.0.0.1:${address.port}/v1`
-  async function json<Result>(route: string, body?: object) {
+  async function json<Result>(route: string, body?: object, signal = AbortSignal.timeout(3000)) {
     const response = await fetch(url + route, {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(3000),
+      signal,
       ...(body && { method: 'POST', body: JSON.stringify(body) }),
     })
     return await response.json() as Result
@@ -888,6 +888,142 @@ async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, pr
   }
   return { chat, json, settled }
 }
+
+test('conversation search uses the configured Pi provider only on demand and the Brain tool searches archived history', async (context) => {
+  const dirs = await fixture(context)
+  const { provider, requests, wireText } = await loopbackModel(context, dirs.root, [
+    textReply('```json\n{"terms":["压测","load testing","压测"]}\n```'),
+    textReply(JSON.stringify({ results: [
+      { candidate: 99, threadId: 'invented-thread', messageId: 'invented-message', seq: 999, quote: '压测峰值稳定' },
+      { candidate: 0, quote: '编造的事实' },
+      { candidate: 1, quote: '压测峰值稳定' },
+      { candidate: 1, quote: '压测' },
+      { candidate: 0, quote: 'baseline note' },
+    ] })),
+    textReply('invalid rewrite'),
+    textReply('{"terms":[]}'), textReply('invalid rerank'),
+    errorReply('fixture provider unavailable'),
+    toolCallReply('search_conversations', { query: '压测', limit: 1 }),
+    textReply('找到了已归档的压测记录。'),
+  ])
+  const { chat, json, settled } = await startLoopbackDaemon(dirs, provider)
+  const request = (expectedVersion = 0) => ({ clientRequestId: ClientRequestId.make(randomUUID()), expectedVersion })
+  const original = await json<MessageResult>('/messages', { ...request(), role: 'assistant', content: 'baseline note' })
+  const thread = await json<Thread>('/threads', { ...request(), title: '性能讨论', openingMessage: '压测峰值稳定' })
+  const page = await json<ThreadPage>(`/threads/${thread.id}`)
+  assert.equal(page.messages.length, 1)
+  const archived = await json<Thread>(`/threads/${thread.id}/close`, request(page.thread.version))
+  assert.equal(archived.status, 'closed')
+
+  const input = { query: 'baseline' }
+  const search = async () => Schema.decodeUnknownSync(AIConversationSearchResult)(await   json('/conversations/search/ai', input))
+  const local = Schema.decodeUnknownSync(ConversationSearchResult)(await json('/conversations/search', input))
+  assert.equal(local.hits.length, 1)
+  assert.equal(requests.length, 0)
+  const assisted = await search()
+  assert.equal(assisted.notice, null)
+  assert.deepEqual(assisted.hits.map(({ hit }) => hit.kind === 'message' && [hit.threadId, hit.messageId, hit.seq]), [
+    [thread.id, page.messages[0]!.id, page.messages[0]!.seq],
+    [null, original.message.id, original.message.seq],
+  ])
+  assert.match(assisted.hits[0]?.explanation ?? '', /压测峰值稳定/)
+  assert.doesNotMatch(JSON.stringify(assisted), /invented|编造的事实/)
+  assert.equal(requests.length, 2)
+  assert.ok(requests.every(({ tools }) => !tools?.length))
+  assert.match(wireText(1, 'user').join('\n'), /压测峰值稳定/)
+  assert.doesNotMatch(wireText(1, 'user').join('\n'), new RegExp(page.messages[0]!.id))
+  await assert.rejects(stat(join(dirs.stateDir, 'sessions')), { code: 'ENOENT' })
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const degraded = await search()
+    assert.match(degraded.notice ?? '', /已保留本地搜索结果/)
+    assert.deepEqual(degraded.hits, local.hits.map((hit) => ({ hit, explanation: null })))
+  }
+
+  await chat('请找之前的旁聊')
+  await settled(({ messages }) => messages.some(({ content }) => content === '找到了已归档的压测记录。'))
+  assert.equal(requests[6]?.tools?.find(({ function: { name } }) => name === 'search_conversations')?.function.parameters?.additionalProperties, false)
+  const toolResult = JSON.parse(wireText(7, 'tool').join('\n')) as ConversationSearchResult
+  assert.equal(toolResult.hits[0]?.status, 'closed')
+  assert.deepEqual(toolResult.hits[0], (await json<ConversationSearchResult>('/conversations/search', {
+    query: '压测', threadId: thread.id, limit: 1,
+  })).hits[0])
+})
+
+test('AI search never falls back to another credentialed Pi provider and pins a valid default across both phases', async (context) => {
+  const dirs = await fixture(context)
+  const config = new BrainModelConfigStore(dirs.stateDir)
+  const configured = await loopbackModel(context, dirs.root, [
+    async (send, response) => {
+      await config.setConfig({ provider: 'other', modelId: 'test' })
+      textReply('{"terms":[]}')(send, response)
+    },
+    textReply('{"results":[{"candidate":0,"quote":"private history"}]}'),
+  ])
+  const other = await loopbackModel(context, dirs.root, [textReply('{"terms":[]}'), textReply('{"results":[]}')])
+  const { json } = await startLoopbackDaemon(dirs, configured.provider)
+  const piDir = join(dirs.home, '.pi', 'agent')
+  await writeFile(join(piDir, 'models.json'), JSON.stringify({ providers: { loopback: configured.provider, other: other.provider } }))
+  await rm(join(dirs.stateDir, 'brain-config.json'))
+  await json('/messages', {
+    clientRequestId: ClientRequestId.make(randomUUID()), expectedVersion: 0, role: 'assistant', content: 'private history',
+  })
+  const input = { query: 'private' }
+  const search = async () => Schema.decodeUnknownSync(AIConversationSearchResult)(await json('/conversations/search/ai', input))
+  const settings = (defaultProvider: string, defaultModel: string) =>
+    writeFile(join(piDir, 'settings.json'), JSON.stringify({ defaultProvider, defaultModel }))
+  const expectLocal = async () => {
+    const result = await search()
+    assert.match(result.notice ?? '', /没有可用的 AI 模型/)
+    assert.equal(result.hits.length, 1)
+    assert.equal(result.hits[0]?.explanation, null)
+    assert.equal(configured.requests.length, 0)
+    assert.equal(other.requests.length, 0)
+  }
+  await expectLocal()
+  await settings('loopback', 'removed')
+  await expectLocal()
+  await settings('loopback', 'test')
+  await config.setConfig({ provider: 'other', modelId: 'removed' })
+  await expectLocal()
+  await rm(join(dirs.stateDir, 'brain-config.json'))
+
+  const result = await search()
+  assert.equal(result.notice, null)
+  assert.match(result.hits[0]?.explanation ?? '', /private history/)
+  assert.equal((await config.getConfig()).provider, 'other')
+  assert.equal(configured.requests.length, 2)
+  assert.equal(other.requests.length, 0)
+})
+
+test('disconnecting an AI search aborts the in-flight provider request without sending a rerank', { timeout: 5000 }, async (context) => {
+  const dirs = await fixture(context)
+  const lifecycle = new EventEmitter()
+  const started = once(lifecycle, 'started')
+  const closed = once(lifecycle, 'closed')
+  const model = await loopbackModel(context, dirs.root, [
+    (_send, response) => {
+      response.flushHeaders()
+      response.once('close', () => lifecycle.emit('closed'))
+      lifecycle.emit('started')
+    },
+    textReply('{"terms":[]}'),
+    textReply('{"results":[{"candidate":0,"quote":"release checklist"}]}'),
+  ])
+  const { json } = await startLoopbackDaemon(dirs, model.provider)
+  await json('/messages', {
+    clientRequestId: ClientRequestId.make(randomUUID()), expectedVersion: 0, role: 'assistant', content: 'release checklist',
+  })
+  const abort = new AbortController()
+  const input = { query: 'checklist' }
+  const cancelled = assert.rejects(json('/conversations/search/ai', input, abort.signal), { name: 'AbortError' })
+  await started
+  abort.abort()
+  await Promise.all([cancelled, closed])
+  const next = Schema.decodeUnknownSync(AIConversationSearchResult)(await json('/conversations/search/ai', input))
+  assert.equal(next.notice, null)
+  assert.equal(model.requests.length, 3)
+})
 
 test('a manual stop acknowledges a turn with no text and preserves an earlier tool step with visible text', {
   timeout: 15_000,

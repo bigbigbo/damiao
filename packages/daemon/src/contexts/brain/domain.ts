@@ -1,4 +1,5 @@
 import {
+  type AIConversationSearchResult, type ConversationSearchInput,
   type AssistantSoul, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
@@ -143,8 +144,14 @@ export class InferenceError extends Schema.TaggedError<InferenceError>()(
   'InferenceError', { message: Schema.String },
 ) {}
 
+export type ConversationSearchCompletion =
+  (instructions: string, prompt: string, signal: AbortSignal) => Effect.Effect<string, InferenceError>
+export type PrepareConversationSearch =
+  (cwd: string, signal: AbortSignal) => Effect.Effect<ConversationSearchCompletion | undefined, InferenceError>
+
 export class BrainInference extends Context.Service<BrainInference, {
   readonly completeAttention?: (role: 'judge' | 'phrase' | 'fallback') => import('../attention/render.js').PhraseLine
+  readonly prepareConversationSearch?: PrepareConversationSearch
   infer(request: InferenceRequest): Effect.Effect<string, InferenceError>
   /** Whether the model `infer` runs on enforces `maxOutputTokens` on the provider side; absent means it cannot. */
   capsOutput?(): Effect.Effect<boolean>
@@ -152,6 +159,7 @@ export class BrainInference extends Context.Service<BrainInference, {
 
 export class BrainService extends Context.Service<BrainService, {
   run(id: MessageId): Effect.Effect<BrainResult, DomainError | InferenceError>
+  searchConversations(input: ConversationSearchInput, signal?: AbortSignal): Effect.Effect<AIConversationSearchResult, DomainError>
   generateOrchestrationDraft(input: GenerateOrchestrationDraftInput): Effect.Effect<GenerateOrchestrationDraftResult, InferenceError>
   deltas: PubSub.PubSub<BrainDelta>
   activeTurns(): number

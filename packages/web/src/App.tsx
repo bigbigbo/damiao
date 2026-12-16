@@ -1,7 +1,9 @@
 import { Dialog } from '@base-ui/react/dialog'
 import {
   defaultAssistantName,
+  type ConversationSearchHit,
   type Decision,
+  EventSeq,
   type JsonValue,
   type Message,
   ThreadId,
@@ -16,6 +18,7 @@ import { X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArchiveSideChatDialog } from './components/ArchiveSideChatDialog.js'
 import { attentionHandlersFor, type AttentionMessageHandlers } from './components/AttentionCard.js'
+import { ConversationSearchDialog } from './components/ConversationSearchDialog.js'
 import { FocusView } from './components/FocusView.js'
 import { DeskLedger } from './components/DeskLedger.js'
 import { LibraryView } from './components/LibraryView.js'
@@ -45,6 +48,7 @@ import {
   useConfirmAttentionOnboarding,
   useBrainFailures,
   useChatAssets,
+  useConversationHistory,
   useExposeAttentionTouch,
   useReactAttentionTouch,
   useRescueAttentionInbound,
@@ -67,7 +71,7 @@ import {
   useWorkspaceMeta,
 } from './queries/hooks.js'
 import { queryKeys } from './queries/keys.js'
-import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, refreshWorkspaceMeta } from './queries/sync.js'
+import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, mergeReadReceiptRecords, refreshWorkspaceMeta } from './queries/sync.js'
 import { getWorkspaceCanvas, type WorkspaceLayoutState } from './router.js'
 import { createApiClient } from './services/api.js'
 import { createConversationNotifications, isConversationForeground } from './services/conversationNotifications.js'
@@ -149,6 +153,7 @@ export function App() {
   const layoutState = canvas.layout
   const showFocusView = layoutState === 'focusView'
   const activeThreadId = getCanvasThreadId(canvas)
+  const aroundSeq = 'aroundSeq' in canvas && canvas.aroundSeq !== undefined ? EventSeq.make(canvas.aroundSeq) : undefined
   const activeMiniAppId = layoutState === 'miniAppFull' || layoutState === 'mainWithMiniApp' ? canvas.appId : null
   const isMiniAppSplit = layoutState === 'mainWithMiniApp'
   const previewAssetId = canvas.layout === 'libraryView' ? canvas.assetId : null
@@ -168,6 +173,8 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null)
   const [deskLedgerOpen, setDeskLedgerOpen] = useState(false)
   const [archiveConfirm, setArchiveConfirm] = useState<{ readonly thread: Thread; readonly error: string | null } | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchJumpVersion, setSearchJumpVersion] = useState(0)
   const archiveSubmittingRef = useRef(false)
   const [appVersionSlot, setAppVersionSlot] = useState<HTMLDivElement | null>(null)
   const [appActionsSlot, setAppActionsSlot] = useState<HTMLDivElement | null>(null)
@@ -199,7 +206,7 @@ export function App() {
     composerSessions.discard(key)
     setArchiveConfirm((current) => current?.thread.id === threadId ? null : current)
     const current = getWorkspaceCanvas(router.state)
-    if (returnToMain && current.layout === 'focusedThread' && current.threadId === threadId) {
+    if (returnToMain && current.layout === 'focusedThread' && current.threadId === threadId && current.aroundSeq === undefined) {
       void router.navigate({ to: '/', replace: true })
     }
   }, [composerSessions, notifications, router, unread])
@@ -253,7 +260,9 @@ export function App() {
         const currentThreadId = getCanvasThreadId(current)
         const currentThreadOpen = Boolean(currentThreadId && snapshot.threads?.some((t) => t.id === currentThreadId && t.status === 'open'))
         const desktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 48rem)').matches
-        const visible = resolveVisibleConversation(current.layout, currentThreadId, currentThreadOpen, desktop)
+        const visible = 'aroundSeq' in current && current.aroundSeq !== undefined
+          ? null
+          : resolveVisibleConversation(current.layout, currentThreadId, currentThreadOpen, desktop)
         applyBootstrapSnapshot(queryClient, snapshot, currentThreadId)
         void queryClient.invalidateQueries({ queryKey: queryKeys.attentionLedger })
         unread.select(isConversationForeground() ? visible : null)
@@ -304,9 +313,23 @@ export function App() {
     && connectionState !== 'resyncRequired'
     && metaQuery.data !== undefined
   usePresenceReporter(api, queriesEnabled)
+  useEffect(() => {
+    if (!queriesEnabled) return
+    function openSearchOnShortcut(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return
+      event.preventDefault()
+      workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
+      setSearchOpen(true)
+    }
+    window.addEventListener('keydown', openSearchOnShortcut)
+    return () => window.removeEventListener('keydown', openSearchOnShortcut)
+  }, [queriesEnabled, workspaceSend])
   const soulQuery = useAssistantSoul(api, queriesEnabled)
   const liveActivityQuery = useLiveActivity(api, queriesEnabled)
   const timelineQuery = useTimelineMessages(api, queriesEnabled)
+  const mainAroundSeq = queriesEnabled && layoutState === 'mainOnly' ? aroundSeq : undefined
+  const mainHistory = useConversationHistory(api, null, mainAroundSeq)
+  const viewingMainHistory = mainAroundSeq !== undefined
   const decisionsQuery = usePendingDecisions(api, queriesEnabled)
   const threadsQuery = useThreads(api, queriesEnabled)
   const archivedThreadsQuery = useArchivedThreads(api, queriesEnabled)
@@ -347,7 +370,7 @@ export function App() {
   useLayoutEffect(() => {
     const desktop = window.matchMedia('(min-width: 48rem)')
     function updateReadConversation() {
-      const visible = !queriesEnabled
+      const visible = !queriesEnabled || aroundSeq !== undefined
         ? null
         : resolveVisibleConversation(layoutState, activeThreadId, Boolean(activeThreadOpen), desktop.matches)
       notifications.select(visible)
@@ -364,7 +387,7 @@ export function App() {
       window.removeEventListener('focus', updateReadConversation)
       window.removeEventListener('blur', updateReadConversation)
     }
-  }, [activeThreadId, activeThreadOpen, layoutState, notifications, queriesEnabled, unread])
+  }, [activeThreadId, activeThreadOpen, aroundSeq, layoutState, notifications, queriesEnabled, unread])
   const streamingQuery = useStreamingDrafts()
   const miniAppUpdatesQuery = useMiniAppUpdates()
   const readReceiptsQuery = useReadReceipts()
@@ -555,6 +578,14 @@ export function App() {
 
   const showMiniApp = activeMiniAppId !== null
   const closeMobileSidebar = () => workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
+  function selectSearchHit(hit: ConversationSearchHit) {
+    const search = hit.kind === 'message' ? { aroundSeq: hit.seq } : {}
+    setSearchOpen(false)
+    setSearchJumpVersion((version) => version + 1)
+    if (hit.threadId === null) void router.navigate({ to: '/', search })
+    else void router.navigate({ to: '/threads/$threadId', params: { threadId: hit.threadId }, search })
+  }
+
   const sidebarProps: SidebarProps = {
     damiao: {
       streamingStepLabel,
@@ -578,6 +609,7 @@ export function App() {
     connectionTone: connectionPresentation.tone,
     connectionLabel: connectionPresentation.label,
     onSelectMain: () => { closeMobileSidebar(); openMain() },
+    onSearchConversations: queriesEnabled ? () => { closeMobileSidebar(); setSearchOpen(true) } : undefined,
     onSelectFocus: () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) },
     onSelectLibrary: () => { closeMobileSidebar(); openAsset(null) },
     onSelectThread: (threadId) => { closeMobileSidebar(); openThread(threadId) },
@@ -592,22 +624,25 @@ export function App() {
   const mainTimelineNode = (
     <MainTimeline
       assistantName={assistantName}
-      messages={timelineQuery.messages}
-      readReceipts={readReceipts}
+      messages={viewingMainHistory ? mainHistory.messages : timelineQuery.messages}
+      readReceipts={viewingMainHistory ? mergeReadReceiptRecords(readReceipts, Object.values(mainHistory.readReceipts)) : readReceipts}
       brainFailures={brainFailures}
       threads={allKnownThreads}
-      pendingDecisions={pendingDecisions}
+      pendingDecisions={viewingMainHistory ? [] : pendingDecisions}
       composerSession={showMainColumn ? composerSessions.get('main') : undefined}
       composerPrefill={composerPrefill}
       onComposerPrefillHandled={() => setComposerPrefill(undefined)}
-      streamingDrafts={mainStreamingDrafts}
-      isBrainRunning={isMainBrainRunning}
+      streamingDrafts={viewingMainHistory ? [] : mainStreamingDrafts}
+      isBrainRunning={!viewingMainHistory && isMainBrainRunning}
       isStoppingBrain={abortBrainMutation.isPending}
       onStopBrain={() => void abortBrainMutation.mutateAsync({ threadId: null }).catch(() => {})}
-      hasOlderMessages={Boolean(timelineQuery.hasNextPage)}
-      isFetchingOlder={timelineQuery.isFetchingNextPage}
-      isLoading={connectionState === 'bootstrapping' || timelineQuery.isLoading}
-      onLoadOlder={() => void timelineQuery.fetchNextPage()}
+      hasOlderMessages={Boolean(viewingMainHistory ? mainHistory.hasPreviousPage : timelineQuery.hasNextPage)}
+      isFetchingOlder={viewingMainHistory ? mainHistory.isFetchingPreviousPage : timelineQuery.isFetchingNextPage}
+      isLoading={viewingMainHistory ? mainHistory.isLoading : connectionState === 'bootstrapping' || timelineQuery.isLoading}
+      onLoadOlder={viewingMainHistory ? mainHistory.fetchOlder : () => void timelineQuery.fetchNextPage()}
+      history={viewingMainHistory ? mainHistory : undefined}
+      jumpVersion={searchJumpVersion}
+      onExitHistory={() => void router.navigate({ to: '/', search: {}, replace: true })}
       onOpenThreadById={openThread}
       assets={mainChatAssets}
       bookmarks={messageBookmarks}
@@ -753,6 +788,11 @@ export function App() {
               assistantName={assistantName}
               threadId={activeThread.id}
               archived={activeThreadArchived}
+              aroundSeq={aroundSeq}
+              jumpVersion={searchJumpVersion}
+              onExitHistory={() => void router.navigate({
+                to: '/threads/$threadId', params: { threadId: activeThread.id }, search: {}, replace: true,
+              })}
               composerSession={activeThreadOpen ? composerSessions.get(threadConversation(activeThread.id)) : undefined}
               readReceipts={readReceipts}
               pendingDecisions={pendingDecisions}
@@ -795,6 +835,14 @@ export function App() {
           ) : null}
         </main>
       </div>
+
+      <ConversationSearchDialog
+        api={api}
+        currentThreadId={activeThreadId ?? (showMainColumn ? null : undefined)}
+        open={queriesEnabled && searchOpen}
+        onOpenChange={setSearchOpen}
+        onSelect={selectSearchHit}
+      />
 
       <DeskLedger
         open={deskLedgerOpen}
@@ -844,6 +892,7 @@ export function App() {
           persistHostToken(null)
           setArchiveConfirm(null)
           setDeskLedgerOpen(false)
+          setSearchOpen(false)
           connectionSend({ type: 'CLEAR_TOKEN' })
           composerSessions.dispose()
           unread.dispose()

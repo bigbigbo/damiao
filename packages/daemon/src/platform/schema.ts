@@ -1,3 +1,83 @@
+const messagesSearchV22Sql = `
+  CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', content_rowid='seq', tokenize='trigram');
+  INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
+  CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.seq, new.content);
+  END;
+  CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.seq, old.content);
+  END;
+  CREATE TRIGGER messages_fts_update AFTER UPDATE OF seq, content ON messages
+  WHEN old.seq IS NOT new.seq OR old.content IS NOT new.content BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.seq, old.content);
+    INSERT INTO messages_fts(rowid, content) VALUES (new.seq, new.content);
+  END;
+`
+
+const threadsSearchSql = `
+  CREATE VIRTUAL TABLE threads_fts USING fts5(thread_id UNINDEXED, title, summary, tokenize='trigram');
+  INSERT INTO threads_fts(thread_id, title, summary) SELECT id, title, summary FROM threads;
+  CREATE TRIGGER threads_fts_insert AFTER INSERT ON threads BEGIN
+    INSERT INTO threads_fts(thread_id, title, summary) VALUES (new.id, new.title, new.summary);
+  END;
+  CREATE TRIGGER threads_fts_delete AFTER DELETE ON threads BEGIN
+    DELETE FROM threads_fts WHERE thread_id = old.id;
+  END;
+  CREATE TRIGGER threads_fts_update AFTER UPDATE OF id, title, summary ON threads
+  WHEN old.id IS NOT new.id OR old.title IS NOT new.title OR old.summary IS NOT new.summary BEGIN
+    DELETE FROM threads_fts WHERE thread_id = old.id;
+    INSERT INTO threads_fts(thread_id, title, summary) VALUES (new.id, new.title, new.summary);
+  END;
+`
+
+export const migrateV21ToV22Sql = messagesSearchV22Sql + threadsSearchSql
+
+const dropMessageSearchSql = `
+  DROP TRIGGER messages_fts_insert;
+  DROP TRIGGER messages_fts_delete;
+  DROP TRIGGER messages_fts_update;
+  DROP TABLE messages_fts;
+`
+
+const scope = (threadId: string) => `CASE WHEN ${threadId} IS NULL THEN '!m!' ELSE '!' || hex(${threadId}) || '!' END`
+const scopedMessageSearchSql = `
+  CREATE INDEX messages_nul_seq ON messages(seq) WHERE instr(content, char(0)) > 0;
+  CREATE VIEW messages_search_content AS SELECT seq, content, ${scope('thread_id')} AS scope FROM messages;
+  CREATE VIRTUAL TABLE messages_fts USING fts5(
+    content, scope, content='messages_search_content', content_rowid='seq', tokenize='trigram'
+  );
+  INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
+  CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content, scope) VALUES (new.seq, new.content, ${scope('new.thread_id')});
+  END;
+  CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content, scope)
+      VALUES ('delete', old.seq, old.content, ${scope('old.thread_id')});
+  END;
+  CREATE TRIGGER messages_fts_update AFTER UPDATE OF seq, content, thread_id ON messages
+  WHEN old.seq IS NOT new.seq OR old.content IS NOT new.content OR old.thread_id IS NOT new.thread_id BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content, scope)
+      VALUES ('delete', old.seq, old.content, ${scope('old.thread_id')});
+    INSERT INTO messages_fts(rowid, content, scope) VALUES (new.seq, new.content, ${scope('new.thread_id')});
+  END;
+`
+
+export const migrateV21ToV23Sql = scopedMessageSearchSql + threadsSearchSql
+export const migrateV22ToV23Sql = dropMessageSearchSql + scopedMessageSearchSql
+
+export const rollbackV23ToV21Sql = `
+  BEGIN IMMEDIATE;
+  ${dropMessageSearchSql}
+  DROP INDEX messages_nul_seq;
+  DROP VIEW messages_search_content;
+  DROP TRIGGER threads_fts_insert;
+  DROP TRIGGER threads_fts_delete;
+  DROP TRIGGER threads_fts_update;
+  DROP TABLE threads_fts;
+  PRAGMA user_version = 21;
+  COMMIT;
+`
+
 export const migrateV20ToV21Sql = `
   CREATE TABLE IF NOT EXISTS loop_continuations (
     loop_id TEXT PRIMARY KEY REFERENCES loops(id) ON DELETE CASCADE,

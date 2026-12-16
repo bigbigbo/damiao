@@ -1,6 +1,7 @@
 import {
   defaultAssistantName,
   type Decision,
+  type EventSeq,
   type JsonValue,
   type MessageReadReceipt,
   type ThreadId,
@@ -14,6 +15,7 @@ import type { ComposerSession } from '../machines/composerSessions.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import {
   useChatAssets,
+  useConversationHistory,
   useReadReceipts,
   useReplyThread,
   useThreadMessages,
@@ -23,6 +25,7 @@ import type { ApiClient } from '../services/api.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerSubmission } from './Composer.js'
+import { ConversationHistoryControls } from './ConversationHistoryControls.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
@@ -34,6 +37,9 @@ export interface ThreadPanelProps {
   readonly api: ApiClient
   readonly threadId: ThreadId
   readonly archived?: boolean
+  readonly aroundSeq?: EventSeq
+  readonly jumpVersion?: number
+  readonly onExitHistory?: () => void
   readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
   readonly pendingDecisions: ReadonlyArray<Decision>
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
@@ -57,6 +63,9 @@ export function ThreadPanel({
   api,
   threadId,
   archived = false,
+  aroundSeq,
+  jumpVersion,
+  onExitHistory,
   readReceipts,
   pendingDecisions,
   streamingDrafts,
@@ -71,13 +80,19 @@ export function ThreadPanel({
   onLoadAppPreview,
 }: ThreadPanelProps) {
   const threadQuery = useThreadMessages(api, threadId)
+  const history = useConversationHistory(api, threadId, aroundSeq)
+  const browsingHistory = aroundSeq !== undefined
+  const messages = browsingHistory ? history.messages : threadQuery.messages
+  const page = browsingHistory ? history : threadQuery
+  const hasOlder = browsingHistory ? history.hasPreviousPage : threadQuery.hasNextPage
+  const fetchingOlder = browsingHistory ? history.isFetchingPreviousPage : threadQuery.isFetchingNextPage
   const threadAssets = useChatAssets(api, Boolean(onOpenAsset), threadId)
   const globalReadReceiptsQuery = useReadReceipts()
   const replyMutation = useReplyThread(api, threadId)
   const session = useResolvedComposerSession(composerSession, threadId)
   const mergedReadReceipts = mergeReadReceiptRecords(
     { ...(globalReadReceiptsQuery.data ?? {}), ...(readReceipts ?? {}) },
-    Object.values(threadQuery.readReceipts),
+    Object.values(page.readReceipts),
   )
   const shareId = useRef(0)
   const [share, setShare] = useState<ShareCardSelection | null>(null)
@@ -94,14 +109,18 @@ export function ThreadPanel({
     scrollToLatest,
   } = useTimelineScroll({
     laneKey: `thread:${threadId}`,
-    messages: threadQuery.messages,
+    messages,
     streamingCount: streamingDrafts.length,
+    browsingHistory,
+    anchorId: history.anchorId,
+    jumpVersion,
   })
 
   const thread = threadQuery.thread
   const isArchived = archived || thread?.status === 'closed'
-  const pendingSource = threadQuery.messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
-  const threadDecisions = pendingDecisions.filter((decision) => decision.threadId === threadId)
+  const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
+  const showLiveActivity = !browsingHistory && !isArchived
+  const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
   async function handleReply(payload: ComposerSubmission) {
     if (!thread || thread.status === 'closed') {
       throw new Error('该旁聊已归档，无法发送消息。')
@@ -114,8 +133,8 @@ export function ThreadPanel({
     return result.message.id
   }
 
-  const hasContent = threadQuery.messages.length > 0 || threadDecisions.length > 0
-  const assetsByReply = mapAssetsToReplies(threadQuery.messages, threadAssets)
+  const hasContent = messages.length > 0 || threadDecisions.length > 0
+  const assetsByReply = mapAssetsToReplies(messages, threadAssets)
 
   return (
     <section
@@ -134,21 +153,21 @@ export function ThreadPanel({
             <div className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在加载话题上下文...</div>
           ) : null}
 
-          {threadQuery.hasNextPage ? (
+          {hasOlder ? (
             <div className="flex justify-center pb-2">
               <Button
                 variant="outline"
                 size="xs"
-                disabled={threadQuery.isFetchingNextPage}
-                onClick={() => void threadQuery.fetchNextPage()}
+                disabled={browsingHistory ? history.isFetching : fetchingOlder}
+                onClick={browsingHistory ? history.fetchOlder : () => void threadQuery.fetchNextPage()}
               >
                 <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.5} />
-                <span>{threadQuery.isFetchingNextPage ? '加载中...' : '加载更早回复'}</span>
+                <span>{fetchingOlder ? '加载中...' : '加载更早回复'}</span>
               </Button>
             </div>
           ) : null}
 
-          {!hasContent && !threadQuery.isLoading ? (
+          {!browsingHistory && !hasContent && !threadQuery.isLoading ? (
             <div className="py-8 text-center text-xs text-[var(--damiao-text-muted)]">
               {isArchived
                 ? '该归档旁聊暂无历史消息。'
@@ -156,7 +175,7 @@ export function ThreadPanel({
             </div>
           ) : null}
 
-          {threadQuery.messages.map((message) => (
+          {messages.map((message) => (
             <MessageItem
               key={message.id}
               message={message}
@@ -166,12 +185,12 @@ export function ThreadPanel({
               bookmarks={bookmarks}
               onOpenAsset={onOpenAsset}
               onOpenThreadById={onOpenThread}
-              onReply={thread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
-              onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(threadQuery.messages, message.id) })}
+              onReply={showLiveActivity && thread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
+              onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
             />
           ))}
 
-          {streamingDrafts.length > 0 ? (
+          {showLiveActivity && (streamingDrafts.length > 0 ? (
             streamingDrafts.map((draft) => (
               <BrainStreamingCard
                 key={draft.id}
@@ -187,7 +206,7 @@ export function ThreadPanel({
               isStopping={isStoppingBrain}
               onStop={onStopBrain}
             />
-          ) : null}
+          ) : null)}
 
           {threadDecisions.map((decision) => (
             <DecisionCard
@@ -204,11 +223,12 @@ export function ThreadPanel({
 
       <div className="damiao-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--damiao-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
         <ScrollToLatestButton
-          visible={showJumpButton}
+          visible={!browsingHistory && showJumpButton}
           unreadCount={unreadCount}
           onClick={() => scrollToLatest()}
         />
         <div className="mx-auto w-full max-w-3xl">
+          {browsingHistory && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : null}
           {isArchived ? (
             <div
               data-testid="thread-readonly-banner"
@@ -217,7 +237,7 @@ export function ThreadPanel({
               <Archive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
               <span>该旁聊已归档，仅支持只读查看</span>
             </div>
-          ) : (
+          ) : !browsingHistory ? (
             <Composer
               key={threadId}
               placeholder="在当前话题中回复..."
@@ -235,7 +255,7 @@ export function ThreadPanel({
               uploadImage={api.uploadImage}
               onSubmit={handleReply}
             />
-          )}
+          ) : null}
         </div>
       </div>
       {share?.message.threadId === threadId ? (

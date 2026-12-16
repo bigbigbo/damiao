@@ -202,9 +202,12 @@ test('core tables use WAL and foreign keys, and store transactions publish only 
       'ambient_fragments', 'ambient_fragments_fts', 'ambient_fragments_fts_config',
       'ambient_fragments_fts_data', 'ambient_fragments_fts_docsize', 'ambient_fragments_fts_idx',
       'client_requests', 'client_state', 'decisions', 'events', 'evidence', 'habits', 'herdr_events', 'herdr_sessions', 'herdr_workers',
-      'legacy_focus_reminders', 'loop_continuations', 'loop_objects', 'loops', 'messages', 'proactive_activity_days', 'proactive_decision_logs', 'proactive_deferred',
+      'legacy_focus_reminders', 'loop_continuations', 'loop_objects', 'loops', 'messages', 'messages_fts',
+      'messages_fts_config', 'messages_fts_data', 'messages_fts_docsize', 'messages_fts_idx',
+      'proactive_activity_days', 'proactive_decision_logs', 'proactive_deferred',
       'proactive_facts', 'proactive_notifications', 'proactive_presence',
-      'proactive_rechecks', 'proactive_token_usage', 'schedule_runs', 'schedules', 'threads', 'touches', 'world_facts',
+      'proactive_rechecks', 'proactive_token_usage', 'schedule_runs', 'schedules', 'threads', 'threads_fts',
+      'threads_fts_config', 'threads_fts_content', 'threads_fts_data', 'threads_fts_docsize', 'threads_fts_idx', 'touches', 'world_facts',
     ])
   }))
   const capability = () => 'value'
@@ -293,7 +296,7 @@ test('bootstrap returns a consistent timeline and brief, and acknowledging it ke
   assert.deepEqual(new Set(snapshot.pendingDecisions.map(({ id }) => id)), new Set([decision.id, otherDecision.id]))
   assert.deepEqual(await json('/bootstrap?limit=1', 200), snapshot)
   const previous = await json<MessagePage>(`/messages?before=${snapshot.nextBefore}&limit=1`, 200)
-  assert.deepEqual(previous, { messages: [first.message], nextBefore: null })
+  assert.deepEqual(previous, { messages: [first.message], nextBefore: null, readReceipts: [] })
 
   await json<MessageResult>('/messages', 201, { ...command(), content: 'Came in after rendering' })
   const laterBriefEvent = await run(plugins.broadcast({

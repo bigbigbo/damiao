@@ -22,6 +22,9 @@ import {
   Bootstrap,
   BrainModelConfig,
   BrainModelSettings,
+  AIConversationSearchResult,
+  ConversationSearchResult,
+  type ConversationSearchInput,
   JudgeModelConfig, JudgeModelSettings, JudgeTestResults,
   ClientRequestId,
   ComposioStatusSnapshot,
@@ -168,11 +171,15 @@ export function createClientRequestId(): ClientRequestId {
   return ClientRequestId.make(fallback)
 }
 
-function buildPageQuery(query?: { limit?: number; before?: EventSeq }): string {
+type MessagePageQuery = { limit?: number; before?: EventSeq; after?: EventSeq; aroundSeq?: EventSeq }
+
+function buildPageQuery(query?: MessagePageQuery): string {
   if (!query) return ''
   const params = new URLSearchParams()
   if (query.limit !== undefined) params.set('limit', String(query.limit))
   if (query.before !== undefined) params.set('before', String(query.before))
+  if (query.after !== undefined) params.set('after', String(query.after))
+  if (query.aroundSeq !== undefined) params.set('aroundSeq', String(query.aroundSeq))
   const serialized = params.toString()
   return serialized ? `?${serialized}` : ''
 }
@@ -311,8 +318,16 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson(`/v1/bootstrap${buildPageQuery(query)}`, Bootstrap, { signal })
     },
 
-    getMessages(query?: { limit?: number; before?: EventSeq }, signal?: AbortSignal) {
+    getMessages(query?: MessagePageQuery, signal?: AbortSignal) {
       return requestJson(`/v1/messages${buildPageQuery(query)}`, MessagePage, { signal })
+    },
+
+    searchConversations(input: ConversationSearchInput, signal?: AbortSignal) {
+      return requestJson('/v1/conversations/search', ConversationSearchResult, { method: 'POST', body: input, signal })
+    },
+
+    searchConversationsWithAI(input: ConversationSearchInput, signal?: AbortSignal) {
+      return requestJson('/v1/conversations/search/ai', AIConversationSearchResult, { method: 'POST', body: input, signal })
     },
 
     uploadImage(file: File, signal?: AbortSignal) {
@@ -350,7 +365,7 @@ export function createApiClient(config: ApiClientConfig) {
       })
     },
 
-    getThread(id: ThreadId, query?: { limit?: number; before?: EventSeq }, signal?: AbortSignal) {
+    getThread(id: ThreadId, query?: MessagePageQuery, signal?: AbortSignal) {
       return requestJson(
         `/v1/threads/${encodeURIComponent(id)}${buildPageQuery(query)}`,
         ThreadPage,

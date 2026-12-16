@@ -76,9 +76,11 @@ export const Message = Schema.Struct({
 })
 export type Message = typeof Message.Type
 
-const pageFields = { messages: Schema.Array(Message), nextBefore: Schema.NullOr(EventSeq) }
-export const MessagePage = Schema.Struct(pageFields)
-export type MessagePage = typeof MessagePage.Type
+const pageFields = {
+  messages: Schema.Array(Message),
+  nextBefore: Schema.NullOr(EventSeq),
+  nextAfter: Schema.optionalKey(Schema.NullOr(EventSeq)),
+}
 
 export const ThreadStatus = Schema.Literals(['open', 'closed'])
 export type ThreadStatus = typeof ThreadStatus.Type
@@ -101,12 +103,54 @@ export const MessageReadReceipt = Schema.Struct({
 })
 export type MessageReadReceipt = typeof MessageReadReceipt.Type
 
+export const MessagePage = Schema.Struct({
+  ...pageFields,
+  readReceipts: Schema.optionalKey(Schema.Array(MessageReadReceipt)),
+})
+export type MessagePage = typeof MessagePage.Type
+
 export const ThreadPage = Schema.Struct({
   thread: Thread,
   ...pageFields,
   readReceipts: Schema.optionalKey(Schema.Array(MessageReadReceipt)),
 })
 export type ThreadPage = typeof ThreadPage.Type
+
+export const ConversationSearchInput = Schema.Struct({
+  query: NonBlank.check(Schema.isMaxLength(200), Schema.isPattern(/^[^\0]+$/u)),
+  // Omitted searches all conversations; null scopes to the main conversation.
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  limit: Schema.optionalKey(Version.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+})
+export type ConversationSearchInput = typeof ConversationSearchInput.Type
+
+const searchHitFields = {
+  title: Schema.NullOr(Schema.String),
+  status: ThreadStatus,
+  timestamp: Timestamp,
+  snippet: Schema.Array(Schema.Struct({ text: Schema.String, match: Schema.Boolean })),
+  truncated: Schema.optionalKey(Schema.Literal(true)),
+}
+export const ConversationSearchHit = Schema.Union([
+  Schema.Struct({
+    ...searchHitFields, kind: Schema.Literal('message'), isMain: Schema.Boolean, threadId: Schema.NullOr(ThreadId),
+    messageId: MessageId, seq: EventSeq, role: MessageRole,
+  }),
+  Schema.Struct({
+    ...searchHitFields, kind: Schema.Literal('thread'), isMain: Schema.Literal(false), threadId: ThreadId,
+    field: Schema.Literals(['title', 'summary']),
+  }),
+])
+export type ConversationSearchHit = typeof ConversationSearchHit.Type
+
+export const ConversationSearchResult = Schema.Struct({ hits: Schema.Array(ConversationSearchHit) })
+export type ConversationSearchResult = typeof ConversationSearchResult.Type
+
+export const AIConversationSearchResult = Schema.Struct({
+  hits: Schema.Array(Schema.Struct({ hit: ConversationSearchHit, explanation: Schema.NullOr(Schema.String) })),
+  notice: Schema.NullOr(Schema.String),
+})
+export type AIConversationSearchResult = typeof AIConversationSearchResult.Type
 
 export const Decision = Schema.Struct({
   id: DecisionId, threadId: Schema.NullOr(ThreadId), kind: DecisionKind, proposal: JsonValue, answer: JsonValue,
@@ -310,7 +354,11 @@ export const PageQuery = Schema.Struct({
     Version.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
   ))),
   before: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))),
-})
+  after: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))),
+  aroundSeq: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))),
+}).check(Schema.makeFilter(({ before, after, aroundSeq }) =>
+  [before, after, aroundSeq].filter((value) => value !== undefined).length <= 1
+    || 'Use only one of before, after or aroundSeq'))
 export type PageQuery = typeof PageQuery.Type
 export const EventQuery = Schema.Struct({ after: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))) })
 export const ThreadListQuery = Schema.Struct({ status: Schema.optionalKey(ThreadStatus) })

@@ -11,6 +11,7 @@ import {
   type Connection, type EventRow, type WriteTransaction,
 } from '../../platform/sqlite-store.js'
 import { checkAnswer, checkLastSeen, checkReply, checkVersion, Conversation, required } from './domain.js'
+import { searchConversations } from './search.js'
 
 const messageColumns = `
   id, seq, thread_id AS threadId, role, content, refs_json AS refs, version, created_at AS createdAt,
@@ -60,15 +61,49 @@ function pendingDecisions(db: Connection): Decision[] {
   `).all().map(decodeDecision)
 }
 
-function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, before }: PageQuery): MessagePage {
-  const rows = db.prepare<[ThreadId | null, number, number], MessageRow>(`
+function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, before, after, aroundSeq }: PageQuery): MessagePage {
+  const older = (seq: number, count: number) => db.prepare<[ThreadId | null, number, number], MessageRow>(`
     SELECT ${messageColumns} FROM messages
     WHERE thread_id IS ? AND seq <= ?
     ORDER BY seq DESC LIMIT ?
-  `).all(threadId, before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, limit + 1)
-  const messages = rows.slice(0, limit).map(decodeMessage)
-  const nextBefore = rows.length > limit ? messages[messages.length - 1].seq : null
-  return { messages: messages.reverse(), nextBefore }
+  `).all(threadId, seq, count)
+  const newer = (seq: number, count: number) => db.prepare<[ThreadId | null, number, number], MessageRow>(`
+    SELECT ${messageColumns} FROM messages
+    WHERE thread_id IS ? AND seq > ?
+    ORDER BY seq ASC LIMIT ?
+  `).all(threadId, seq, count)
+
+  if (aroundSeq !== undefined) {
+    const anchor = required(older(aroundSeq, 1).find(({ seq }) => seq === aroundSeq), 'Message anchor')
+    let beforeCount = Math.floor((limit - 1) / 2)
+    let beforeRows = older(aroundSeq - 1, beforeCount + 1)
+    const afterCount = limit - 1 - Math.min(beforeCount, beforeRows.length)
+    const afterRows = newer(aroundSeq, afterCount + 1)
+    if (afterRows.length < afterCount) {
+      beforeCount = limit - 1 - afterRows.length
+      beforeRows = older(aroundSeq - 1, beforeCount + 1)
+    }
+    const rows = [...beforeRows.slice(0, beforeCount).reverse(), anchor, ...afterRows.slice(0, afterCount)]
+    return {
+      messages: rows.map(decodeMessage),
+      nextBefore: beforeRows.length > beforeCount ? rows[0]!.seq : null,
+      nextAfter: afterRows.length > afterCount ? rows.at(-1)!.seq : null,
+    }
+  }
+
+  if (after !== undefined) {
+    const rows = newer(after, limit + 1)
+    const messages = rows.slice(0, limit).map(decodeMessage)
+    return {
+      messages,
+      nextBefore: messages.length && older(after, 1).length ? messages[0]!.seq : null,
+      nextAfter: rows.length > limit ? messages.at(-1)!.seq : null,
+    }
+  }
+
+  const rows = older(before === undefined ? Number.MAX_SAFE_INTEGER : before - 1, limit + 1)
+  const messages = rows.slice(0, limit).reverse().map(decodeMessage)
+  return { messages, nextBefore: rows.length > limit ? messages[0]!.seq : null }
 }
 
 function readReceipts(db: Connection, messages: readonly Message[]): MessageReadReceipt[] {
@@ -438,7 +473,13 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
   const store = yield* SqliteStore
   return Conversation.of({
     bootstrap: (query) => store.read((db) => bootstrap(db, query)),
-    messages: (query) => store.read((db) => messagePage(db, null, query)),
+    messages: (query) => store.read((db) => {
+      const page = messagePage(db, null, query)
+      return query.before !== undefined || query.aroundSeq !== undefined || query.after !== undefined
+        ? { ...page, readReceipts: readReceipts(db, page.messages) }
+        : page
+    }),
+    search: (input) => searchConversations(store.read, input),
     messageBookmarkSource: (id) => store.read((db) => {
       const message = getMessage(db, id)
       if (message.role === 'system') throw new NotFoundError({ message: '找不到可收藏的消息' })

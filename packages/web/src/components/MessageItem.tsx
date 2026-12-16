@@ -339,6 +339,7 @@ export function MessageItem({
   if (isSystem) {
     return (
       <article
+        id={`message-${message.id}`}
         data-testid={`message-item-${message.id}`}
         data-role="system"
         className="group flex flex-col items-start"

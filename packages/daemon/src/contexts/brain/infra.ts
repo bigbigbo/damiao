@@ -22,6 +22,7 @@ import { buildAgentPatrolInstructions, parseAgentPatrolOutput } from '../connect
 import { AmbientContextService } from '../connectors/domain.js'
 import { normalizeMcpConnectorSourceId } from '../connectors/mcp-pool.js'
 import { Conversation } from '../conversation/domain.js'
+import { aiConversationSearch, searchConversationsTool } from '../conversation/ai-search.js'
 import { MiniAppHost } from '../mini-app/domain.js'
 import { proposeMiniAppTool } from '../mini-app/infra.js'
 import { Schedules } from '../schedules/infra.js'
@@ -812,6 +813,45 @@ async function effectiveModelCapsOutput(stateDir: string | undefined): Promise<b
 }
 
 export const PiInference = Layer.succeed(BrainInference, {
+  prepareConversationSearch: (cwd, signal) => Effect.tryPromise({
+    try: async () => {
+      signal.throwIfAborted()
+      const effective = await new BrainModelConfigStore(cwd).getEffectiveModel(cwd)
+      if (!effective.provider || !effective.modelId) return undefined
+      signal.throwIfAborted()
+      const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+      signal.throwIfAborted()
+      const runtime = await ModelRuntime.create({ signal })
+      signal.throwIfAborted()
+      // A virtual model may route each call to a different provider.
+      const model = runtime.getPhysicalModel(effective.provider, effective.modelId)
+      if (!model || !runtime.hasConfiguredAuth(model.provider)) return undefined
+
+      return (instructions, prompt, signal) => Effect.tryPromise({
+        try: async () => {
+          signal.throwIfAborted()
+          try {
+            const result = await runtime.completeSimple(model, {
+              systemPrompt: instructions,
+              messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+            }, {
+              signal, maxRetries: 0, disableContinuation: true,
+              // Credential resolution may finish after cancellation, before the provider stream starts.
+              transformHeaders: (headers) => { signal.throwIfAborted(); return headers },
+            })
+            if (result.stopReason === 'error' || result.stopReason === 'aborted') {
+              throw new Error(result.errorMessage ?? 'Conversation search inference failed')
+            }
+            return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')
+          } finally {
+            await runtime.settleCredentialWrites()
+          }
+        },
+        catch: inferenceError,
+      })
+    },
+    catch: inferenceError,
+  }),
   capsOutput: () => Effect.serviceOption(DaemonConfig).pipe(Effect.flatMap((config) => Effect.promise(() =>
     effectiveModelCapsOutput(Option.isSome(config) ? config.value.directory : undefined).catch(() => false)))),
   infer: (request) => Effect.acquireUseRelease(
@@ -1375,7 +1415,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number }) {
         }
         const isAccepting = () => accepting && !completed && !activeRun.userAborted
 
-        const tools: BrainTool[] = []
+        const tools: BrainTool[] = [searchConversationsTool(conversation.search)]
         const sessions = message.role === 'user' ? yield* store.read((db) => db.prepare<[Message['threadId']],
           { id: string; goal: string; paused: number; atTurnLimit: number }>(`
           SELECT id, goal, needs_attention AS paused, turn_count >= turn_limit AS atTurnLimit FROM herdr_sessions
@@ -1628,6 +1668,8 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number }) {
         }
         return { draft }
       }),
+      searchConversations: (input, signal) => aiConversationSearch(input, conversation.search,
+        (cancellation) => engine.prepareConversationSearch?.(directory, cancellation) ?? Effect.succeed(undefined), signal),
       deltas,
       activeTurns: () => [...foregroundMessages.values()].reduce((total, count) => total + count, 0),
       activeMessages: () => [...foregroundMessages.keys()],

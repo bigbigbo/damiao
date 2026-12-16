@@ -216,7 +216,7 @@ test('a turn streams activity and text deltas over SSE before the reply is saved
   assert.deepEqual((await stream.next()).data, { ...scope, text: '42.' })
   const final = await stream.until((event) => event.type === 'message.created')
   assert.equal(final.seq, posted.message.seq + 1)
-  assert.deepEqual(toolLists, [['schedule', 'asset_path', 'asset', 'loop_capture', 'loop_feedback', 'attention_rule', 'world_fact', 'create_side_chat']])
+  assert.deepEqual(toolLists, [['search_conversations', 'schedule', 'asset_path', 'asset', 'loop_capture', 'loop_feedback', 'attention_rule', 'world_fact', 'create_side_chat']])
   const snapshot = await daemon.json<Bootstrap>('/bootstrap', 200)
   const saved = snapshot.messages.at(-1)
   assert.deepEqual(
