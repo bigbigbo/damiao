@@ -15,7 +15,7 @@ export interface ContinuationRow {
   loop_id: string; prompt: string; status: LoopContinuationStatus; hops_used: number; max_hops: number
   max_duration_minutes: number; started_at: string | null; deadline_at: string | null; stage_note: string | null
   last_summary: string | null; next_run_at: string | null; pending_digest: string | null; pending_summary: string | null
-  run_id: string | null; resume_touch_id: string | null; tokens_used: number
+  run_id: string | null; resume_touch_id: string | null; tokens_used: number; budget_waived: 0 | 1
 }
 
 export const readContinuation = (db: Connection, id: string) => db.prepare<[string], ContinuationRow>(
@@ -26,9 +26,15 @@ export const continuationManaged = (db: Connection, id: string) => Boolean(db.pr
   `SELECT 1 FROM loop_continuations WHERE loop_id = ? AND status IN ${quietStatuses}`,
 ).get(id))
 
-export const continuationView = (row: ContinuationRow): LoopContinuation => ({
+// Historical budget-stop cards didn't offer an explicit waiver.
+const offersBudgetWaiver = (db: Connection, touchId: string) => Boolean(db.prepare(
+  "SELECT 1 FROM touches WHERE id = ? AND json_extract(meta_json, '$.continuationBudgetWaiver') = 1",
+).get(touchId))
+
+export const continuationView = (db: Connection, row: ContinuationRow): LoopContinuation => ({
   status: row.status, hopsUsed: row.hops_used, maxHops: row.max_hops, stageNote: row.stage_note,
   startedAt: row.started_at, nextCheckAt: row.next_run_at, canExtend: row.resume_touch_id !== null,
+  ...(row.resume_touch_id && offersBudgetWaiver(db, row.resume_touch_id) ? { extendKind: 'daily_budget_waiver' } : {}),
 })
 
 export function armContinuation(db: Connection, loopId: string, input: LoopContinuationInput) {
@@ -40,13 +46,13 @@ export function armContinuation(db: Connection, loopId: string, input: LoopConti
     VALUES (?, ?, 'armed', ?, ?) ON CONFLICT(loop_id) DO UPDATE SET prompt = excluded.prompt,
       max_hops = excluded.max_hops, max_duration_minutes = excluded.max_duration_minutes,
       status = 'armed', hops_used = 0, started_at = NULL, deadline_at = NULL, stage_note = NULL, last_summary = NULL,
-      next_run_at = NULL, pending_digest = NULL, pending_summary = NULL, run_id = NULL, resume_touch_id = NULL`)
+      next_run_at = NULL, pending_digest = NULL, pending_summary = NULL, run_id = NULL, resume_touch_id = NULL, budget_waived = 0`)
     .run(loopId, input.prompt, input.maxHops ?? DEFAULT_HOPS, input.maxDurationMinutes ?? DEFAULT_DURATION_MINUTES)
 }
 
 export function cancelContinuation(db: Connection, loopId: string) {
   db.prepare(`UPDATE loop_continuations SET status = 'cancelled', next_run_at = NULL, run_id = NULL, resume_touch_id = NULL,
-    pending_digest = NULL, pending_summary = NULL WHERE loop_id = ? AND status IN ${quietStatuses}`).run(loopId)
+    pending_digest = NULL, pending_summary = NULL, budget_waived = 0 WHERE loop_id = ? AND status IN ${quietStatuses}`).run(loopId)
 }
 
 export function extendContinuation(db: Connection, loopId: string, now: Date, touchId?: string) {
@@ -56,7 +62,8 @@ export function extendContinuation(db: Connection, loopId: string, now: Date, to
     throw new ValidationError({ message: '续跑状态已变化，请查看最新进度。' })
   }
   db.prepare(`UPDATE loop_continuations SET status = 'waiting', hops_used = 0, max_hops = ?, started_at = NULL,
-    deadline_at = NULL, next_run_at = ?, resume_touch_id = NULL WHERE loop_id = ?`).run(DEFAULT_HOPS, now.toISOString(), loopId)
+    deadline_at = NULL, next_run_at = ?, resume_touch_id = NULL, budget_waived = ? WHERE loop_id = ?`)
+    .run(DEFAULT_HOPS, now.toISOString(), Number(offersBudgetWaiver(db, offered)), loopId)
   db.prepare("UPDATE touches SET reaction = COALESCE(reaction, 'extend_continuation') WHERE id = ?").run(offered)
   db.prepare("UPDATE loops SET state = 'open', court = 'me', updated_at = ? WHERE id = ?").run(now.toISOString(), loopId)
 }

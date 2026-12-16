@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
-import { AttentionLedger, CaptureLoopInput, ValidationError, type CaptureLoopReceipt, type LoopContinuationStatus, type LoopProbeBinding } from '@damiao/contracts'
+import { AttentionLedger, CaptureLoopInput, ValidationError, type AttentionConfig, type CaptureLoopReceipt, type LoopContinuationStatus, type LoopProbeBinding } from '@damiao/contracts'
 import { Schema } from 'effect'
+import { CONTINUATION_MAX_HOP_MS, CONTINUATION_MAX_TOKENS } from '../src/contexts/attention/domain.js'
 import { AttentionService } from '../src/contexts/attention/infra.js'
 import { validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand } from '../src/contexts/brain/command-guards.js'
 import { TOKEN_BUDGET_EXHAUSTED_MESSAGE, type InferenceRequest } from '../src/contexts/brain/domain.js'
@@ -35,6 +36,7 @@ function deferred<T = void>() {
 
 const chat = (h: Harness) => h.sql<{ role: string; content: string; refs_json: string }>('SELECT role, content, refs_json FROM messages ORDER BY seq')
 const attempts = (h: Harness) => h.requests.filter(settleTool)
+const waiverState = (h: Harness, id: string) => h.sql<{ budget_waived: number }>('SELECT budget_waived FROM loop_continuations WHERE loop_id = ?', id)
 const ledger = async (h: Harness) => Schema.decodeUnknownSync(AttentionLedger)(await h.api('/attention/ledger'))
 const tick = (h: Harness, clock: () => Date) => h.run(h.attention.tick(clock(), { clock, prep: false, triage: false, patrol: false }))
 const capture = (h: Harness, probe: LoopProbeBinding, continuation: NonNullable<CaptureLoopInput['continuation']> = { prompt }) =>
@@ -51,7 +53,7 @@ async function status(h: Harness, id: string, expected: LoopContinuationStatus) 
 }
 
 function metered(request: InferenceRequest, tokens: number) {
-  request.onUsage?.({ input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, total: tokens })
+  request.onUsage?.({ input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, total: tokens, effective: tokens })
 }
 
 test('E3 probe wakes an opted-in loop once and delivers a single final report without a card', async (t) => {
@@ -79,7 +81,7 @@ test('E3 probe wakes an opted-in loop once and delivers a single final report wi
         assert.ok(jsonSchema.properties && field in jsonSchema.properties, `missing property ${field}`)
       }
       assert.match(request.context.message.content, /文件已就绪/u)
-      metered(request, 321)
+      request.onUsage?.({ input: 111, output: 10, cacheRead: 1801, cacheWrite: 19, total: 1941, effective: 321 })
       await tool.execute(done)
     }
     return ''
@@ -269,24 +271,23 @@ test('the elapsed window expires a sleeping loop, terminal done survives hitting
   assert.match((await chat(h))[2]!.content, /额度已用完/u)
 })
 
-test('settlement priority preserves escalate at cap, allows wait at per-hop ceiling when daily headroom remains, and escalates unsettled budget exhaustion', async (t) => {
+test('settlement priority preserves escalate at daily cap and allows wait at the per-hop ceiling when daily headroom remains', async (t) => {
   const h = await createAttentionHarness(t, emptyFocus, {
-    config: { continuationDailyCap: 40_000, dailyTokenCap: 100_000 },
+    config: { continuationDailyCap: 240_000, dailyTokenCap: 300_000 },
     probes: { readFile: async () => 'ready' },
     infer: async (request) => {
       const tool = settleTool(request)
       if (!tool) return ''
       const attemptNo = attempts(h).length
       if (attemptNo === 1) {
-        // Hop 1 consumes the full per-hop tokenBudget (16_000) and settles as wait; 24_000 daily headroom remains.
-        assert.equal(request.tokenBudget, 16_000)
-        metered(request, 16_000)
+        assert.equal(request.tokenBudget, CONTINUATION_MAX_TOKENS)
+        metered(request, CONTINUATION_MAX_TOKENS)
         await tool.execute({ ...pause, recheckAfterSeconds: 300 })
         return ''
       }
       if (attemptNo === 2) {
-        // Hop 2 consumes the full remaining daily cap and explicitly escalates with user options.
-        metered(request, 24_000)
+        assert.equal(request.tokenBudget, 40_000)
+        metered(request, 40_000)
         await tool.execute({ outcome: 'escalate', report: '需要人工审批变更。',
           options: [{ label: '确认审批', replyText: '我已审批' }] })
         return ''
@@ -305,16 +306,201 @@ test('settlement priority preserves escalate at cap, allows wait at per-hop ceil
   assert.match(message!.content, /需要人工审批变更/u)
   const [card] = JSON.parse(message!.refs_json)
   assert.deepEqual(card.options.map((option: { label: string }) => option.label), ['确认审批'])
+})
 
-  // Separate harness verifying unsettled TOKEN_BUDGET_EXHAUSTED_MESSAGE escalates with continuation_budget_stopped.
-  const h2 = await createAttentionHarness(t, emptyFocus, {
+test('unlimited continuation persists across config patches, bypasses the shared cap and still stops at the single-hop fuse', async (t) => {
+  const now = at(7, 9)
+  const h = await createAttentionHarness(t, emptyFocus, {
+    clock: () => now,
     probes: { readFile: async () => 'ready' },
-    infer: () => Promise.reject(new Error(TOKEN_BUDGET_EXHAUSTED_MESSAGE)),
+    infer: async (request) => {
+      if (!settleTool(request)) return ''
+      assert.equal(request.tokenBudget, CONTINUATION_MAX_TOKENS)
+      metered(request, CONTINUATION_MAX_TOKENS)
+      return 'No settlement even though the final response reached the fuse.'
+    },
   })
-  const exhausted = await capture(h2, file('/unsettled-exhausted'))
-  const stopped = await status(h2, exhausted.loop.id, 'escalated')
-  assert.equal(stopped.continuation?.canExtend, true)
-  assert.match((await chat(h2))[0]!.content, /用量上限/u)
+  const defaults = await h.api<AttentionConfig>('/attention/config')
+  assert.deepEqual([defaults.dailyTokenCap, defaults.continuationDailyCap], [1_000_000, 500_000])
+  await h.exec((db) => db.prepare(`INSERT INTO proactive_token_usage (id, kind, tokens_total, created_at)
+    VALUES ('prior-usage', 'agent_patrol', 120, ?)`).run(now.toISOString()))
+  const updated = await h.send<AttentionConfig>('PUT', '/attention/config', { dailyTokenCap: 100, continuationDailyCap: null })
+  assert.equal(updated.continuationDailyCap, null)
+  await h.send('PUT', '/attention/config', { dailyQuota: 2 })
+  assert.equal((await h.api<AttentionConfig>('/attention/config')).continuationDailyCap, null)
+  assert.equal(JSON.parse(await readFile(join(h.stateDir, 'attention-config.json'), 'utf8')).continuationDailyCap, null)
+
+  const { loop } = await capture(h, file('/unlimited'))
+  const stopped = await status(h, loop.id, 'escalated')
+  assert.equal(stopped.continuation?.canExtend, false)
+  const [message] = await chat(h)
+  assert.match(message!.content, /调用量已达到单轮安全上限，已熔断暂停/u)
+  const [card] = JSON.parse(message!.refs_json)
+  assert.deepEqual(card.options.map((option: { action: string }) => option.action), ['ack'])
+  assert.deepEqual(await h.sql('SELECT reason_codes_json FROM touches WHERE id = ?', card.touchId),
+    [{ reason_codes_json: '["continuation_budget_stopped"]' }])
+  await h.send('PATCH', `/attention/loops/${loop.id}`, { action: 'extend_continuation' }, 400)
+  await h.send('POST', `/attention/touches/${card.touchId}/react`, { optionId: 'ack' })
+  const { budget } = await ledger(h)
+  assert.deepEqual([budget.continuationCap, budget.continuationTokens, budget.spentTokens], [null, 200_000, 200_120])
+  assert.deepEqual(await h.sql('SELECT tokens_used, resume_touch_id FROM loop_continuations WHERE loop_id = ?', loop.id),
+    [{ tokens_used: 200_000, resume_touch_id: null }])
+  const finite = await h.send<AttentionConfig>('PUT', '/attention/config', { continuationDailyCap: 0 })
+  assert.equal(finite.continuationDailyCap, 0)
+  const next = await capture(h, file('/finite'))
+  assert.equal((await status(h, next.loop.id, 'escalated')).continuation?.extendKind, 'daily_budget_waiver')
+  assert.equal(attempts(h).length, 1)
+})
+
+test('daily exhaustion after wait offers a waiver that lasts exactly five hops and then clears', async (t) => {
+  let now = at(7, 9)
+  const clock = () => now
+  const h = await createAttentionHarness(t, emptyFocus, {
+    clock, config: { dailyTokenCap: 100 }, probes: { readFile: async () => 'ready' },
+    infer: async (request) => {
+      const tool = settleTool(request)
+      if (tool) {
+        assert.equal(request.tokenBudget, attempts(h).length === 1 ? 100 : CONTINUATION_MAX_TOKENS)
+        metered(request, 100)
+        await tool.execute({ ...pause, recheckAfterSeconds: 120 })
+      }
+      return ''
+    },
+  })
+  const { loop } = await capture(h, file('/wait-at-daily-cap'))
+  const stopped = await status(h, loop.id, 'escalated')
+  assert.equal(stopped.continuation?.extendKind, 'daily_budget_waiver')
+  const [message] = await chat(h)
+  assert.match(message!.content, /今日后台核实额度已用完/u)
+  const [card] = JSON.parse(message!.refs_json)
+  assert.equal(card.options[0].label, '豁免今日上限并继续盯 5 轮')
+  await h.send('POST', `/attention/touches/${card.touchId}/react`, { optionId: 'extend' })
+  const resumed = await status(h, loop.id, 'waiting')
+  assert.equal(resumed.continuation?.hopsUsed, 1)
+  assert.deepEqual(await waiverState(h, loop.id), [{ budget_waived: 1 }])
+  await h.send('POST', `/attention/touches/${card.touchId}/react`, { optionId: 'extend' }, 409)
+
+  for (const minute of [2, 4, 6, 8]) {
+    now = at(7, 9, minute)
+    await tick(h, clock)
+    await status(h, loop.id, minute === 8 ? 'escalated' : 'waiting')
+  }
+  assert.equal(attempts(h).length, 6)
+  const messages = await chat(h)
+  assert.equal(messages.length, 2)
+  assert.match(messages[1]!.content, /已跑完 5 轮/u)
+  assert.equal(JSON.parse(messages[1]!.refs_json)[0].options[0].label, '继续盯 5 轮')
+  assert.deepEqual(await waiverState(h, loop.id), [{ budget_waived: 0 }])
+})
+
+test('an ordinary limit extension cannot waive the daily cap, but an explicit Live Desk waiver runs and clears on done', async (t) => {
+  const h = await createAttentionHarness(t, emptyFocus, { probes: { readFile: async () => 'ready' }, infer: async (request) => {
+    const tool = settleTool(request)
+    if (tool) await tool.execute(attempts(h).length === 1 ? { ...pause, recheckAfterSeconds: 300 } : done)
+    return ''
+  } })
+  const { loop } = await capture(h, file('/limit'), { prompt, maxHops: 1 })
+  await status(h, loop.id, 'escalated')
+  await h.send('PUT', '/attention/config', { continuationDailyCap: 0 })
+  const extend = () => h.send('PATCH', `/attention/loops/${loop.id}`, { action: 'extend_continuation' })
+  await extend()
+  assert.equal((await status(h, loop.id, 'escalated')).continuation?.extendKind, 'daily_budget_waiver')
+  assert.deepEqual(await waiverState(h, loop.id), [{ budget_waived: 0 }])
+  assert.equal(attempts(h).length, 1)
+  await extend()
+  await status(h, loop.id, 'done')
+  assert.equal(attempts(h)[1]?.tokenBudget, CONTINUATION_MAX_TOKENS)
+  assert.deepEqual(await waiverState(h, loop.id), [{ budget_waived: 0 }])
+  assert.equal((await chat(h)).length, 3)
+})
+
+test('token-budget abort offers a waiver at the daily cap but not when the waived hop trips its own fuse', async (t) => {
+  const h = await createAttentionHarness(t, emptyFocus, {
+    config: { continuationDailyCap: 50 }, probes: { readFile: async () => 'ready' },
+    infer: async (request) => {
+      if (!settleTool(request)) return ''
+      const first = attempts(h).length === 1
+      assert.equal(request.tokenBudget, first ? 50 : CONTINUATION_MAX_TOKENS)
+      metered(request, request.tokenBudget!)
+      throw new Error(TOKEN_BUDGET_EXHAUSTED_MESSAGE)
+    },
+  })
+  const { loop } = await capture(h, file('/fuel'))
+  await status(h, loop.id, 'escalated')
+  const [offer] = JSON.parse((await chat(h))[0]!.refs_json)
+  await h.send('POST', `/attention/touches/${offer.touchId}/react`, { optionId: 'extend' })
+  assert.equal((await status(h, loop.id, 'escalated')).continuation?.canExtend, false)
+  const [, message] = await chat(h)
+  assert.match(message!.content, /调用量已达到单轮安全上限/u)
+  assert.deepEqual(JSON.parse(message!.refs_json)[0].options.map((option: { action: string }) => option.action), ['ack'])
+  assert.deepEqual(await waiverState(h, loop.id), [{ budget_waived: 0 }])
+})
+
+test('re-arming or cancelling a waiting extension discards its daily waiver', async (t) => {
+  let content = 'ready'
+  const h = await createAttentionHarness(t, emptyFocus, {
+    config: { continuationDailyCap: 0 }, probes: { readFile: async () => content },
+    infer: async (request) => {
+      await settleTool(request)?.execute({ ...pause, recheckAfterSeconds: 120 })
+      return ''
+    },
+  })
+  const startWaived = async (path: string) => {
+    const { loop } = await capture(h, file(path))
+    await status(h, loop.id, 'escalated')
+    await h.send('PATCH', `/attention/loops/${loop.id}`, { action: 'extend_continuation' })
+    await status(h, loop.id, 'waiting')
+    assert.deepEqual(await waiverState(h, loop.id), [{ budget_waived: 1 }])
+    return loop.id
+  }
+  const cancelled = await startWaived('/cancel-waiver')
+  await h.send('PATCH', `/attention/loops/${cancelled}`, { action: 'drop' })
+  await status(h, cancelled, 'cancelled')
+  assert.deepEqual(await waiverState(h, cancelled), [{ budget_waived: 0 }])
+
+  const rearmed = await startWaived('/re-arm-waiver')
+  content = 'pending'
+  await h.send('POST', '/attention/loops', { loopId: rearmed, title: '交付物检查', probe: file('/replacement'), continuation: { prompt } }, 201)
+  await status(h, rearmed, 'armed')
+  assert.deepEqual(await waiverState(h, rearmed), [{ budget_waived: 0 }])
+})
+
+test('a stalled hop aborts at the ten-minute fuse or the nearer overall deadline, with different offers', async (t) => {
+  let now = at(7, 9)
+  const clock = () => now
+  const timeouts: number[] = []
+  const expectedRemainder = 8 * 60_000
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    if (ms !== CONTINUATION_MAX_HOP_MS && ms !== expectedRemainder) return timeout(ms)
+    timeouts.push(ms)
+    return timeout(25)
+  })
+  const h = await createAttentionHarness(t, emptyFocus, { clock, probes: { readFile: async () => 'ready' } })
+  h.attention.bindBrain({
+    activeTurns: () => 0,
+    async continueLoop(attempt, signal) {
+      if (attempt.title === '短窗口' && attempt.hop === 1) {
+        return { settlement: { ...pause, outcome: 'wait', recheckAfterSeconds: 120 } }
+      }
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return { failure: 'aborted' }
+    },
+  })
+  const slow = await capture(h, file('/stalled'))
+  assert.equal((await status(h, slow.loop.id, 'escalated')).continuation?.canExtend, false)
+  assert.match((await chat(h))[0]!.content, /耗时达到单轮安全上限/u)
+  const { loop } = await h.send<CaptureLoopReceipt>('POST', '/attention/loops', {
+    title: '短窗口', fulfillment: true, probe: file('/short'), continuation: { prompt, maxDurationMinutes: 10 },
+  }, 201)
+  await status(h, loop.id, 'waiting')
+  now = at(7, 9, 2)
+  await tick(h, clock)
+  const limit = await status(h, loop.id, 'escalated')
+  assert.equal(limit.continuation?.canExtend, true)
+  assert.equal(limit.continuation?.extendKind, undefined)
+  assert.match((await chat(h))[1]!.content, /总时长上限/u)
+  assert.deepEqual(timeouts, [CONTINUATION_MAX_HOP_MS, CONTINUATION_MAX_HOP_MS, expectedRemainder])
 })
 
 test('manual closure cancels a running hop and late settlement cannot write or send a message', async (t) => {

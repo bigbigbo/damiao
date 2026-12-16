@@ -1,5 +1,6 @@
-import type {
-  AttentionHabit, AttentionLedger, AttentionLoop, AttentionOnboarding, AttentionWrap, LoopContinuationStatus, UpdateAttentionHabitInput, UpdateAttentionLoopInput,
+import {
+  CONTINUATION_DAILY_WAIVER_LABEL, type AttentionHabit, type AttentionLedger, type AttentionLoop, type AttentionOnboarding, type AttentionWrap,
+  type LoopContinuationStatus, type UpdateAttentionHabitInput, type UpdateAttentionLoopInput,
 } from '@damiao/contracts'
 import { useMutation } from '@tanstack/react-query'
 import { Archive, BookCheck, ChevronDown, CircleDashed, Inbox, NotebookTabs, Pin, RotateCcw, ScanSearch, Sunset } from 'lucide-react'
@@ -47,7 +48,10 @@ function LoopRow({ loop, detail, actions, onUpdateLoop, showFacts = false, prior
   const objects = [...new Set([loop.sourceKey, ...loop.objectKeys])].filter((key): key is string => Boolean(key?.trim()))
   const inlineFacts = showFacts && !priority
   const continuation = loop.continuation
-  const rowActions = continuation?.canExtend ? [{ label: '继续盯 5 轮', input: { action: 'extend_continuation' } } as const, ...actions] : actions
+  const rowActions = continuation?.canExtend ? [{
+    label: continuation.extendKind === 'daily_budget_waiver' ? CONTINUATION_DAILY_WAIVER_LABEL : '继续盯 5 轮',
+    input: { action: 'extend_continuation' },
+  } as const, ...actions] : actions
   return (
     <li data-testid={`attention-loop-${loop.id}`} className={cn(
       'flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3 py-2.5 sm:px-4',
@@ -369,7 +373,8 @@ export function AttentionDesk({
           <h2 className="text-sm font-semibold">今日智能额度</h2>
           <p className="tabular-nums text-[var(--damiao-text-secondary)]">
             今日智能额度已用 {budgetPercent(budget.spentTokens, budget.tokenCap)}%（{budget.spentTokens}/{budget.tokenCap} tokens） · 提前整理 {budget.prepTokens}/{budget.prepCap} tokens
-            {budget.continuationCap !== undefined ? ` · 后台核实 ${budget.continuationTokens ?? 0}/${budget.continuationCap} tokens` : ''}
+            {budget.continuationCap === null ? ` · 后台核实 ${(budget.continuationTokens ?? 0).toLocaleString()} tokens（不限）`
+              : budget.continuationCap !== undefined ? ` · 后台核实 ${budget.continuationTokens ?? 0}/${budget.continuationCap} tokens` : ''}
           </p>
           {today.nextUp ? <p className="wrap-anywhere text-[var(--damiao-text-secondary)]">下一项：{today.nextUp}</p> : null}
         </div>

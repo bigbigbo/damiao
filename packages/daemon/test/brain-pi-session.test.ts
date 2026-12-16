@@ -18,6 +18,7 @@ import {
   sideChatSystemPrompt, systemPrompt, tailWithinBudget,
   type ActiveBrainSessionControls, type BrainActivityStep, type BrainTool, type InferenceRequest, type TurnContext,
 } from '../src/contexts/brain/index.js'
+import { watchSessionUsage } from '../src/contexts/brain/infra.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { DaemonConfig } from '../src/platform/config.js'
@@ -77,10 +78,11 @@ const errorReply = (message: string, partialText?: string): ModelReply => (send,
   response.end(`data: ${JSON.stringify({ error: { message } })}\n\n`)
 }
 
-const toolCallReply = (name: string, args: object, text?: string): ModelReply => (send, response) => {
+const toolCallReply = (name: string, args: object, text?: string, usage?: object): ModelReply => (send, response) => {
   if (text) send({ role: 'assistant', content: text })
   send({ role: 'assistant', tool_calls: [{ index: 0, id: `call-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
   send({}, 'tool_calls')
+  if (usage) response.write(`data: ${JSON.stringify({ choices: [], usage })}\n\n`)
   response.end('data: [DONE]\n\n')
 }
 
@@ -1133,13 +1135,41 @@ test('tailWithinBudget keeps the newest messages that fit, and tool steps and qu
   )
 })
 
-test('unattended continuation session exports an object tool schema, omits mutating tools, blocks bash write bypasses, and ends on settle', async (context) => {
+test('session budget discounts only cache reads, counts total-only responses, and aborts at the effective threshold', () => {
+  const events = new EventEmitter()
+  let aborts = 0
+  const watch = watchSessionUsage({
+    subscribe(listener) { events.on('event', listener); return () => { events.off('event', listener) } },
+    async abort() { aborts++ },
+  }, 37)
+  const messageEnd = (usage: object) => events.emit('event', { type: 'message_end', message: { role: 'assistant', usage } })
+  const turnEnd = () => events.emit('event', { type: 'turn_end', toolResults: [{}] })
+
+  messageEnd({ input: 5, output: 4, cacheRead: 111, cacheWrite: 3, totalTokens: 123 })
+  turnEnd()
+  assert.equal(watch.exhausted(), false)
+  assert.deepEqual(watch.usage(), { input: 5, output: 4, cacheRead: 111, cacheWrite: 3, total: 123, effective: 24 })
+
+  messageEnd({ totalTokens: 8 })
+  messageEnd({ input: 20, cacheRead: 2, output: -5, totalTokens: 5 })
+  assert.deepEqual(watch.usage(), { input: 25, output: 4, cacheRead: 113, cacheWrite: 3, total: 136, effective: 37 })
+  turnEnd()
+  turnEnd()
+  assert.equal(watch.exhausted(), true)
+  assert.equal(aborts, 1)
+  watch.dispose()
+})
+
+test('unattended Pi continuation completes a cache-heavy read-only hop and stops on settlement', async (context) => {
   const dirs = await fixture(context)
   const { root } = dirs
   const target = join(root, 'should-not-exist.txt')
+  const usage = { prompt_tokens: 15_680, completion_tokens: 20, total_tokens: 15_700,
+    prompt_tokens_details: { cached_tokens: 14_000, cache_write_tokens: 80 } }
   const { provider, requests, wireText } = await loopbackModel(context, root, [
-    toolCallReply('bash', { command: `echo 'pwned' | uniq - ${target}` }),
-    toolCallReply('loop_continuation_settle', { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' }),
+    toolCallReply('bash', { command: `echo 'pwned' | uniq - ${target}` }, undefined, usage),
+    toolCallReply('ls', { path: root }, undefined, usage),
+    toolCallReply('loop_continuation_settle', { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' }, undefined, usage),
   ])
   const infer = await configureLoopback(dirs, provider)
   let settled: CheckedSettlement | undefined
@@ -1151,6 +1181,7 @@ test('unattended continuation session exports an object tool schema, omits mutat
     reportUsage() {},
   }, controller.signal, (result) => { settled = result })
 
+  let measured: Parameters<NonNullable<InferenceRequest['onUsage']>>[0] | undefined
   await infer(turnRequest({ message: message(1, 'user', '{"hop":1}'), history: [] }, {
     cwd: root,
     instructions: '',
@@ -1160,9 +1191,11 @@ test('unattended continuation session exports an object tool schema, omits mutat
     thinkingOverride: 'low',
     tools: [settle],
     tokenBudget: 16_000,
+    onUsage: (value) => { measured = value },
   }))
 
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 3)
+  assert.deepEqual(measured, { input: 4800, output: 60, cacheRead: 42_000, cacheWrite: 240, total: 47_100, effective: 9300 })
   const toolNames = (requests[0]?.tools ?? []).map(({ function: fn }) => fn.name)
   assert.ok(toolNames.includes('read'))
   assert.ok(toolNames.includes('bash'))

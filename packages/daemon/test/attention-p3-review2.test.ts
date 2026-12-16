@@ -122,6 +122,7 @@ const prepTouches = (h: Harness) => h.sql<{ at: string; tokens: number; meta: st
 test('a slow probe does not hold the prep permit across the 04:00 budget rollover', async (context) => {
   const h = await createAttentionHarness(context, '## 在跟的事\n', {
     prepDailyCap: 20_000,
+    config: { dailyTokenCap: 100_000 },
     infer: (request) => {
       if (!request.disableAllTools) return '好的。'
       request.onUsage?.({ total: 600 } as never)
@@ -163,6 +164,7 @@ test('review2 2: the provider check crossing 04:00 is re-read inside the booking
   let fail = false
   const h = await createAttentionHarness(context, '## 在跟的事\n', {
     prepDailyCap: 20_000,
+    config: { dailyTokenCap: 100_000 },
     capsOutput: () => {
       if (crossOnCheck) clock = sec(8, 4, 0, 1)
       return true

@@ -328,6 +328,32 @@ test('Focus exposes only safe original links in a protected new tab', async (con
   assert.equal(ui.query('[data-testid="attention-loop-unsafe"] a'), null)
 })
 
+test('Live Desk renders unlimited continuation spend and distinguishes waivers from ordinary extensions and fuses', async (context) => {
+  const ui = await mount(context)
+  const { AttentionDesk } = await import('../src/components/AttentionDesk.js')
+  const paused = { status: 'escalated', hopsUsed: 1, maxHops: 5, stageNote: null, startedAt: stamp, nextCheckAt: null, canExtend: true } as const
+  const items = [
+    { ...loop('daily', '今日额度用完'), continuation: { ...paused, extendKind: 'daily_budget_waiver' as const } },
+    { ...loop('normal', '达到轮数上限'), continuation: paused },
+    { ...loop('fuse', '单轮熔断'), continuation: { ...paused, canExtend: false } },
+  ]
+  const state = ledger({ items, active: items })
+  const calls: unknown[] = []
+  await ui.render(ui.createElement(AttentionDesk, {
+    ledger: { ...state, budget: { ...state.budget, continuationCap: null, continuationTokens: 12_345 } },
+    onUpdateLoop: async (id, input) => { calls.push([id, input]) },
+  }))
+  const text = ui.query('[data-testid="attention-budget-details"]')?.textContent ?? ''
+  assert.ok(text.includes(`后台核实 ${(12_345).toLocaleString()} tokens（不限）`))
+  assert.doesNotMatch(text, /\/null/)
+  const extend = (id: string) => `[data-testid="attention-loop-${id}-extend_continuation"]`
+  assert.equal(ui.query(extend('daily'))?.textContent, '豁免今日上限并继续盯 5 轮')
+  assert.equal(ui.query(extend('normal'))?.textContent, '继续盯 5 轮')
+  assert.equal(ui.query(extend('fuse')), null)
+  await ui.click(extend('daily'))
+  assert.deepEqual(calls, [['daily', { action: 'extend_continuation' }]])
+})
+
 test('review2 M5 (web): usePresenceReporter reports interaction on input, compositionstart, and compositionupdate', async (context) => {
   const ui = await mount(context)
   const { Effect } = await import('effect')

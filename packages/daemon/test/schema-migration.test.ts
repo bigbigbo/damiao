@@ -842,3 +842,40 @@ test('v20 upgrades cleanly to v21 loop_continuations, enforces constraints, and 
     assert.deepEqual(db.prepare('SELECT * FROM loop_continuations').all(), [])
   })
 })
+
+test('v23 continuation budget migration preserves existing rows and is safe to retry', async (t) => {
+  const { root, start } = await fixture(t)
+  const directory = join(root, 'v23-upgrade')
+  const initial = await start(directory)
+  await initial.stop()
+  const path = join(directory, 'damiao.db')
+  const old = new Database(path)
+  const rows = `SELECT * FROM loop_continuations`
+  let existing
+  try {
+    old.exec(`
+      ALTER TABLE loop_continuations DROP COLUMN budget_waived;
+      PRAGMA user_version = 23;
+      INSERT INTO loops (id, title, created_at, updated_at) VALUES ('v23-loop', '在跟事项', '${at(1)}', '${at(1)}');
+      INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes, hops_used, last_summary, tokens_used)
+        VALUES ('v23-loop', '核实状态', 'waiting', 5, 120, 2, '现有进度', 456);
+    `)
+    existing = old.prepare(rows).all()
+  } finally { old.close() }
+
+  const upgraded = await start(directory)
+  await upgraded.write((db) => {
+    assert.deepEqual(db.prepare(rows).all(), [{ ...existing[0] as object, budget_waived: 0 }])
+    assert.throws(() => db.prepare('UPDATE loop_continuations SET budget_waived = 2').run(), /CHECK constraint failed/)
+    db.exec('UPDATE loop_continuations SET budget_waived = 1; PRAGMA user_version = 23;')
+  })
+  await upgraded.stop()
+
+  const retried = await start(directory)
+  await retried.read((db) => {
+    assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION)
+    assert.deepEqual(db.prepare(rows).all(), [{ ...existing[0] as object, budget_waived: 1 }])
+    assert.equal(db.pragma('integrity_check', { simple: true }), 'ok')
+    assert.deepEqual(db.pragma('foreign_key_check'), [])
+  })
+})

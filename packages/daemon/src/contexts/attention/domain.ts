@@ -16,15 +16,16 @@ export const MIN_VERIFY_MS = 5 * MINUTE
 export const MAX_VERIFY_MS = DAY
 export const PROBE_BROKEN_AFTER_FAILURES = 3
 export const UNDO_WINDOW_MS = 7 * DAY
-export const DEFAULT_DAILY_TOKEN_CAP = 100_000
+export const DEFAULT_DAILY_TOKEN_CAP = 1_000_000
 export const DEFAULT_ARRIVAL_HOUR = 10
 export const DEFAULT_WRAP_HOUR = 18
 /** Proactive Prep: per-run ceiling, default daily sub-bucket, and the share of the total cap where prep stops. */
 export const PREP_MAX_TOKENS = 8_000
 export const DEFAULT_PREP_DAILY_CAP = 20_000
 export const PREP_STOP_RATIO = 0.7
-export const DEFAULT_CONTINUATION_DAILY_CAP = 40_000
-export const CONTINUATION_MAX_TOKENS = 16_000
+export const DEFAULT_CONTINUATION_DAILY_CAP = 500_000
+export const CONTINUATION_MAX_TOKENS = 200_000
+export const CONTINUATION_MAX_HOP_MS = 10 * 60_000
 export const LOGICAL_DAY_ANCHOR_MINUTES = 240
 
 export const digestOf = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)

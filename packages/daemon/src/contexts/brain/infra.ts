@@ -369,23 +369,27 @@ function extractSessionTokenUsage(messages: readonly unknown[]): InferenceTokenU
   let output = 0
   let cacheRead = 0
   let cacheWrite = 0
-  let explicitTotal = 0
+  let total = 0
+  let effectiveTenths = 0
+  const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0
 
   for (const raw of messages) {
     if (typeof raw !== 'object' || raw === null) continue
     const msg = raw as { role?: unknown; usage?: Record<string, unknown> }
     if (msg.role !== 'assistant' || !msg.usage || typeof msg.usage !== 'object') continue
     const u = msg.usage
-    const i = typeof u.input === 'number' && Number.isFinite(u.input) ? u.input : 0
-    const o = typeof u.output === 'number' && Number.isFinite(u.output) ? u.output : 0
-    const cr = typeof u.cacheRead === 'number' && Number.isFinite(u.cacheRead) ? u.cacheRead : 0
-    const cw = typeof u.cacheWrite === 'number' && Number.isFinite(u.cacheWrite) ? u.cacheWrite : 0
-    const tot = typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) ? u.totalTokens : 0
+    const i = count(u.input)
+    const o = count(u.output)
+    const cr = count(u.cacheRead)
+    const cw = count(u.cacheWrite)
+    const rawTotal = count(u.totalTokens) || i + o + cr + cw
     input += i
     output += o
     cacheRead += cr
     cacheWrite += cw
-    explicitTotal += tot > 0 ? tot : (i + o + cr + cw)
+    total += rawTotal
+    // Pi normalizes input separately from both cache buckets. Keep total-only responses in mixed sessions.
+    effectiveTenths += cr > 0 ? Math.min(rawTotal * 10, (i + o + cw) * 10 + cr) : rawTotal * 10
   }
 
   return {
@@ -393,14 +397,15 @@ function extractSessionTokenUsage(messages: readonly unknown[]): InferenceTokenU
     output,
     cacheRead,
     cacheWrite,
-    total: explicitTotal,
+    total,
+    effective: Math.min(total, Math.ceil(effectiveTenths / 10)),
   }
 }
 
 /**
  * Sums the usage of every assistant response of one run as it ends, failed responses included: Pi drops a
  * failed attempt from `session.messages` before retrying it. With a `tokenBudget`, the session is aborted at the
- * end of a tool turn once usage reaches it, so the follow-up request for those tool results is never sent.
+ * end of a tool turn once effective usage reaches it, so the follow-up request for those tool results is never sent.
  */
 export function watchSessionUsage(
   session: { subscribe(listener: (event: { readonly type: string }) => void): () => void; abort(): Promise<void> },
@@ -415,7 +420,7 @@ export function watchSessionUsage(
       onUsage?.(extractSessionTokenUsage(responses))
     }
     if (event.type !== 'turn_end' || tokenBudget === undefined || exhausted) return
-    if (extractSessionTokenUsage(responses).total >= tokenBudget && ((event as { readonly toolResults?: readonly unknown[] }).toolResults?.length ?? 0) > 0) {
+    if (((event as { readonly toolResults?: readonly unknown[] }).toolResults?.length ?? 0) > 0 && extractSessionTokenUsage(responses).effective >= tokenBudget) {
       exhausted = true
       void session.abort().catch(() => {})
     }
@@ -1132,7 +1137,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number }) {
     const inferWithinBudget = (kind: 'agent_patrol' | 'memory_consolidation', request: InferenceRequest) =>
       attention
         ? attention.spendBackgroundBudget(kind, (tokenBudget, reportUsage) =>
-          engine.infer({ ...request, tokenBudget, onUsage: (usage) => reportUsage(usage.total) }))
+          engine.infer({ ...request, tokenBudget, onUsage: (usage) => reportUsage(usage.effective) }))
         : engine.infer(request)
     schedules?.bind({
       async query(schedule, previousReport, signal, { manual } = { manual: false }) {
@@ -1298,7 +1303,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number }) {
           readOnlyGuard: { allowFullTools: false, allowedWritePaths: [], unattended: true },
           context: { message: syntheticBackgroundMessage(prompt), history: [] },
           tools: [tool], tokenBudget: attempt.tokenBudget, thinkingOverride: 'low',
-          onDelta() {}, onUsage: (usage) => attempt.reportUsage(usage.total),
+          onDelta() {}, onUsage: (usage) => attempt.reportUsage(usage.effective),
         }).pipe(Effect.provideService(DaemonConfig, config), Effect.result), { signal })
         if (settlement) return { settlement }
         if (result._tag === 'Failure' && result.failure.message === TOKEN_BUDGET_EXHAUSTED_MESSAGE) return { budgetExhausted: true }

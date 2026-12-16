@@ -223,6 +223,7 @@ test('2B prep: read-only talking points for an explicit loop, booked before the 
   const prompts: string[] = []
   const h = await createAttentionHarness(context, '## 在跟的事\n', {
     prepDailyCap: 20_000,
+    config: { dailyTokenCap: 100_000 },
     infer: (request) => {
       if (!request.disableAllTools) return '好的。'
       if (request.context.message.content.startsWith('场合=')) return ''

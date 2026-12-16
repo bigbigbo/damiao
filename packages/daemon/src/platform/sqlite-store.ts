@@ -50,7 +50,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 23
+export const SCHEMA_VERSION = 24
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -153,9 +153,15 @@ function openDatabase(path: string, directory: string) {
     db.pragma('journal_mode = WAL')
     const version = db.pragma('user_version', { simple: true })
     const legacyReminders = [0, 5, 6, 7, 8].includes(Number(version)) ? readLegacyFocusReminders(directory) : []
+    const finishContinuationMigration = () => {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('loop_continuations') WHERE name = 'budget_waived'").get()) {
+        db.exec('ALTER TABLE loop_continuations ADD COLUMN budget_waived INTEGER NOT NULL DEFAULT 0 CHECK (budget_waived IN (0, 1))')
+      }
+      db.pragma(`user_version = ${SCHEMA_VERSION}`)
+    }
     const finishSearchMigration = () => {
       db.exec(version === 22 ? migrateV22ToV23Sql : migrateV21ToV23Sql)
-      db.pragma(`user_version = ${SCHEMA_VERSION}`)
+      finishContinuationMigration()
     }
     const finishMigration = () => {
       if (version !== 19) db.exec(migrateV18ToV19Sql)
@@ -266,6 +272,8 @@ function openDatabase(path: string, directory: string) {
         if (version === 20) db.exec(migrateV20ToV21Sql)
         finishSearchMigration()
       }).immediate()
+    } else if (version === 23) {
+      db.transaction(finishContinuationMigration).immediate()
     } else if (version !== SCHEMA_VERSION) {
       throw new Error(`Unsupported database schema version: ${version}`)
     }

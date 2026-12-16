@@ -97,7 +97,7 @@ export function attentionTools(
   return [loopCaptureTool(attention, recordRef, { accepting, onCapture: progress.onCapture }), {
     name: 'loop_feedback',
     stepLabel: '更新待办',
-    description: 'Apply what the user said about a loop in the ledger. done = finished; defer / snooze = later (until = ISO 8601 with offset, omitted means the next arrival); this_week = by the end of this week; someday = park it; drop = not doing it; undo_close = reopen something crossed off in the last 7 days; reopen = it is not done after all; update_due = change the deadline (dueAt, null clears it); claim = the user takes it over; extend_continuation = start five more rounds after a paused continuation, only when the user asks. Use the ref from the index, such as F-07.',
+    description: 'Apply what the user said about a loop in the ledger. done = finished; defer / snooze = later (until = ISO 8601 with offset, omitted means the next arrival); this_week = by the end of this week; someday = park it; drop = not doing it; undo_close = reopen something crossed off in the last 7 days; reopen = it is not done after all; update_due = change the deadline (dueAt, null clears it); claim = the user takes it over; extend_continuation = start five more rounds after a paused continuation, only when the user asks. If the pause offers a daily budget waiver, only extend when the user explicitly agrees to waive the cap. Use the ref from the index, such as F-07.',
     parameters: LoopFeedbackInput,
     async execute(input, signal) {
       const { loop, ...feedback } = decodeFeedback(input)
