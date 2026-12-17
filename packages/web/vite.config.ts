@@ -216,8 +216,9 @@ if (allowedHosts.some((name) => name.startsWith(".") || name.includes("*"))) {
 export default defineConfig({
   plugins: [localHostTokenInjectPlugin(), depChangeRestartPlugin(), previewGzipPlugin(), react(), tailwindcss()],
   optimizeDeps: {
-    // Load the standalone ESM directly so a stale dev cache cannot break the first export.
-    exclude: ["modern-screenshot"],
+    // Load lazy standalone ESM packages directly so Vite's dev dep optimizer cannot stall or
+    // invalidate in-flight dynamic imports with 504 Outdated Optimize Dep.
+    exclude: ["modern-screenshot", "shiki", "mermaid"],
   },
   server: {
     host,
