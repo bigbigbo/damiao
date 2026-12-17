@@ -317,6 +317,8 @@ const escalationReason = '续跑只允许核实。需要写入、发送或用户
 function createBackgroundReadOnlyExtension(guard: BackgroundReadOnlyGuard, cwd: string, mountedTools: readonly BrainTool[]): ExtensionFactory {
   const allowedResolved = new Set(guard.allowedWritePaths.map((p) => resolve(cwd, p)))
   const mountedNames = new Set(mountedTools.map(({ name }) => name))
+  const allowFullTools = !guard.unattended && guard.allowFullTools
+  const blockedReason = guard.unattended ? escalationReason : '此后台回合仅允许只读检查。'
   return (api) => {
     api.on('tool_call', async (event) => {
       if (nativeReadTools.has(event.toolName)) {
@@ -324,10 +326,10 @@ function createBackgroundReadOnlyExtension(guard: BackgroundReadOnlyGuard, cwd: 
         return undefined
       }
       if (event.toolName === 'edit' || event.toolName === 'write') {
-        if (guard.allowFullTools) return undefined
+        if (allowFullTools) return undefined
         const rawPath = (event.input as { path?: unknown })?.path
         const resolved = typeof rawPath === 'string' ? resolve(cwd, rawPath) : ''
-        return allowedResolved.has(resolved) ? undefined : { block: true, reason: escalationReason }
+        return allowedResolved.has(resolved) ? undefined : { block: true, reason: blockedReason }
       }
       if (event.toolName === 'bash') {
         const rawCmd = (event.input as { command?: unknown })?.command
@@ -336,8 +338,8 @@ function createBackgroundReadOnlyExtension(guard: BackgroundReadOnlyGuard, cwd: 
           validateReadOnlyRecheckCommand(cmd)
           guard.onReadOnlyInspection?.()
         } catch (error) {
-          if (guard.unattended || !guard.allowFullTools) {
-            return { block: true, reason: `${escalationReason} ${error instanceof Error ? error.message : String(error)}` }
+          if (!allowFullTools) {
+            return { block: true, reason: `${blockedReason} ${error instanceof Error ? error.message : String(error)}` }
           }
         }
         return undefined
@@ -627,7 +629,7 @@ export async function openPiSession(
         : {
             // Pi reapplies these modifiers after restoring the recorded tool loadout.
             tools: ['+grep', '+find', '+ls', '+tool_search', ...customTools.map(({ name }) => `+${name}`),
-              ...(unattended && !request.readOnlyGuard?.allowFullTools && !request.readOnlyGuard?.allowedWritePaths.length
+              ...(unattended && !request.readOnlyGuard?.allowedWritePaths.length
                 ? ['-edit', '-write'] : [])],
           }),
   })

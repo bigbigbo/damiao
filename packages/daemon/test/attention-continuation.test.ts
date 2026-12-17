@@ -9,7 +9,7 @@ import { AttentionLedger, CaptureLoopInput, ValidationError, type AttentionConfi
 import { Schema } from 'effect'
 import { CONTINUATION_MAX_HOP_MS, CONTINUATION_MAX_TOKENS } from '../src/contexts/attention/domain.js'
 import { AttentionService } from '../src/contexts/attention/infra.js'
-import { validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand } from '../src/contexts/brain/command-guards.js'
+import { catastrophicBashReason, herdrLifecycleBashReason, validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand } from '../src/contexts/brain/command-guards.js'
 import { TOKEN_BUDGET_EXHAUSTED_MESSAGE, type InferenceRequest } from '../src/contexts/brain/domain.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { SqliteStore } from '../src/platform/sqlite-store.js'
@@ -824,5 +824,92 @@ test('both recheck validators apply the same hard fences to every pipeline stage
       assert.throws(() => validate(command), (error: unknown) =>
         error instanceof ValidationError && message.test(error.message), JSON.stringify(command))
     }
+  }
+})
+
+test('shell fences inspect command substitutions at every depth but not quoted literal data', () => {
+  const catastrophic: [string, RegExp][] = [
+    ['echo "$(rm -rf /)"', /recursive delete/u],
+    ['echo "`rm -rf /`"', /recursive delete/u],
+    ['echo "`echo \\`rm -rf /\\``"', /recursive delete/u],
+    ['echo "$(git push --force origin main)"', /git push --force/u],
+    ['echo "$(mkfs.ext4 /dev/example)"', /disk formatting/u],
+    [`printf '%s' "$(printf '%s' ")" 'x|y'; (echo "$(git push --force origin main)"))"`, /git push --force/u],
+  ]
+  const herdr: [string, RegExp][] = [
+    ['echo "$(herdr agent start worker)"', /herdr_dispatch/u],
+    ['echo "`herdr worktree remove --force`"', /herdr_cleanup/u],
+    ['grep "$(printf x > herdr-settings.json)" /dev/null', /Herdr 设置/u],
+  ]
+  for (const [command, reason] of catastrophic) assert.match(catastrophicBashReason(command) ?? '', reason, command)
+  for (const [command, reason] of herdr) assert.match(herdrLifecycleBashReason(command) ?? '', reason, command)
+
+  const backgroundOnly: [string, RegExp][] = [
+    ['echo "$(sudo id)"', /privilege escalation/u],
+    ['echo "$(dd if=/dev/zero of=/dev/example)"', /raw disk/u],
+    ['echo "$(echo "$(PATH=/example custom-inspector)")"', /PATH/u],
+    ['echo "`LD_PRELOAD=/example custom-inspector`"', /LD_PRELOAD/u],
+    ['echo "$(printf x\n)"', /控制字符/u],
+    ['echo "`printf x\x1b`"', /控制字符/u],
+    ['echo "$(printf x"', /无法安全解析/u],
+    ['echo "`printf x"', /无法安全解析/u],
+  ]
+  for (const validate of [validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand]) {
+    for (const [command, reason] of [...catastrophic, ...herdr, ...backgroundOnly]) {
+      assert.throws(() => validate(command), reason, JSON.stringify(command))
+    }
+    for (const command of [
+      "printf '%s' '$(rm -rf /)' '`herdr agent start worker`'",
+      'echo "\\$(rm -rf /) \\`herdr agent start worker\\`"',
+      `printf '%s' "$(cat 'herdr-settings.json' | grep '(a|b)')" | grep 'file|name'`,
+      `printf '%s' "$(printf '%s' case)"`,
+    ]) {
+      assert.equal(validate(command), command)
+      assert.equal(catastrophicBashReason(command), undefined, command)
+      assert.equal(herdrLifecycleBashReason(command), undefined, command)
+    }
+  }
+})
+
+test('shell fences follow interpreter flags, builtin and env split-string arguments', () => {
+  const catastrophic = [
+    'sh -c -- "rm -rf /"',
+    'sh -c -e "rm -rf /"',
+    'sh -ec "rm -rf /"',
+    'sh -ce -o errexit -- "rm -rf /"',
+    'builtin eval "rm -rf /"',
+    'env -S "rm -rf /"',
+    'env --split-string="rm -rf" /',
+    `env -iS 'sh -ec' 'rm -rf /'`,
+  ]
+  const herdr = [
+    'bash -c -- "herdr agent start worker"',
+    'bash -c --noprofile "herdr agent start worker"',
+    `env --split-string 'herdr agent start' worker`,
+  ]
+  for (const command of catastrophic) assert.match(catastrophicBashReason(command) ?? '', /recursive delete/u, command)
+  for (const command of herdr) assert.match(herdrLifecycleBashReason(command) ?? '', /herdr_dispatch/u, command)
+  for (const validate of [validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand]) {
+    for (const command of catastrophic) assert.throws(() => validate(command), /recursive delete/u, command)
+    for (const command of herdr) assert.throws(() => validate(command), /herdr_dispatch/u, command)
+    assert.throws(() => validate('sh -c -- "PATH=/example custom-inspector"'), /PATH/u)
+    assert.throws(() => validate('env -S "FOO=1 LD_PRELOAD=/example custom-inspector"'), /LD_PRELOAD/u)
+    const allowed = `env -S 'sh -ec' -- 'custom-inspector list | grep "a|b"'`
+    assert.equal(validate(allowed), allowed)
+  }
+})
+
+test('recheck rejects sensitive environment declarations in compound and nested commands', () => {
+  for (const validate of [validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand]) {
+    for (const [command, reason] of [
+      ['export LD_PRELOAD=/example.so && custom-inspector', /LD_PRELOAD/u],
+      ['export PATH=/example; custom-inspector', /PATH/u],
+      ['declare -x LD_PRELOAD=/example.so || custom-inspector', /LD_PRELOAD/u],
+      ['typeset -x NODE_OPTIONS+=--version; custom-inspector', /NODE_OPTIONS/u],
+      ['local BASH_ENV', /BASH_ENV/u],
+      ['echo "$(export DYLD_INSERT_LIBRARIES=/example)"', /DYLD_INSERT_LIBRARIES/u],
+    ] as const) assert.throws(() => validate(command), reason, command)
+    const allowed = "export MODE='read|test' && custom-inspector list || printf '%s' 'export PATH=/example'"
+    assert.equal(validate(allowed), allowed)
   }
 })

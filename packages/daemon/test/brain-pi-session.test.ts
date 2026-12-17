@@ -1248,11 +1248,32 @@ test('unattended tool loadout and interception share the read-only capability bo
   }
 
   const authorized = await openPiSession({
-    ...request, readOnlyGuard: { allowFullTools: false, allowedWritePaths: ['report.txt'], unattended: true },
+    ...request, readOnlyGuard: { allowFullTools: true, allowedWritePaths: ['report.txt'], unattended: true },
   }, { modelRuntime, model, stateDir })
   context.after(() => authorized.dispose())
   assert.ok(authorized.getActiveToolNames().includes('write'))
   assert.equal(await emit(authorized, 'write', { path: './report.txt' }), undefined)
   assert.equal((await emit(authorized, 'write', { path: 'other.txt' }))?.block, true)
   assert.equal((await emit(authorized, 'schedule'))?.block, true)
+  assert.equal((await emit(authorized, 'bash', { command: 'PATH=/example fixture-inspector list' }))?.block, true)
+})
+
+test('non-continuation background guard never suggests an unmounted settlement tool', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model } = await loopbackModel(context, root, [])
+  const pi = await openPiSession(turnRequest({ message: message(1, 'user', 'Inspect'), history: [] }, {
+    cwd: root, sessionMode: 'ephemeral',
+    readOnlyGuard: { allowFullTools: false, allowedWritePaths: [] },
+  }), { modelRuntime, model, stateDir })
+  context.after(() => pi.dispose())
+  for (const [toolName, input] of [
+    ['edit', { path: 'report.txt' }],
+    ['write', { path: 'report.txt' }],
+    ['bash', { command: 'PATH=/example fixture-inspector list' }],
+  ] as const) {
+    const result = await pi.extensionRunner.emitToolCall({ type: 'tool_call', toolName, toolCallId: randomUUID(), input })
+    assert.equal(result?.block, true, toolName)
+    assert.match(result?.reason ?? '', /后台回合仅允许只读检查/u)
+    assert.doesNotMatch(result?.reason ?? '', /loop_continuation_settle/u)
+  }
 })

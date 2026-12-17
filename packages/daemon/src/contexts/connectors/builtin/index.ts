@@ -195,8 +195,10 @@ export async function collectEnabledConnectorBrainTools(
       }),
     ).catch(() => [])
 
+    const { readOnlyToolAllowlist } = descriptor
     for (const tool of connectorTools) {
-      if (tool.readOnly !== true || !tool.execute || seenNames.has(tool.name)) continue
+      if (tool.readOnly !== true || !tool.execute || seenNames.has(tool.name) ||
+        (readOnlyToolAllowlist && !readOnlyToolAllowlist.includes(tool.name))) continue
       seenNames.add(tool.name)
       const jsonSchema =
         tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)

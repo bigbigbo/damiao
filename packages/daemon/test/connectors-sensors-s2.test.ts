@@ -1243,14 +1243,15 @@ test('Review Regression I4 + Minors: Jira tool stops paginating at maxResults, I
     'https://mcp.example.com/v1/mcp/',
   )
 
-  // Minor: collectEnabledConnectorBrainTools strictly filters readOnly === true and forwards AbortSignal
+  // Both the read-only marker and the local connector's allowlist apply to mounted tools.
   let receivedSignal: AbortSignal | undefined
   registry.register({
     id: 'custom-mixed',
     kind: 'local-plugin',
     name: 'Mixed',
-    description: 'Exposes one readOnly and one write tool',
+    description: 'Exposes an explicitly allowed read tool',
     configSchema: [],
+    readOnlyToolAllowlist: ['custom_read'],
     async probe() {
       return { status: 'ready', detail: 'ok' }
     },
@@ -1266,6 +1267,12 @@ test('Review Regression I4 + Minors: Jira tool stops paginating at maxResults, I
           },
         },
         {
+          name: 'custom_excluded_read',
+          description: 'Read only, but not in the allowlist',
+          readOnly: true,
+          async execute() { return { ok: true } },
+        },
+        {
           name: 'custom_write',
           description: 'Mutates',
           readOnly: false,
@@ -1278,8 +1285,7 @@ test('Review Regression I4 + Minors: Jira tool stops paginating at maxResults, I
   })
   await registry.updateConfig('custom-mixed', { enabled: true })
   const mixedTools = await collectEnabledConnectorBrainTools(registry)
-  assert.ok(mixedTools.some((t) => t.name === 'custom_read'))
-  assert.equal(mixedTools.some((t) => t.name === 'custom_write'), false, 'Write tools must not be exposed by collectEnabledConnectorBrainTools')
+  assert.deepEqual(mixedTools.map(({ name }) => name).filter((name) => name.startsWith('custom_')), ['custom_read'])
   const controller = new AbortController()
   await mixedTools.find((t) => t.name === 'custom_read')!.execute({}, controller.signal)
   assert.equal(receivedSignal, controller.signal, 'AbortSignal must be forwarded to connector tool execute()')
