@@ -182,6 +182,7 @@ export function ThreadPanel({
               assistantName={assistantName}
               readReceipt={mergedReadReceipts[message.id]}
               assets={assetsByReply.get(message.id)}
+              assetApi={api}
               bookmarks={bookmarks}
               onOpenAsset={onOpenAsset}
               onOpenThreadById={onOpenThread}

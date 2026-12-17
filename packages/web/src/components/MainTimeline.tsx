@@ -49,6 +49,7 @@ export interface MainTimelineProps {
   readonly jumpVersion?: number
   readonly onOpenThreadById: (threadId: ThreadId) => void
   readonly assets?: ReadonlyArray<AssetRecord>
+  readonly assetApi?: MessageItemProps['assetApi']
   readonly bookmarks?: MessageItemProps['bookmarks']
   readonly onOpenAsset?: (assetId: string) => void
   readonly onSendMessage: (payload: ComposerSubmission) => Promise<string | void>
@@ -85,6 +86,7 @@ export function MainTimeline({
   jumpVersion,
   onOpenThreadById,
   assets = [],
+  assetApi,
   bookmarks,
   onOpenAsset,
   onSendMessage,
@@ -178,6 +180,7 @@ export function MainTimeline({
               linkedThreadTitle={linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined}
               linkedDecision={linkedDecision}
               assets={assetsByReply.get(message.id)}
+              assetApi={assetApi}
               bookmarks={bookmarks}
               onOpenAsset={onOpenAsset}
               onOpenThreadById={onOpenThreadById}

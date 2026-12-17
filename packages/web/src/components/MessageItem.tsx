@@ -26,6 +26,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { Schema } from 'effect'
 import { isWorldFactStatus } from '../lib/share-card.js'
 import type { MessageBookmarks } from '../queries/hooks.js'
+import type { ApiClient } from '../services/api.js'
 import { copyTextToClipboard } from '../services/clipboard.js'
 import { splitTextWithLinks } from '../services/linkify.js'
 import {
@@ -72,6 +73,7 @@ export interface MessageItemProps {
   readonly linkedDecision?: Decision
   /** Artifacts written during the turn this reply closed; rendered as clickable capsules. */
   readonly assets?: ReadonlyArray<AssetRecord>
+  readonly assetApi?: ApiClient
   readonly bookmarks?: MessageBookmarks | undefined
   readonly onOpenAsset?: (assetId: string) => void
   readonly isActiveThreadAnchor?: boolean
@@ -96,6 +98,7 @@ export function MessageItem({
   linkedThreadTitle,
   linkedDecision,
   assets,
+  assetApi,
   bookmarks,
   onOpenAsset,
   isActiveThreadAnchor = false,
@@ -410,7 +413,7 @@ export function MessageItem({
 
       <div className="w-full min-w-0 max-w-[92%] sm:max-w-[88%]">
         {assets && assets.length > 0 && onOpenAsset ? (
-          <AssetCapsules assets={assets} onOpenAsset={onOpenAsset} />
+          <AssetCapsules assets={assets} api={assetApi} onOpenAsset={onOpenAsset} />
         ) : null}
         {threadTitle ? threadTrigger : null}
         {linkedDecision && onAnswerDecision ? (

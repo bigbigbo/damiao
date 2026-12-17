@@ -551,10 +551,10 @@ test('MarkdownContent styles GFM task lists without bullet dots and handles link
 
   const items = [...taskList.querySelectorAll('li.task-list-item')]
   assert.equal(items.length, 2)
-  const checkboxes = [...taskList.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+  const checkboxes = [...taskList.querySelectorAll('[role="checkbox"][aria-disabled="true"]')]
   assert.equal(checkboxes.length, 2)
-  assert.equal(checkboxes[0]?.hasAttribute('checked'), true)
-  assert.equal(checkboxes[1]?.hasAttribute('checked'), false)
+  assert.equal(checkboxes[0]?.getAttribute('aria-checked'), 'true')
+  assert.equal(checkboxes[1]?.getAttribute('aria-checked'), 'false')
 
   const links = [...doc.querySelectorAll('a')]
   assert.equal(links.length, 2)

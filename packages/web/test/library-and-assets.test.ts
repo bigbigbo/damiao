@@ -253,7 +253,7 @@ interface AssetServer {
   reindexed: number
   items: ReadonlyArray<ReturnType<typeof asset>>
   content: (id: string) => AssetContentResponse | null
-  raw: (entry?: string | null) => Response
+  raw: (entry?: string | null, id?: string) => Response | Promise<Response>
   rawEntries?: string[]
   beforeBookmark?: () => Promise<Response | void>
   bookmarkWrites: string[]
@@ -306,15 +306,17 @@ async function mountWorkspace(
   entries: string[],
   server: AssetServer,
   messages: ReadonlyArray<Message> = [],
+  createPreviewUrl = () => 'blob:asset-preview',
 ) {
   const dom = mountDom()
   const { window, restore } = dom
   window.localStorage.setItem(tokenKey, 'test-token')
   const urlStatics = globalThis.URL as unknown as Record<string, unknown>
   const revoked: string[] = []
-  urlStatics.createObjectURL = () => 'blob:asset-preview'
+  urlStatics.createObjectURL = createPreviewUrl
   urlStatics.revokeObjectURL = (value: string) => { revoked.push(value) }
 
+  const rawRequests: Array<{ id: string; url: URL; authorization: string | null }> = []
   context.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
     const url = new URL(input, window.location.href)
     const path = url.pathname
@@ -392,7 +394,10 @@ async function mountWorkspace(
         const content = server.content(id)
         return content ? Response.json(content) : Response.json({ error: '找不到这份资产' }, { status: 404 })
       }
-      if (detail[2] === '/raw') return server.raw(url.searchParams.get('entry'))
+      if (detail[2] === '/raw') {
+        rawRequests.push({ id, url, authorization: new Headers(init.headers).get('Authorization') })
+        return server.raw(url.searchParams.get('entry'), id)
+      }
       if (detail[2] === '/reveal') {
         server.reveals.push(id)
         return Response.json({ revealed: true, path: `/agent-home/${id}` })
@@ -440,7 +445,7 @@ async function mountWorkspace(
   await act(() => root.render(createElement(StrictMode, null,
     createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
   )))
-  return { window, act, query, text, click, until, history, revoked, client }
+  return { window, act, query, text, click, until, history, revoked, rawRequests, client }
 }
 
 test('the sidebar opens 资料库 and nothing is fetched before bootstrap finishes', async (context) => {
@@ -671,6 +676,78 @@ test('chat replies carry clickable asset capsules that open the library preview'
   await click(`[data-testid="asset-capsule-${movingId}"]`)
   await until(() => query('[data-testid="library-view"]'))
   assert.equal(history.location.href, `/library?assetId=${encodeURIComponent(movingId)}`)
+})
+
+test('chat galleries load authenticated blobs, share the lightbox across images, and keep semantic file cards and Library actions', async (context) => {
+  const image = (suffix: string, title: string, messageId = mainReply.id, lane: ThreadId | null = null) =>
+    asset({ id: `artifacts/${suffix}.png`, title, kind: 'image', mimeType: 'image/png', messageId, threadId: lane, bytes: 4096 })
+  const first = image('a-inline', '第一张图片')
+  const second = image('b-inline', '第二张图片')
+  const unavailable = image('c-inline', '无法预览的图片')
+  const threadImage = image('thread-inline', '旁聊图片', threadReply.id, thread.id)
+  const code = asset({ id: 'artifacts/source.ts', title: '示例代码', messageId: mainReply.id, kind: 'code' })
+  const other = { ...contract, id: 'artifacts/contract.pdf', zone: 'artifact' as const, messageId: mainReply.id }
+  const server = createAssetServer({
+    items: [audit, first, second, unavailable, threadImage, code, other, { ...bundle, messageId: mainReply.id }],
+    raw: (_entry, id) => id === unavailable.id
+      ? Response.json({ error: '这份图片过大。' }, { status: 413 })
+      : new Response('png-bytes', { headers: { 'Content-Type': 'image/png' } }),
+  })
+  let urlIndex = 0
+  const { act, window, client, query, text, click, until, history, revoked, rawRequests } = await mountWorkspace(
+    context, ['/'], server, [mainUser, mainReply, threadUser, threadReply], () => `blob:inline-${++urlIndex}`,
+  )
+  const tile = (id: string) => `[data-testid="asset-capsule-${id}"]`
+  await until(() => query(`${tile(first.id)} img`) && query(`${tile(second.id)} img`))
+  assert.equal(query('[data-testid="asset-image-gallery"]')?.getAttribute('data-single'), 'false')
+  assert.equal(query(`${tile(first.id)} img`)?.getAttribute('alt'), first.title)
+  assert.match(query(tile(first.id))!.parentElement!.textContent!, /第一张图片.*4\.0 KB/)
+  const sources = [first, second].map((item) => query(`${tile(item.id)} img`)!.getAttribute('src'))
+  assert.ok(sources.every((src) => src?.startsWith('blob:inline-')))
+  assert.deepEqual(new Set(rawRequests.map(({ id }) => id)), new Set([first.id, second.id, unavailable.id]))
+  assert.ok(rawRequests.every(({ url, authorization }) => url.search === '' && authorization === 'Bearer test-token'))
+  await until(() => text(tile(unavailable.id)).includes('在资料库查看'))
+  assert.equal(query(`${tile(unavailable.id)} img`), null)
+  assert.deepEqual([audit, code, bundle, other].map((item) => query(tile(item.id))?.getAttribute('data-rich-tone')), [
+    'important', 'tip', 'warning', 'caution',
+  ])
+  assert.match(text(tile(code.id)), /代码.*2\.0 KB/)
+  assert.match(text(tile(bundle.id)), /成组产出.*3 个文件/)
+
+  await click(tile(second.id))
+  await until(() => query('.yarl__portal .yarl__counter'))
+  assert.match(text('.yarl__counter'), /2\s*\/\s*2/)
+  await click('.yarl__portal [aria-label="Next"]')
+  await until(() => /1\s*\/\s*2/.test(text('.yarl__counter')))
+  await click('.yarl__portal [aria-label="Close"]')
+  await until(() => !query('.yarl__portal'))
+
+  await act(async () => { query(`${tile(second.id)} img`)!.dispatchEvent(new window.Event('error')) })
+  assert.match(text(tile(second.id)), /在资料库查看/)
+  const refreshed = Promise.withResolvers<Response>()
+  const previousRaw = server.raw
+  const previousRequests = rawRequests.filter(({ id }) => id === second.id).length
+  server.raw = (entry, id) => id === second.id ? refreshed.promise : previousRaw(entry, id)
+  await act(async () => {
+    client.setQueryData<ReadonlyArray<AssetRecord>>(queryKeys.chatAssets(null), (items) =>
+      items?.map((item) => item.id === second.id ? { ...item, updatedAt: '2026-12-07T04:00:00.000Z' } : item),
+    )
+  })
+  await until(() => text(tile(second.id)).includes('正在读取图片'))
+  await until(() => rawRequests.filter(({ id }) => id === second.id).length > previousRequests)
+  await act(async () => { refreshed.resolve(new Response('refreshed-png', { headers: { 'Content-Type': 'image/png' } })) })
+  await until(() => query(`${tile(second.id)} img`))
+  assert.notEqual(query(`${tile(second.id)} img`)?.getAttribute('src'), sources[1])
+
+  await click(`[data-testid="asset-image-library-${first.id}"]`)
+  await until(() => query('[data-testid="library-image-preview"]'))
+  assert.equal(history.location.search, `?assetId=${encodeURIComponent(first.id)}`)
+  assert.ok(sources.every((src) => src && revoked.includes(src)))
+
+  await click('[data-testid="sidebar-thread-thr_active"]')
+  await until(() => query(`${tile(threadImage.id)} img`))
+  assert.equal(query('[data-testid="asset-image-gallery"]')?.getAttribute('data-single'), 'true')
+  assert.ok(rawRequests.some(({ id, authorization }) => id === threadImage.id && authorization === 'Bearer test-token'))
 })
 
 test('persisted messages can be bookmarked from both chat lanes and stay in sync with the Library', async (context) => {

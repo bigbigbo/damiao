@@ -645,6 +645,7 @@ export function App() {
       onExitHistory={() => void router.navigate({ to: '/', search: {}, replace: true })}
       onOpenThreadById={openThread}
       assets={mainChatAssets}
+      assetApi={api}
       bookmarks={messageBookmarks}
       onOpenAsset={openAsset}
       uploadImage={api.uploadImage}
