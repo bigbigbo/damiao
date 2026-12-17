@@ -46,7 +46,7 @@ function splitPipelineSegments(command: string, mode: ShellMode = 'script', star
       word = (word ?? '') + '$?'
       i = nested.end
     } else if (mode !== 'env-argv' && quote !== "'" && ch === '`') {
-      const backticks = readBacktickScript(command, i + 1)
+      const backticks = readBacktickScript(command, i + 1, quote === '"')
       const nested = splitPipelineSegments(backticks.script, 'script', 0, depth + 1)
       if (nested.quote) throw new ShellInspectionError(incompleteSubstitution)
       substitutions.push(nested)
@@ -94,13 +94,13 @@ function splitPipelineSegments(command: string, mode: ShellMode = 'script', star
   return { segments, substitutions, ...(quote ? { quote } : {}), end: command.length }
 }
 
-function readBacktickScript(command: string, start: number) {
+function readBacktickScript(command: string, start: number, inDoubleQuotes: boolean) {
   let script = ''
   for (let i = start; i < command.length; i++) {
     const ch = command[i]!
     if (ch === '`') return { script, end: i }
     const next = command[i + 1]
-    if (ch === '\\' && next !== undefined && /[$`\\\n]/.test(next)) {
+    if (ch === '\\' && next !== undefined && (/[$`\\\n]/.test(next) || (inDoubleQuotes && next === '"'))) {
       if (next !== '\n') script += next
       i++
     } else script += ch
@@ -138,7 +138,7 @@ const shellPrefixes = new Set(['if', 'then', 'else', 'elif', 'while', 'until', '
 const wrapperValueOptions = new Map<string, ReadonlySet<string>>([
   ['sudo', new Set(['-u', '-g', '-h', '-p', '-C', '-R', '-D', '-T', '-r', '-t', '--user', '--group',
     '--host', '--prompt', '--close-from', '--chroot', '--chdir', '--command-timeout', '--role', '--type'])],
-  ['env', new Set(['-u', '-C', '--unset', '--chdir', '--argv0'])],
+  ['env', new Set(['-u', '-C', '-P', '--unset', '--chdir', '--argv0'])],
   ['nice', new Set(['-n', '--adjustment'])],
   ['timeout', new Set(['-k', '-s', '--kill-after', '--signal'])],
   ['xargs', new Set(['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s', '--arg-file', '--delimiter',
@@ -186,6 +186,7 @@ function unwrapCommand(parts: readonly string[], onAssignment?: (name: string) =
       }
       const shortValueAt = option.startsWith('--') ? -1
         : [...option.slice(1)].findIndex((letter) => valueOptions.has(`-${letter}`))
+      if (binary === 'env' && shortValueAt >= 0 && option[shortValueAt + 1] === 'P') onAssignment?.('PATH')
       if (valueOptions.has(option) || shortValueAt === option.length - 2) index++
     }
     if (binary === 'timeout') index++ // The duration precedes the wrapped command.
@@ -197,7 +198,7 @@ const shellOptionsWithValue = new Set(['--rcfile', '--init-file', '--emulate'])
 
 function nestedShellScript(binary: string | undefined, args: readonly string[]): string | undefined {
   if (binary === 'eval') return (args[0] === '--' ? args.slice(1) : args).join(' ')
-  if (!binary || !['sh', 'bash', 'zsh', 'dash'].includes(binary)) return undefined
+  if (!binary || !['sh', 'bash', 'zsh', 'dash', 'ksh'].includes(binary)) return undefined
   let commandMode = false
   let index = 0
   for (; index < args.length; index++) {
@@ -223,7 +224,7 @@ type CheckShellCommand = (binary: string | undefined, args: readonly string[], o
 const controlCharacters = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u
 const controlReason = '复查命令必须是单行命令，不允许包含换行或控制字符'
 const sensitiveEnv = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'NODE_OPTIONS', 'PATH', 'BASH_ENV'])
-const declarationBuiltins = new Set(['export', 'declare', 'typeset', 'local'])
+const declarationBuiltins = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
 
 function checkSensitiveEnv(name: string) {
   const normalized = name.toUpperCase()

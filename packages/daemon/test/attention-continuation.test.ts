@@ -871,12 +871,57 @@ test('shell fences inspect command substitutions at every depth but not quoted l
   }
 })
 
+test('shell fences decode escaped quotes in double-quoted backtick substitutions', () => {
+  const catastrophic = 'echo "`sh -c \\"rm -rf /\\"`"'
+  const herdr = 'echo "`sh -c \\"herdr agent start worker\\"`"'
+  const incomplete = 'echo "`sh -c \\"echo ready`"'
+  assert.match(catastrophicBashReason(catastrophic) ?? '', /recursive delete/u)
+  assert.match(herdrLifecycleBashReason(herdr) ?? '', /herdr_dispatch/u)
+  assert.match(catastrophicBashReason(incomplete) ?? '', /无法安全解析/u)
+  assert.match(herdrLifecycleBashReason(incomplete) ?? '', /无法安全解析/u)
+
+  for (const validate of [validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand]) {
+    assert.throws(() => validate(catastrophic), /recursive delete/u)
+    assert.throws(() => validate(herdr), /herdr_dispatch/u)
+    assert.throws(() => validate(incomplete), /无法安全解析/u)
+    for (const command of [
+      'echo "`sh -c \\"printf \'%s\' \'rm -rf /\'\\"`"',
+      'echo `printf \'%s\' \\"`',
+    ]) {
+      assert.equal(validate(command), command)
+      assert.equal(catastrophicBashReason(command), undefined, command)
+      assert.equal(herdrLifecycleBashReason(command), undefined, command)
+    }
+  }
+})
+
+test('shell fences inspect the env -P command and reject its alternate path only in rechecks', () => {
+  for (const option of ['-P /usr/bin', '-P/usr/bin', '-iP /usr/bin', '-vP/usr/bin']) {
+    const catastrophic = `env ${option} rm -rf /`
+    const herdr = `env ${option} herdr agent start worker`
+    const allowed = `env ${option} git status --short`
+    assert.match(catastrophicBashReason(catastrophic) ?? '', /recursive delete/u, catastrophic)
+    assert.match(herdrLifecycleBashReason(herdr) ?? '', /herdr_dispatch/u, herdr)
+    assert.equal(catastrophicBashReason(allowed), undefined, allowed)
+    assert.equal(herdrLifecycleBashReason(allowed), undefined, allowed)
+    for (const validate of [validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand]) {
+      assert.throws(() => validate(allowed), /敏感环境变量 PATH/u, allowed)
+    }
+  }
+  for (const validate of [validateReadOnlyRecheckCommand, validateUnattendedReadOnlyCommand]) {
+    for (const command of ['env -iuP git status --short', "env -- printf '%s' -P"]) {
+      assert.equal(validate(command), command)
+    }
+  }
+})
+
 test('shell fences follow interpreter flags, builtin and env split-string arguments', () => {
   const catastrophic = [
     'sh -c -- "rm -rf /"',
     'sh -c -e "rm -rf /"',
     'sh -ec "rm -rf /"',
     'sh -ce -o errexit -- "rm -rf /"',
+    'ksh -c "rm -rf /"',
     'builtin eval "rm -rf /"',
     'env -S "rm -rf /"',
     'env --split-string="rm -rf" /',
@@ -885,6 +930,7 @@ test('shell fences follow interpreter flags, builtin and env split-string argume
   const herdr = [
     'bash -c -- "herdr agent start worker"',
     'bash -c --noprofile "herdr agent start worker"',
+    '/bin/ksh -ec "herdr agent start worker"',
     `env --split-string 'herdr agent start' worker`,
   ]
   for (const command of catastrophic) assert.match(catastrophicBashReason(command) ?? '', /recursive delete/u, command)
@@ -894,8 +940,10 @@ test('shell fences follow interpreter flags, builtin and env split-string argume
     for (const command of herdr) assert.throws(() => validate(command), /herdr_dispatch/u, command)
     assert.throws(() => validate('sh -c -- "PATH=/example custom-inspector"'), /PATH/u)
     assert.throws(() => validate('env -S "FOO=1 LD_PRELOAD=/example custom-inspector"'), /LD_PRELOAD/u)
-    const allowed = `env -S 'sh -ec' -- 'custom-inspector list | grep "a|b"'`
-    assert.equal(validate(allowed), allowed)
+    for (const command of [
+      `env -S 'sh -ec' -- 'custom-inspector list | grep "a|b"'`,
+      `ksh -c 'git status --short | grep "a|b"'`,
+    ]) assert.equal(validate(command), command)
   }
 })
 
@@ -907,9 +955,13 @@ test('recheck rejects sensitive environment declarations in compound and nested 
       ['declare -x LD_PRELOAD=/example.so || custom-inspector', /LD_PRELOAD/u],
       ['typeset -x NODE_OPTIONS+=--version; custom-inspector', /NODE_OPTIONS/u],
       ['local BASH_ENV', /BASH_ENV/u],
+      ['readonly PATH=/example; custom-inspector', /PATH/u],
+      ['echo "$(readonly LD_PRELOAD=/example.so)"', /LD_PRELOAD/u],
       ['echo "$(export DYLD_INSERT_LIBRARIES=/example)"', /DYLD_INSERT_LIBRARIES/u],
     ] as const) assert.throws(() => validate(command), reason, command)
-    const allowed = "export MODE='read|test' && custom-inspector list || printf '%s' 'export PATH=/example'"
-    assert.equal(validate(allowed), allowed)
+    for (const command of [
+      "export MODE='read|test' && custom-inspector list || printf '%s' 'export PATH=/example'",
+      "readonly MODE='read|test' && custom-inspector list || printf '%s' 'readonly PATH=/example'",
+    ]) assert.equal(validate(command), command)
   }
 })
