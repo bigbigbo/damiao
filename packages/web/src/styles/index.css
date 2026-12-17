@@ -2,6 +2,7 @@
 @import "yet-another-react-lightbox/styles.css";
 @import "yet-another-react-lightbox/plugins/counter.css";
 @import "./damiao.css";
+@import "./rich-message.css";
 @import "./share-card.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
@@ -73,6 +74,27 @@
   --damiao-success-surface: #ecfdf5;
   --damiao-success-border: #a7f3d0;
   --damiao-success-text: #065f46;
+
+  --damiao-rich-sky: #1d5e83;
+  --damiao-rich-sky-bg: #edf6fb;
+  --damiao-rich-emerald: #17624a;
+  --damiao-rich-emerald-bg: #eaf6ee;
+  --damiao-rich-iris: #624598;
+  --damiao-rich-iris-bg: #f3effb;
+  --damiao-rich-amber: #825117;
+  --damiao-rich-amber-bg: #f9f0e2;
+  --damiao-rich-rose: #98465a;
+  --damiao-rich-rose-bg: #f9edf0;
+  --damiao-rich-heading: #493328;
+  --damiao-rich-marker: #976739;
+  --damiao-rich-table-head: #f4ede4;
+  --damiao-rich-table-hover: #faf4eb;
+  --damiao-rich-task-fill: #187252;
+  --damiao-rich-diff-add: #1f3a30;
+  --damiao-rich-diff-add-text: #a7e4c4;
+  --damiao-rich-diff-remove: #432b36;
+  --damiao-rich-diff-remove-text: #ffc1ce;
+  --damiao-rich-diagram: #fbf8f2;
 
   --damiao-user-bubble-bg: linear-gradient(145deg, #2e2c38 0%, #1e1d25 100%);
   --damiao-user-bubble-shadow:
@@ -163,6 +185,27 @@
   --damiao-success-surface: #183228;
   --damiao-success-border: #386553;
   --damiao-success-text: #a7f3d0;
+
+  --damiao-rich-sky: #9bd5f3;
+  --damiao-rich-sky-bg: #1c2b33;
+  --damiao-rich-emerald: #a2dcbd;
+  --damiao-rich-emerald-bg: #1c3028;
+  --damiao-rich-iris: #cec0fa;
+  --damiao-rich-iris-bg: #30273e;
+  --damiao-rich-amber: #ebc48c;
+  --damiao-rich-amber-bg: #33291e;
+  --damiao-rich-rose: #f3a9b6;
+  --damiao-rich-rose-bg: #352329;
+  --damiao-rich-heading: #f1dfca;
+  --damiao-rich-marker: #c69b68;
+  --damiao-rich-table-head: #30281f;
+  --damiao-rich-table-hover: #2c2620;
+  --damiao-rich-task-fill: #257854;
+  --damiao-rich-diff-add: #20392e;
+  --damiao-rich-diff-add-text: #a7e4c4;
+  --damiao-rich-diff-remove: #412a30;
+  --damiao-rich-diff-remove-text: #ffc1ce;
+  --damiao-rich-diagram: #211d1a;
 
   --damiao-user-bubble-bg: linear-gradient(145deg, #353242 0%, #292735 100%);
   --damiao-user-bubble-shadow:

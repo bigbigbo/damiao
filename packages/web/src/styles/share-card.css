@@ -125,6 +125,21 @@
 }
 
 .share-card-markdown blockquote > * + * { margin-top: 8px; }
+.share-card-markdown .markdown-callout {
+  border-color: var(--share-border);
+  border-inline-start-color: var(--share-accent);
+  background: color-mix(in srgb, var(--share-accent) 9%, var(--share-surface));
+}
+.share-card-markdown .markdown-callout-header { color: var(--share-text); }
+.share-card-markdown .markdown-callout-header > svg { color: var(--share-accent); }
+.share-card-markdown .markdown-details { border-color: var(--share-border); background: var(--share-surface); }
+.share-card-markdown .markdown-details > summary {
+  color: var(--share-text);
+  border-color: var(--share-border);
+  cursor: default;
+  pointer-events: none;
+}
+.share-card-markdown .markdown-details-summary > svg { color: var(--share-accent); }
 .share-card-markdown hr { border: 0; border-top: 1px solid var(--share-border); }
 .share-card-markdown del { color: var(--share-muted); }
 

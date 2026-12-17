@@ -149,7 +149,7 @@ export function BrainStreamingCard({
 
       {hasContent ? (
         <div className="damiao-assistant-bubble max-w-full rounded-[20px] rounded-tl-sm px-4.5 py-3.5">
-          <MarkdownContent content={draft!.content} compact={compact} />
+          <MarkdownContent content={draft!.content} compact={compact} streaming />
         </div>
       ) : null}
     </article>

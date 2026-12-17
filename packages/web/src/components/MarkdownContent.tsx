@@ -1,5 +1,5 @@
-import { Check, Copy } from 'lucide-react'
-import { createContext, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { AlertTriangle, Check, ChevronRight, Info, Lightbulb, OctagonAlert, Sparkles } from 'lucide-react'
+import { Children, createContext, isValidElement, memo, useContext, useId, useMemo, type ReactNode } from 'react'
 import Markdown, {
   defaultUrlTransform,
   type Components,
@@ -7,14 +7,20 @@ import Markdown, {
 } from 'react-markdown'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
-import { copyRichContentToClipboard, copyTextToClipboard } from '../services/clipboard.js'
+import { copyRichContentToClipboard } from '../services/clipboard.js'
 import { classifyLinkTarget, remarkLinkifyBareUrls } from '../services/linkify.js'
+import { isCalloutType, rehypeCallouts, type CalloutType } from '../services/markdownCallouts.js'
 import {
   extractHastText,
+  extractTaskCheckbox,
   serializeBlockquoteForCopy,
   serializeTableForCopy,
   type HastNodeLike,
 } from '../services/markdownCopy.js'
+import { remarkDetails, remarkMarkDetails } from '../services/markdownDetails.js'
+import { MarkdownCodeBlock } from './MarkdownCodeBlock.js'
+import { MarkdownCopyButton } from './MarkdownCopyButton.js'
+import { MarkdownMermaidBlock } from './MarkdownMermaidBlock.js'
 import { cn } from './ui/cn.js'
 
 const EXTERNAL_LINK_CLASS =
@@ -22,38 +28,7 @@ const EXTERNAL_LINK_CLASS =
 
 const InsideLinkContext = createContext(false)
 const InsideBlockquoteContext = createContext(false)
-
-type CopyStatus = 'idle' | 'copied' | 'failed'
-
-function useCopyStatus(copyAction: () => Promise<boolean>) {
-  const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle')
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mountedRef = useRef(true)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-    }
-  }, [])
-
-  async function handleCopy() {
-    const ok = await copyAction()
-    if (!mountedRef.current) return
-    setCopyStatus(ok ? 'copied' : 'failed')
-    if (timerRef.current !== null) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null
-      if (mountedRef.current) setCopyStatus('idle')
-    }, ok ? 1800 : 2200)
-  }
-
-  return { copyStatus, handleCopy }
-}
+const StreamingContext = createContext(false)
 
 function extractCodeBlockProps(preNode: HastNodeLike | undefined): {
   readonly language: string
@@ -92,45 +67,51 @@ function markdownUrlTransform(url: string, key: string): string {
   return defaultUrlTransform(trimmed)
 }
 
-function MarkdownCodeBlock({ language, code }: { readonly language: string; readonly code: string }) {
-  const { copyStatus, handleCopy } = useCopyStatus(() => copyTextToClipboard(code))
+function MarkdownPre({ node, children }: { readonly node?: HastNodeLike; readonly children: ReactNode }) {
+  const streaming = useContext(StreamingContext)
+  const block = extractCodeBlockProps(node)
+  if (!block) return <pre className="markdown-code-card markdown-code-scroll">{children}</pre>
+  if (block.language.toLowerCase() === 'mermaid') return <MarkdownMermaidBlock code={block.code} streaming={streaming} />
+  return <MarkdownCodeBlock {...block} streaming={streaming} />
+}
 
+const callouts = {
+  note: { Icon: Info, label: '备注' },
+  tip: { Icon: Lightbulb, label: '提示' },
+  important: { Icon: Sparkles, label: '重要' },
+  warning: { Icon: AlertTriangle, label: '警告' },
+  caution: { Icon: OctagonAlert, label: '注意' },
+}
+
+function MarkdownCallout({ type, node, children, exportMode }: {
+  readonly type: CalloutType
+  readonly node: HastNodeLike
+  readonly children: ReactNode
+  readonly exportMode: boolean
+}) {
+  const { Icon, label } = callouts[type]
+  const title = String(node.properties?.dataCalloutTitle || '')
+  const payload = useMemo(() => serializeBlockquoteForCopy({
+    ...node,
+    children: [
+      { type: 'element', tagName: 'p', children: [{ type: 'text', value: title || label }] },
+      ...(node.children ?? []),
+    ],
+  }), [node, title, label])
   return (
-    <div
-      data-testid="markdown-code-block"
-      className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-[var(--damiao-surface-code)] text-[var(--damiao-text-code)] shadow-sm"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--damiao-surface-code-header)] px-3.5 py-1.5">
-        <span className="min-w-0 truncate font-mono text-[10.5px] tracking-wide text-[var(--damiao-text-code-label)] uppercase">
-          {language || 'TEXT'}
-        </span>
-        <button
-          type="button"
-          data-testid="markdown-code-copy"
-          data-copy-status={copyStatus}
-          aria-label={copyStatus === 'copied' ? '已复制代码块' : copyStatus === 'failed' ? '复制代码块失败' : '复制代码块'}
-          onClick={() => void handleCopy()}
-          className={cn(
-            'inline-flex shrink-0 cursor-pointer select-none items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors',
-            copyStatus === 'copied'
-              ? 'text-emerald-400'
-              : copyStatus === 'failed'
-                ? 'text-rose-400'
-                : 'text-[var(--damiao-text-code-label)] hover:bg-white/10 hover:text-[var(--damiao-text-code)]',
-          )}
-        >
-          {copyStatus === 'copied' ? (
-            <Check className="h-3 w-3" strokeWidth={1.75} />
-          ) : (
-            <Copy className="h-3 w-3" strokeWidth={1.5} />
-          )}
-          <span aria-live="polite">{copyStatus === 'copied' ? '已复制' : copyStatus === 'failed' ? '复制失败' : '复制'}</span>
-        </button>
+    <aside data-testid="markdown-callout" data-callout-type={type} className="markdown-callout">
+      <div className="markdown-callout-header">
+        <Icon size={16} aria-hidden="true" className="shrink-0" />
+        <strong>{label}</strong>
+        {title ? <span className="min-w-0 flex-1 font-semibold">{title}</span> : <span className="flex-1" />}
+        {!exportMode && payload ? (
+          <MarkdownCopyButton target="提示卡片" testId="markdown-callout-copy" className="markdown-rich-copy" copy={() => copyRichContentToClipboard(payload)} />
+        ) : null}
       </div>
-      <pre className="min-w-0 overflow-x-auto px-3 py-2.5 font-mono text-[12px] leading-5">
-        <code>{code}</code>
-      </pre>
-    </div>
+      <div className="markdown-rich-body">
+        <InsideBlockquoteContext.Provider value={!exportMode}>{children}</InsideBlockquoteContext.Provider>
+      </div>
+    </aside>
   )
 }
 
@@ -146,48 +127,24 @@ function MarkdownBlockquote({
     () => (insideBlockquote ? null : serializeBlockquoteForCopy(node)),
     [insideBlockquote, node],
   )
-  const { copyStatus, handleCopy } = useCopyStatus(() =>
-    payload ? copyRichContentToClipboard(payload) : Promise.resolve(false),
-  )
-
   if (insideBlockquote || !payload) {
     return (
-      <blockquote className="space-y-1 rounded-r-lg border-l-[3px] border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-quote)]/80 py-1.5 pr-3 pl-3.5 text-[var(--damiao-text-secondary)]">
+      <blockquote className="markdown-quote space-y-1 py-1.5 pr-3 pl-3.5">
         {children}
       </blockquote>
     )
   }
 
-  const quoteLabel =
-    copyStatus === 'copied' ? '已复制引用内容' : copyStatus === 'failed' ? '复制引用内容失败' : '复制引用内容'
-
   return (
     <blockquote
       data-testid="markdown-blockquote"
-      className="flow-root rounded-r-lg border-l-[3px] border-[var(--damiao-border-strong)] bg-[var(--damiao-surface-quote)]/80 py-2 pr-2.5 pl-3.5 text-[var(--damiao-text-secondary)] [&>*:not(button)+*]:mt-1"
+      className="markdown-quote flow-root py-2 pr-2.5 pl-3.5 [&>*:not(button)+*]:mt-1"
     >
-      <button
-        type="button"
-        data-testid="markdown-blockquote-copy"
-        data-copy-status={copyStatus}
-        aria-label={quoteLabel}
-        title={copyStatus === 'copied' ? '已复制' : copyStatus === 'failed' ? '复制失败' : '复制'}
-        onClick={() => void handleCopy()}
-        className={cn(
-          'float-right -mt-0.5 mb-1 ml-2 inline-flex size-6 cursor-pointer select-none items-center justify-center rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/80 transition-colors',
-          copyStatus === 'copied'
-            ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-            : copyStatus === 'failed'
-              ? 'border-rose-500/30 text-rose-600 dark:text-rose-400'
-              : 'text-[var(--damiao-text-muted)] hover:border-[var(--damiao-border-default)] hover:bg-[var(--damiao-surface-card)] hover:text-[var(--damiao-text-primary)]',
-        )}
-      >
-        {copyStatus === 'copied' ? (
-          <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
-        ) : (
-          <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
-        )}
-      </button>
+      <MarkdownCopyButton
+        target="引用内容" testId="markdown-blockquote-copy"
+        className="markdown-rich-copy float-right -mt-0.5 mb-1 ml-2 border bg-[var(--damiao-surface-card)]"
+        copy={() => copyRichContentToClipboard(payload)}
+      />
       <InsideBlockquoteContext.Provider value={true}>
         {children}
       </InsideBlockquoteContext.Provider>
@@ -203,11 +160,6 @@ function MarkdownTable({
   readonly children: ReactNode
 }) {
   const payload = useMemo(() => serializeTableForCopy(node), [node])
-  const { copyStatus, handleCopy } = useCopyStatus(() =>
-    payload ? copyRichContentToClipboard(payload) : Promise.resolve(false),
-  )
-  const tableLabel =
-    copyStatus === 'copied' ? '已复制表格' : copyStatus === 'failed' ? '复制表格失败' : '复制表格'
 
   return (
     <div
@@ -215,33 +167,12 @@ function MarkdownTable({
       className="min-w-0 overflow-hidden rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]"
     >
       {payload ? (
-        <div className="flex items-center justify-end border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)]/70 px-2 py-1 dark:bg-[var(--damiao-surface-elevated)]/70">
-          <button
-            type="button"
-            data-testid="markdown-table-copy"
-            data-copy-status={copyStatus}
-            aria-label={tableLabel}
-            title={copyStatus === 'copied' ? '已复制' : copyStatus === 'failed' ? '复制失败' : '复制'}
-            onClick={() => void handleCopy()}
-            className={cn(
-              'inline-flex size-6 shrink-0 cursor-pointer select-none items-center justify-center rounded-md transition-colors',
-              copyStatus === 'copied'
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : copyStatus === 'failed'
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : 'text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]',
-            )}
-          >
-            {copyStatus === 'copied' ? (
-              <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
-            ) : (
-              <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
-            )}
-          </button>
+        <div className="flex items-center justify-end border-b bg-[var(--damiao-rich-table-head)] px-2 py-1">
+          <MarkdownCopyButton target="表格" testId="markdown-table-copy" className="markdown-rich-copy" copy={() => copyRichContentToClipboard(payload)} />
         </div>
       ) : null}
       <div className="min-w-0 overflow-x-auto">
-        <table className="w-full min-w-max border-collapse text-left text-xs sm:min-w-0">
+        <table className="w-full min-w-max border-collapse text-left text-xs tabular-nums sm:min-w-0">
           {children}
         </table>
       </div>
@@ -285,78 +216,106 @@ function MarkdownSafeImage({
 
 const MARKDOWN_REMARK_PLUGINS: NonNullable<ReactMarkdownOptions['remarkPlugins']> = [
   remarkGfm,
+  remarkMarkDetails,
   remarkLinkifyBareUrls,
+  remarkDetails,
   remarkBreaks,
 ]
 
+const MARKDOWN_REHYPE_PLUGINS = [rehypeCallouts]
+
+function renderBlockquote(node: HastNodeLike | undefined, children: ReactNode, exportMode = false) {
+  const type = node?.properties?.dataCalloutType
+  if (node && isCalloutType(type)) return <MarkdownCallout type={type} node={node} exportMode={exportMode}>{children}</MarkdownCallout>
+  if (exportMode) return <blockquote>{children}</blockquote>
+  return <MarkdownBlockquote node={node}>{children}</MarkdownBlockquote>
+}
+
+function MarkdownList({ node, children, className, start, ordered }: {
+  readonly node?: HastNodeLike
+  readonly children: ReactNode
+  readonly className?: string
+  readonly start?: number
+  readonly ordered?: boolean
+}) {
+  const items = (node?.children ?? []).filter((child) => child.tagName === 'li')
+  const tasks = items.flatMap((child) => {
+    const task = extractTaskCheckbox(child.children ?? [])
+    return task ? [task.checked] : []
+  })
+  const listClass = cn('markdown-list space-y-1', tasks.length > 0 && tasks.length === items.length && 'list-none', className)
+  const list = ordered ? <ol start={start} className={listClass}>{children}</ol> : <ul className={listClass}>{children}</ul>
+  if (tasks.length < 2) return list
+
+  const completed = tasks.filter(Boolean).length
+  return (
+    <div className="markdown-checklist">
+      <span data-testid="markdown-checklist-progress" className="markdown-checklist-progress" aria-label={`已完成 ${completed} / ${tasks.length} 项`}>
+        {completed}/{tasks.length}
+      </span>
+      {list}
+    </div>
+  )
+}
+
+const taskBlockTags = new Set(['p', 'ul', 'ol', 'blockquote', 'pre', 'table', 'details', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+
+function renderTaskLabel(children: ReactNode) {
+  const parts = Children.toArray(children)
+  const firstBlock = parts.findIndex((part) => isValidElement<{ node?: HastNodeLike }>(part) && taskBlockTags.has(part.props.node?.tagName ?? ''))
+  const label = firstBlock < 0 ? parts : parts.slice(0, firstBlock)
+  return <>{label.length > 0 ? <span className="markdown-task-label">{label}</span> : null}{firstBlock >= 0 ? parts.slice(firstBlock) : null}</>
+}
+
+function detailsSummary(children: ReactNode, exportMode = false) {
+  return <summary tabIndex={exportMode ? -1 : undefined} className="markdown-details-summary"><ChevronRight aria-hidden="true" size={16} /><span>{children}</span></summary>
+}
+
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children, id, className }) => (
-    <h1 id={id} className={cn('pt-1 text-[16px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', className)}>
+    <h1 id={id} className={cn('pt-1 text-[18px] font-semibold tracking-tight', className)}>
       {children}
     </h1>
   ),
   h2: ({ children, id, className }) => (
-    <h2 id={id} className={cn('pt-0.5 text-[15px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', className)}>
+    <h2 id={id} className={cn('pt-0.5 text-[16px] font-semibold tracking-tight', className)}>
       {children}
     </h2>
   ),
   h3: ({ children, id, className }) => (
-    <h3 id={id} className={cn('text-[14px] font-semibold text-[var(--damiao-text-primary)]', className)}>
+    <h3 id={id} className={cn('text-[14px] font-semibold', className)}>
       {children}
     </h3>
   ),
   h4: ({ children, id, className }) => (
-    <h4 id={id} className={cn('text-[13px] font-semibold text-[var(--damiao-text-primary)]', className)}>
+    <h4 id={id} className={cn('text-[13px] font-semibold', className)}>
       {children}
     </h4>
   ),
   h5: ({ children, id, className }) => (
-    <h5 id={id} className={cn('text-[13px] font-semibold text-[var(--damiao-text-primary)]', className)}>
+    <h5 id={id} className={cn('text-[13px] font-semibold', className)}>
       {children}
     </h5>
   ),
   h6: ({ children, id, className }) => (
-    <h6 id={id} className={cn('text-[13px] font-semibold text-[var(--damiao-text-primary)]', className)}>
+    <h6 id={id} className={cn('text-[13px] font-semibold', className)}>
       {children}
     </h6>
   ),
   p: ({ children }) => <p>{children}</p>,
-  blockquote: ({ node, children }) => (
-    <MarkdownBlockquote node={node as unknown as HastNodeLike | undefined}>
-      {children}
-    </MarkdownBlockquote>
-  ),
-  ul: ({ children, className }) => {
-    const isTaskList = Boolean(className?.split(/\s+/).includes('contains-task-list'))
+  blockquote: ({ node, children }) => renderBlockquote(node, children),
+  details: ({ open, children }) => <details open={open} data-testid="markdown-details" className="markdown-details">{children}</details>,
+  summary: ({ children }) => detailsSummary(children),
+  ul: ({ node, children, className }) => <MarkdownList node={node} className={className}>{children}</MarkdownList>,
+  ol: ({ node, children, start, className }) => <MarkdownList ordered node={node} start={start} className={className}>{children}</MarkdownList>,
+  li: ({ node, children, id, className }) => {
+    const task = className?.includes('task-list-item') ? extractTaskCheckbox(node?.children ?? []) : null
     return (
-      <ul
-        className={cn(
-          isTaskList
-            ? 'list-none space-y-1 pl-1'
-            : 'list-disc space-y-1 pl-5 marker:text-[var(--damiao-text-muted)]',
-          className,
-        )}
-      >
-        {children}
-      </ul>
+      <li id={id} className={className} data-task-complete={task?.checked}>
+        {task?.checked ? renderTaskLabel(children) : children}
+      </li>
     )
   },
-  ol: ({ children, start, className }) => (
-    <ol
-      start={start}
-      className={cn(
-        'list-decimal space-y-1 pl-5 marker:font-mono marker:text-xs marker:text-[var(--damiao-text-muted)]',
-        className,
-      )}
-    >
-      {children}
-    </ol>
-  ),
-  li: ({ children, id, className }) => (
-    <li id={id} className={className}>
-      {children}
-    </li>
-  ),
   hr: () => <hr className="my-2 border-[var(--damiao-border-default)]" />,
   strong: ({ children }) => (
     <strong className="font-semibold text-[var(--damiao-text-primary)]">{children}</strong>
@@ -365,34 +324,24 @@ const MARKDOWN_COMPONENTS: Components = {
   del: ({ children }) => (
     <del className="text-[var(--damiao-text-muted)] line-through">{children}</del>
   ),
-  pre: ({ node, children }) => {
-    const codeBlock = extractCodeBlockProps(node as unknown as HastNodeLike | undefined)
-    if (codeBlock) {
-      return <MarkdownCodeBlock language={codeBlock.language} code={codeBlock.code} />
-    }
-    return (
-      <pre className="min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-[var(--damiao-surface-code)] px-3 py-2.5 font-mono text-[12px] leading-5 text-[var(--damiao-text-code)]">
-        {children}
-      </pre>
-    )
-  },
+  pre: ({ node, children }) => <MarkdownPre node={node}>{children}</MarkdownPre>,
   code: ({ children }) => (
-    <code className="rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-code-inline)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--damiao-text-primary)]">
+    <code className="markdown-inline-code rounded-md border px-1.5 py-0.5 font-mono text-[12.5px]">
       {children}
     </code>
   ),
   table: ({ node, children }) => (
-    <MarkdownTable node={node as unknown as HastNodeLike | undefined}>
+    <MarkdownTable node={node}>
       {children}
     </MarkdownTable>
   ),
   thead: ({ children }) => (
-    <thead className="border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-[var(--damiao-text-secondary)] dark:bg-[var(--damiao-surface-elevated)]">
+    <thead className="border-b bg-[var(--damiao-rich-table-head)] text-[var(--damiao-rich-heading)]">
       {children}
     </thead>
   ),
   tbody: ({ children }) => (
-    <tbody className="divide-y divide-[var(--damiao-border-hairline)]">{children}</tbody>
+    <tbody className="divide-y divide-[var(--damiao-border-hairline)] [&>tr:hover]:bg-[var(--damiao-rich-table-hover)]">{children}</tbody>
   ),
   tr: ({ children }) => <tr>{children}</tr>,
   th: ({ children, style }) => (
@@ -408,13 +357,9 @@ const MARKDOWN_COMPONENTS: Components = {
   input: ({ type, checked }) => {
     if (type !== 'checkbox') return null
     return (
-      <input
-        type="checkbox"
-        checked={Boolean(checked)}
-        disabled
-        readOnly
-        className="mr-1.5 align-middle"
-      />
+      <span role="checkbox" aria-checked={Boolean(checked)} aria-disabled="true" aria-label={checked ? '已完成' : '未完成'} className="markdown-task-box">
+        {checked ? <Check size={11} strokeWidth={2.75} aria-hidden="true" /> : null}
+      </span>
     )
   },
   img: ({ src, alt, title }) => <MarkdownSafeImage src={src} alt={alt} title={title} />,
@@ -466,7 +411,7 @@ const MARKDOWN_COMPONENTS: Components = {
         <span
           title={title || classified.displayPath}
           data-file-path={classified.displayPath}
-          className="inline-block min-w-0 max-w-full wrap-anywhere rounded border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-1.5 py-0.5 font-mono text-[12px] leading-4 text-[var(--damiao-text-primary)]"
+          className="markdown-file-path inline-block min-w-0 max-w-full wrap-anywhere rounded border px-1.5 py-0.5 font-mono text-[12px] leading-4"
         >
           {children}
         </span>
@@ -477,6 +422,9 @@ const MARKDOWN_COMPONENTS: Components = {
 }
 
 const EXPORT_MARKDOWN_COMPONENTS: Components = {
+  blockquote: ({ node, children }) => renderBlockquote(node, children, true),
+  details: ({ children }) => <details open data-testid="markdown-details" className="markdown-details">{children}</details>,
+  summary: ({ children }) => detailsSummary(children, true),
   a: ({ href, children, node, ...props }) => {
     if ('data-footnote-backref' in props) return null
     const target = classifyLinkTarget(href ?? '')
@@ -503,6 +451,7 @@ export interface MarkdownContentProps {
   readonly compact?: boolean
   readonly className?: string
   readonly exportMode?: boolean
+  readonly streaming?: boolean
 }
 
 export const MarkdownContent = memo(function MarkdownContent({
@@ -510,6 +459,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   compact = false,
   className,
   exportMode = false,
+  streaming = false,
 }: MarkdownContentProps) {
   const rawId = useId()
   const remarkRehypeOptions = useMemo(() => {
@@ -523,20 +473,24 @@ export const MarkdownContent = memo(function MarkdownContent({
     <div
       className={cn(
         exportMode ? 'share-card-markdown' : cn(
-          'min-w-0 space-y-2.5 wrap-anywhere text-[var(--damiao-text-primary)] tracking-[-0.005em]',
+          'markdown-prose min-w-0 space-y-2.5 wrap-anywhere text-[var(--damiao-text-primary)] tracking-[-0.005em]',
           compact ? 'text-[12.5px] leading-[1.55]' : 'text-[14px] leading-[1.65]',
         ),
         className,
       )}
     >
-      <Markdown
-        remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-        remarkRehypeOptions={remarkRehypeOptions}
-        components={exportMode ? EXPORT_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
-        urlTransform={markdownUrlTransform}
-      >
-        {content}
-      </Markdown>
+      <StreamingContext.Provider value={streaming}>
+        <Markdown
+          remarkPlugins={MARKDOWN_REMARK_PLUGINS}
+          remarkRehypeOptions={remarkRehypeOptions}
+          rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+          components={exportMode ? EXPORT_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
+          urlTransform={markdownUrlTransform}
+          skipHtml
+        >
+          {content}
+        </Markdown>
+      </StreamingContext.Provider>
     </div>
   )
 })

@@ -518,7 +518,7 @@ function linkifyMdastTree(node: MdastNode, source: string | null): void {
 }
 
 /**
- * Remark plugin to place immediately after `remarkGfm` and BEFORE `remarkBreaks`:
+ * Remark plugin to place after `remarkGfm` and BEFORE `remarkBreaks`:
  * - Keeps micromark's `protocolAutolink` & `wwwAutolink` enabled so `_`, `*`, and `~`
  *   inside bare URLs are never sliced by emphasis/strikethrough, while disabling bare
  *   `emailAutolink` and stripping GFM's post-parse autolink regex pass.
@@ -562,6 +562,7 @@ export const remarkLinkifyBareUrls: RemarkPluggable = function remarkLinkifyBare
       }
 
       if (insertedAnyMarker) {
+        if (file) file.value = activeSource
         stripInsertedBoundaryMarkers(activeTree)
         if (activeTree !== tree && Array.isArray(activeTree.children)) {
           tree.children = activeTree.children

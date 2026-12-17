@@ -67,7 +67,7 @@ function filterSignificantChildren(children: ReadonlyArray<HastNodeLike> | undef
   return children.filter((child) => !isWhitespaceText(child))
 }
 
-function extractTaskCheckbox(liChildren: ReadonlyArray<HastNodeLike>): {
+export function extractTaskCheckbox(liChildren: ReadonlyArray<HastNodeLike>): {
   readonly checked: boolean
   readonly rest: HastNodeLike[]
 } | null {

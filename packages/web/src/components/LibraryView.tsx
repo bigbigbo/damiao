@@ -26,6 +26,7 @@ import {
   Upload,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useAssetImagePreview } from '../hooks/useAssetImagePreview.js'
 import {
   useAssetContent,
   useAssetList,
@@ -92,33 +93,10 @@ async function encodeFileBase64(file: File): Promise<string> {
 }
 
 function AssetImagePreview({ api, asset }: { readonly api: ApiClient; readonly asset: AssetRecord }) {
-  const [url, setUrl] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { url, error } = useAssetImagePreview(api, asset.id, asset.updatedAt) ?? {}
   const [lightboxOpen, setLightboxOpen] = useState(false)
 
-  useEffect(() => {
-    const controller = new AbortController()
-    let objectUrl: string | null = null
-    let active = true
-    setUrl(null)
-    setError(null)
-    setLightboxOpen(false)
-    Effect.runPromise(api.fetchAssetBlob(asset.id, controller.signal))
-      .then((blob) => {
-        if (!active) return
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
-      })
-      .catch((cause) => {
-        if (!active) return
-        setError(cause instanceof HttpError ? cause.message : formatApiError(cause))
-      })
-    return () => {
-      active = false
-      controller.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [api, asset.id])
+  useEffect(() => setLightboxOpen(false), [api, asset.id, asset.updatedAt])
 
   if (error) {
     return (
