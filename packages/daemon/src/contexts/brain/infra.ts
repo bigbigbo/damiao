@@ -23,6 +23,7 @@ import { aiConversationSearch, searchConversationsTool } from '../conversation/a
 import { MiniAppHost } from '../mini-app/domain.js'
 import { proposeMiniAppTool } from '../mini-app/infra.js'
 import { ProactiveService } from '../proactive/service.js'
+import type { TextModel } from '../proactive/decision.js'
 import { proactiveTools } from '../proactive/tools.js'
 import { Schedules } from '../schedules/infra.js'
 import { noScheduledReply, scheduledQueryInstructions } from '../schedules/query.js'
@@ -433,7 +434,10 @@ export async function appendSpokenProactiveToPiSession(input: {
   }
   const sm = SessionManager.open(existingPath, sessionsDir, input.cwd)
   const entryType = input.messageId ? `${input.source ?? 'proactive-sent'}:${input.messageId}` : 'proactive-sent'
-  if (input.messageId && sm.getEntries().some((entry) => entry.type === 'custom_message' && entry.customType === entryType)) return true
+  if (input.messageId && sm.getEntries().some((entry) => entry.type === 'custom_message' && (
+    entry.customType === entryType || entry.customType === 'daemon-history' && Array.isArray(entry.details)
+      && entry.details.includes(input.messageId)
+  ))) return true
   sm.appendCustomMessageEntry(
     entryType,
     `[${input.source === 'schedule' ? '你向用户交付了时间约定' : input.source === 'proactive' ? '你主动向用户提供了新线索'
@@ -495,9 +499,11 @@ export async function openPiSession(
   if (sessionManager.getEntryCount() === 0 && !isEphemeral) {
     const summary = context.threadSummary?.trim()
     if (summary) sessionManager.appendCustomMessageEntry('sidechat-seed', `[旁聊背景摘要]\n${summary}`, false)
-    const history = tailWithinBudget(context.history, tailCharBudget).map(({ role, content }) => ({ role, content }))
-    if (history.length) {
-      sessionManager.appendCustomMessageEntry('daemon-history', `Conversation history:\n${JSON.stringify(history)}`, false)
+    const tail = tailWithinBudget(context.history, tailCharBudget)
+    if (tail.length) {
+      const history = tail.map(({ role, content }) => ({ role, content }))
+      sessionManager.appendCustomMessageEntry('daemon-history', `Conversation history:\n${JSON.stringify(history)}`,
+        false, tail.map(({ id }) => id))
     }
   }
 
@@ -787,6 +793,52 @@ export function describePiToolStep(toolName: string, args: unknown): string {
     default:
       if (/^(?:composio|mcp)_/.test(toolName)) return '调用连接器工具'
       return `调用 ${toolName}`
+  }
+}
+
+export async function prepareProactiveModel(directory: string, signal: AbortSignal): Promise<TextModel | undefined> {
+  const { provider, modelId } = await new BrainModelConfigStore(directory).getEffectiveModel(directory)
+  if (!provider || !modelId) return
+  signal.throwIfAborted()
+  const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+  const runtime = await ModelRuntime.create({ signal })
+  const model = runtime.getPhysicalModel(provider, modelId)
+  if (!model || !runtime.hasConfiguredAuth(model.provider) || !outputCapEnforceable(model)) return
+  const prices = [model.cost.input, model.cost.output, model.cost.cacheRead, model.cost.cacheWrite]
+  if (prices.some((price) => !Number.isFinite(price) || price < 0)) return
+  return {
+    estimate(input, maxOutputTokens) {
+      const tokens = Buffer.byteLength(input) + 128
+      if (tokens + maxOutputTokens > model.contextWindow || maxOutputTokens > model.maxTokens) throw new Error('proactive_input_too_large')
+      return { input: tokens, output: maxOutputTokens,
+        microUsd: Math.ceil(tokens * Math.max(model.cost.input, model.cost.cacheRead, model.cost.cacheWrite) + maxOutputTokens * model.cost.output) }
+    },
+    async generate(input, maxTokens, signal, record) {
+      try {
+        signal.throwIfAborted()
+        const result = await runtime.completeSimple(model, {
+          messages: [{ role: 'user', content: input, timestamp: Date.now() }],
+        }, {
+          signal, maxTokens, maxRetries: 0, disableContinuation: true,
+          transformHeaders: (headers) => { signal.throwIfAborted(); return headers },
+          onPayload: (payload) => {
+            signal.throwIfAborted()
+            const field = isPayload(payload) ? OUTPUT_CAP_FIELDS[model.api]?.(payload, model) : null
+            if (!field) throw new Error('proactive_output_cap_unavailable')
+            field[0][field[1]] = maxTokens
+            return payload
+          },
+        })
+        signal.throwIfAborted()
+        if (result.stopReason !== 'stop') throw new Error('proactive_inference_failed')
+        const usage = result.usage
+        record({ input: usage.input + usage.cacheRead + usage.cacheWrite, output: usage.output,
+          microUsd: Math.ceil(usage.cost.total * 1_000_000) })
+        return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')
+      } finally {
+        await runtime.settleCredentialWrites()
+      }
+    },
   }
 }
 
@@ -1579,6 +1631,10 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
         (cancellation) => engine.prepareConversationSearch?.(directory, cancellation) ?? Effect.succeed(undefined), signal),
       deltas,
       activeTurns: () => [...foregroundMessages.values()].reduce((total, count) => total + count, 0),
+      syncProactiveMessage: (message, signal) => Effect.runPromise(provider.withPermit(Effect.uninterruptible(Effect.promise(() =>
+        appendSpokenProactiveToPiSession({ stateDir: directory, cwd: directory, threadId: null,
+          content: message.content, sentAt: message.createdAt, messageId: message.id, source: 'proactive' }),
+      ))), { signal }),
       activeMessages: () => [...foregroundMessages.keys()],
       abortTurn: (input) => Effect.promise(async () => {
         const targetRun = input?.messageId

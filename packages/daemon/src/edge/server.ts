@@ -7,14 +7,17 @@ import { HerdrObserver } from '../contexts/brain/herdr-observer.js'
 import { BrainInference, BrainService } from '../contexts/brain/domain.js'
 import { HerdrOrchestrationService } from '../contexts/brain/herdr-dispatch.js'
 import { brainLayer } from '../contexts/brain/infra.js'
-import { initializeSoul } from '../contexts/brain/soul.js'
+import { defaultSoul, initializeSoul, readSoul } from '../contexts/brain/soul.js'
 import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
+import { AmbientContextService } from '../contexts/connectors/domain.js'
 import { makeAmbientContextLayer, type AmbientConnectorsOptions } from '../contexts/connectors/index.js'
 import { ConversationSqlite } from '../contexts/conversation/infra.js'
 import {
   collectMiniAppBriefing, GithubReadPluginLayer, HerdrReadPluginLayer, makeMiniAppLayer, MiniAppHost, type MiniAppHostOptions,
 } from '../contexts/mini-app/index.js'
 import { ProactiveService } from '../contexts/proactive/service.js'
+import { createProactivePresence } from '../contexts/proactive/presence.js'
+import { makeProactiveWorker, type ProactiveWorkerOptions } from '../contexts/proactive/worker.js'
 import { makeSchedules, Schedules } from '../contexts/schedules/infra.js'
 import { CommandRunner } from '../platform/command-runner.js'
 import { DaemonConfig } from '../platform/config.js'
@@ -30,7 +33,7 @@ export const defaultPort = 17471
 const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(DaemonConfig.layer, EventPubSub.layer)))
 const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
 
-export async function startDaemon({ port = defaultPort, inference, herdrPollIntervalMs, herdrGateway, commandRunner, miniApp, connectors, scheduleClock, memoryClock, proactiveClock }: {
+export async function startDaemon({ port = defaultPort, inference, herdrPollIntervalMs, herdrGateway, commandRunner, miniApp, connectors, scheduleClock, memoryClock, proactiveClock, proactiveWorker }: {
   port?: number
   /** Without an inference layer the daemon serves storage and APIs only; user messages get no reply. */
   inference?: Layer.Layer<BrainInference>
@@ -42,6 +45,7 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
   scheduleClock?: Parameters<typeof makeSchedules>[1]
   memoryClock?: { intervalMs?: number; now?: () => Date }
   proactiveClock?: () => Date
+  proactiveWorker?: ProactiveWorkerOptions
 } = {}) {
   const runner = commandRunner ?? CommandRunner.live
   const cliProbes = CodingCliProbe.layer.pipe(Layer.provide(runner))
@@ -86,7 +90,19 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
       const assets = yield* AssetsService
       yield* Effect.try(() => assets.start()).pipe(Effect.catch((error) => Effect.logWarning('Asset index sync failed', error)))
       const brain = Option.getOrUndefined(yield* Effect.serviceOption(BrainService))
-      const app = createGateway(runtime, token, brain, { directory, schedules, assets, herdr, codingClis, herdrOrchestration, proactive })
+      const presence = createProactivePresence()
+      const worker = proactiveWorker ? makeProactiveWorker({
+        directory, store: yield* SqliteStore, ambient: yield* AmbientContextService, project: proactive.project, presence,
+        activeTurns: () => brain?.activeTurns() ?? 0, hasStreams: presence.hasStreams, syncPi: brain?.syncProactiveMessage,
+        soul: async () => {
+          const soul = await readSoul(directory).catch(() => defaultSoul)
+          return `${soul.name}\n${soul.personality}`
+        },
+      }, proactiveWorker) : null
+      if (worker) yield* worker.start()
+      const app = createGateway(runtime, token, brain, {
+        directory, schedules, assets, herdr, codingClis, herdrOrchestration, proactive, presence, proactiveRuns: worker?.runs,
+      })
       const server = yield* Effect.acquireRelease(
         Effect.sync(() => createAdaptorServer({ fetch: app.fetch })),
         (server) => Effect.promise(() => new Promise<void>((resolve, reject) => {

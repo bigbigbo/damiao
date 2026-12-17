@@ -6,21 +6,37 @@ import type {
 import { DaemonConfig } from '../../platform/config.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { AmbientContextService } from '../connectors/domain.js'
+import { dirtyVector } from './checkpoint.js'
 import { correctFact, dismissFact, listFacts, upsertFact } from './facts.js'
 import { readFeedPage } from './feeds.js'
 import { initializePreferences, readLegacyConfig, readPreferences, updatePreferences } from './preferences.js'
 import { importLegacyTodos, preserveLegacyGoals, readLegacyFocus, writeProjection } from './projection.js'
 import { createTodo, currentFocus, listTodos, setFocus, updateTodo } from './state.js'
 
-function readState(db: Connection, now: Date): ProactiveState {
+export function readState(db: Connection, now: Date): ProactiveState {
   return { todos: listTodos(db, now), focus: currentFocus(db), facts: listFacts(db, now), preferences: readPreferences(db, now) }
 }
 
-function changed(tx: WriteTransaction, scope: 'todos' | 'focus' | 'facts' | 'preferences', version = 1) {
+export function changed(tx: WriteTransaction, scope: 'todos' | 'focus' | 'facts' | 'preferences', version = 1, resumed = false) {
   if (scope === 'focus') tx.db.prepare('UPDATE proactive_checkpoint SET focus_rev = focus_rev + 1 WHERE id = 1').run()
   if (scope === 'facts') tx.db.prepare('UPDATE proactive_checkpoint SET facts_rev = facts_rev + 1 WHERE id = 1').run()
-  tx.appendEvent({ type: 'proactive.changed', entityId: scope, version, summary: { scope } })
+  if (resumed) tx.db.prepare('UPDATE proactive_checkpoint SET wake_at = NULL WHERE id = 1').run()
+  const throughFeed = resumed ? tx.db.prepare<[], number>('SELECT COALESCE(MAX(rowid), 0) FROM ambient_fragments').pluck().get()! : 0
+  tx.appendEvent({ type: 'proactive.changed', entityId: scope, version,
+    summary: { scope, ...(resumed ? { resumed, throughFeed, fence: dirtyVector(tx.db) } : {}) } })
 }
+
+export const authorizedFeeds = (ambient: AmbientContextService['Service']) => Effect.gen(function* () {
+  const [{ items }, connectors] = yield* Effect.all([ambient.listSensors(), ambient.listConnectorsV2()], { concurrency: 'unbounded' })
+  const enabled = new Map(connectors.filter(({ config }) => config.enabled).map(({ descriptor, config }) => [descriptor.id, config.updatedAt]))
+  const sources = items.flatMap(({ config, descriptor }) => {
+    const connectorId = (config.connectorId === undefined ? descriptor.connectorId : config.connectorId) ?? null
+    return config.enabled && (!connectorId || enabled.has(connectorId)) ? [{
+      sensorId: descriptor.id, connectorId, revision: [config.updatedAt, connectorId ? enabled.get(connectorId) : null],
+    }] : []
+  }).sort((a, b) => a.sensorId.localeCompare(b.sensorId))
+  return { sources, identity: JSON.stringify(sources) }
+})
 
 const make = (clock: () => Date) => Effect.gen(function* () {
   const { directory } = yield* DaemonConfig
@@ -48,19 +64,14 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       yield* project
     })),
     state,
+    project: () => projection.withPermit(project),
     isMuted: () => store.read((db) => {
       const value = readPreferences(db, clock())
       return !value.enabled || value.muted
     }),
-    feeds: (query: typeof ProactiveFeedQuery.Type) => Effect.gen(function* () {
-      const [{ items }, connectors] = yield* Effect.all([ambient.listSensors(), ambient.listConnectorsV2()], { concurrency: 'unbounded' })
-      const enabled = new Set(connectors.filter(({ config }) => config.enabled).map(({ descriptor }) => descriptor.id))
-      const sources = items.flatMap(({ config, descriptor }) => {
-        const connector = config.connectorId === undefined ? descriptor.connectorId : config.connectorId
-        return config.enabled && (!connector || enabled.has(connector)) ? [{ sensorId: descriptor.id, connectorId: connector ?? null }] : []
-      })
-      return yield* store.read((db) => readFeedPage(db, clock(), sources, query))
-    }),
+    feeds: (query: typeof ProactiveFeedQuery.Type) => authorizedFeeds(ambient).pipe(
+      Effect.flatMap(({ sources }) => store.read((db) => readFeedPage(db, clock(), sources, query))),
+    ),
     createTodo: (input: typeof CreateProactiveTodo.Type, sourceRef = 'desk:todo') => writeProjected((tx, now) => {
       const result = createTodo(tx.db, input, now, sourceRef)
       changed(tx, 'todos', result.version)
@@ -98,7 +109,9 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       const now = clock()
       const before = readPreferences(tx.db, now)
       const result = updatePreferences(tx.db, input, now)
-      if (JSON.stringify(before) !== JSON.stringify(result)) changed(tx, 'preferences')
+      if (JSON.stringify(before) !== JSON.stringify(result)) {
+        changed(tx, 'preferences', 1, (!before.enabled || before.muted) && result.enabled && !result.muted)
+      }
       return result
     }),
     prompt: (factsOnly = false) => state().pipe(Effect.map(({ todos, focus, facts, preferences }) => JSON.stringify({

@@ -32,6 +32,7 @@ import { Button } from './components/ui/button.js'
 import type { StatusDotTone } from './components/ui/status-dot.js'
 import type { ComposerSubmission } from './components/Composer.js'
 import { useDisposeOnUnmount } from './hooks/useDisposeOnUnmount.js'
+import { useProactivePresence } from './hooks/useProactivePresence.js'
 import { connectionMachine, type ConnectionMachineInput } from './machines/connectionMachine.js'
 import { createComposerSessions } from './machines/composerSessions.js'
 import { workspaceMachine } from './machines/workspaceMachine.js'
@@ -292,6 +293,7 @@ export function App() {
     | 'streaming'
     | 'reconnecting'
     | 'resyncRequired'
+  const presence = useProactivePresence(api, connectionState === 'streaming' && connectionSnapshot.context.connected)
   const metaQuery = useWorkspaceMeta()
   const queriesEnabled =
     connectionState !== 'needsToken'
@@ -587,6 +589,7 @@ export function App() {
       threads={allKnownThreads}
       pendingDecisions={viewingMainHistory ? [] : pendingDecisions}
       composerSession={showMainColumn ? composerSessions.get('main') : undefined}
+      presence={presence}
       streamingDrafts={viewingMainHistory ? [] : mainStreamingDrafts}
       isBrainRunning={!viewingMainHistory && isMainBrainRunning}
       isStoppingBrain={abortBrainMutation.isPending}

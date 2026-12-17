@@ -34,6 +34,7 @@ export interface MainTimelineProps {
   readonly threads?: ReadonlyArray<Thread>
   readonly pendingDecisions: ReadonlyArray<Decision>
   readonly composerSession?: ComposerSession
+  readonly presence?: ComposerProps['presence']
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
   readonly isBrainRunning?: boolean
   readonly isStoppingBrain?: boolean
@@ -68,6 +69,7 @@ export function MainTimeline({
   threads = [],
   pendingDecisions,
   composerSession,
+  presence,
   streamingDrafts,
   isBrainRunning = false,
   isStoppingBrain = false,
@@ -237,6 +239,7 @@ export function MainTimeline({
             testId="main-composer"
             assistantName={assistantName}
             session={session}
+            presence={presence}
             uploadImage={uploadImage}
             onSubmit={onSendMessage}
           />}

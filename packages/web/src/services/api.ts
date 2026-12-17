@@ -39,6 +39,7 @@ import {
   MiniAppSummary,
   ProactiveFeedPage,
   ProactivePreferences,
+  ProactiveRunsPayload,
   ProactiveState,
   PollComposioAuthResult,
   Schedule,
@@ -60,6 +61,7 @@ import {
   type EventSeq,
   type JsonValue,
   type MessageId,
+  type ProactivePresenceInput,
   type RunSensorV2Input,
   type SourceId,
   type StartComposioAuthInput,
@@ -89,6 +91,7 @@ import { streamEvents, type BrainDeltaFrame, type StreamEventsError } from './ss
 
 const DecisionList = Schema.Array(Decision)
 const ThreadList = Schema.Array(Thread)
+const ProactivePresenceAck = Schema.Struct({ ok: Schema.Literal(true) })
 
 export const MiniAppUiPayload = Schema.Struct({
   appId: Schema.String,
@@ -548,6 +551,14 @@ export function createApiClient(config: ApiClientConfig) {
 
     getProactiveState(signal?: AbortSignal) {
       return requestJson('/v1/proactive/state', ProactiveState, { signal })
+    },
+
+    getProactiveRuns(signal?: AbortSignal) {
+      return requestJson('/v1/proactive/runs', ProactiveRunsPayload, { signal })
+    },
+
+    reportProactivePresence(input: ProactivePresenceInput, signal?: AbortSignal) {
+      return requestJson('/v1/proactive/presence', ProactivePresenceAck, { method: 'POST', body: input, signal })
     },
 
     getProactiveFeeds(before: number | undefined, signal?: AbortSignal) {

@@ -161,6 +161,7 @@ export class BrainService extends Context.Service<BrainService, {
   generateOrchestrationDraft(input: GenerateOrchestrationDraftInput): Effect.Effect<GenerateOrchestrationDraftResult, InferenceError>
   deltas: PubSub.PubSub<BrainDelta>
   activeTurns(): number
+  syncProactiveMessage?(message: Pick<Message, 'id' | 'content' | 'createdAt'>, signal: AbortSignal): Promise<boolean>
   activeMessages(): readonly MessageId[]
   abortTurn(input?: {
     readonly threadId?: ThreadId | null

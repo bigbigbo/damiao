@@ -7,6 +7,8 @@ import type { Connection } from '../../platform/sqlite-store.js'
 
 export const DAY_MS = 86_400_000
 export const asIso = (value: string | null) => value === null ? null : new Date(value).toISOString()
+export const earliestFadeAt = (progressAt: number, dueAt: string | null) =>
+  Math.max(progressAt + 3 * DAY_MS, dueAt ? Date.parse(dueAt) + DAY_MS : 0)
 const todoColumns = `id, legacy_ref AS legacyRef, title, subject, intent_key AS intentKey, material_key AS materialKey,
   origin, state, owner, completion, report_required AS reportRequired, due_at AS dueAt, snoozed_until AS snoozedUntil,
   fade_at AS fadeAt, closed_at AS closedAt, close_reason AS closeReason, version, created_at AS createdAt, updated_at AS updatedAt,
@@ -58,6 +60,8 @@ export function updateTodo(db: Connection, id: string, input: typeof UpdateProac
   const title = input.title?.trim() ?? todo.title
   const owner = input.owner ?? todo.owner
   const dueAt = input.dueAt === undefined ? todo.dueAt : asIso(input.dueAt)
+  const fadeAt = origin === 'explicit' || todo.fadeAt === null ? null
+    : new Date(Math.max(Date.parse(todo.fadeAt), dueAt ? Date.parse(dueAt) + DAY_MS : 0)).toISOString()
   const snoozedUntil = input.snoozedUntil === undefined ? todo.snoozedUntil : asIso(input.snoozedUntil)
   const confirms = row.needsReconfirmation === 1 && (input.claim === true || input.title !== undefined || input.owner !== undefined
     || input.state !== undefined || input.dueAt !== undefined || input.snoozedUntil !== undefined)
@@ -68,7 +72,7 @@ export function updateTodo(db: Connection, id: string, input: typeof UpdateProac
     version = version + 1, updated_at = ? WHERE id = ?`)
     .run(title, owner, dueAt, snoozedUntil, origin, state, state === 'open' ? null : todo.closedAt ?? iso,
       state === 'open' ? null : state === todo.state ? todo.closeReason : 'manual',
-      origin === 'explicit' ? null : todo.fadeAt, iso, todo.id)
+      fadeAt, iso, todo.id)
   if (state !== 'open') endFocus(db, iso, todo.id)
   return todoById(db, todo.id)
 }

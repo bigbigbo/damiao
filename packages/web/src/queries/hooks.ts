@@ -139,6 +139,14 @@ export function useProactiveState(api: ApiClient, enabled: boolean) {
   })
 }
 
+export function useProactiveRuns(api: ApiClient) {
+  return useQuery({
+    queryKey: queryKeys.proactiveRuns,
+    queryFn: ({ signal }) => Effect.runPromise(api.getProactiveRuns(signal)),
+    refetchInterval: 15_000,
+  })
+}
+
 export function useProactiveFeeds(api: ApiClient, enabled: boolean) {
   return useInfiniteQuery({
     queryKey: queryKeys.proactiveFeeds,

@@ -159,11 +159,12 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
               sensorId: payload.sensorId, connectorId: payload.connectorId, baseline: payload.isBaselineRun,
               windowHours: readPreferences(tx.db, safeNow).windowHours,
             })
-            if (committed.inserted.length > 0 && !payload.isBaselineRun) {
-              tx.db.prepare(`UPDATE proactive_checkpoint SET feed_seq = max(feed_seq, COALESCE((
-                SELECT MAX(rowid) FROM ambient_fragments WHERE sensor_id = ? AND expires_at > ? AND baseline = 0
-              ), 0)) WHERE id = 1`).run(payload.sensorId, safeNow.toISOString())
-            }
+            const high = committed.inserted.length > 0 && !payload.isBaselineRun
+              ? tx.db.prepare<[string, string], number>(`SELECT MAX(rowid) FROM ambient_fragments
+                WHERE sensor_id = ? AND expires_at > ? AND baseline = 0`).pluck().get(payload.sensorId, safeNow.toISOString())
+              : null
+            const feedDelta = high != null && tx.db.prepare('UPDATE proactive_checkpoint SET feed_seq = ? WHERE id = 1 AND feed_seq < ?')
+              .run(high, high).changes > 0
             if (committed.inserted.length > 0 || committed.claimedCount > 0) {
               tx.appendEvent({
                 type: 'connectors.synced',
@@ -174,6 +175,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
                   sensorId: payload.sensorId,
                   insertedCount: committed.inserted.length,
                   ...(committed.claimedCount > 0 ? { claimedCount: committed.claimedCount } : {}),
+                  ...(feedDelta ? { feedDelta } : {}),
                   totalFragments: committed.totalFragments,
                 },
               })
@@ -615,7 +617,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
 
       updateConnectorV2: (id, patch) =>
         Effect.tryPromise({
-          try: async () => {
+          try: () => withConnectorsConfigLock(directory, async () => {
             installConnectorPreset(id)
             const plugin = connectorRegistry.getPlugin(id)
             if (plugin?.kind === 'mcp' && plugin.managedBy === 'composio' && patch.config && Object.keys(patch.config).length > 0) {
@@ -624,7 +626,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
             await connectorRegistry.updateConfig(id, patch, { requireRegistered: true })
             const boundMap = await sensorRuntime.getBoundSensorIdsByConnector()
             return await connectorRegistry.getStatus(id, boundMap.get(id) ?? [])
-          },
+          }),
           catch: toServiceError,
         }),
 
@@ -652,16 +654,11 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
 
       updateSensor: (id, patch) =>
         Effect.tryPromise({
-          try: async () => {
-            const run = async () => {
-              installSensorPreset(id)
-              await sensorRuntime.updateConfig(id, patch)
-              return await sensorRuntime.getStatus(id)
-            }
-            return id === LEGACY_MIGRATED_SENSOR_IDS.github
-              ? await withConnectorsConfigLock(directory, run)
-              : await run()
-          },
+          try: () => withConnectorsConfigLock(directory, async () => {
+            installSensorPreset(id)
+            await sensorRuntime.updateConfig(id, patch)
+            return await sensorRuntime.getStatus(id)
+          }),
           catch: toServiceError,
         }),
 
@@ -685,7 +682,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
 
       reloadUserPlugins: () =>
         Effect.tryPromise({
-          try: () => userPluginLoader.reloadUserPlugins(),
+          try: () => withConnectorsConfigLock(directory, () => userPluginLoader.reloadUserPlugins()),
           catch: toServiceError,
         }),
 

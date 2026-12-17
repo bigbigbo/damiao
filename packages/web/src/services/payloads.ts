@@ -188,6 +188,7 @@ export interface ParsedEventSummary {
   readonly silent: boolean
   /** Unread, but never a desktop notification. */
   readonly quiet: boolean
+  readonly notifyVia: 'web' | 'daemon' | null
   readonly preview: string | null
   readonly kind: string | null
   readonly status: string | null
@@ -204,6 +205,7 @@ export function parseEventSummary(event: AgentEvent): ParsedEventSummary {
     role: asString(obj?.role) ?? null,
     silent: asBoolean(obj?.silent) === true,
     quiet: asBoolean(obj?.quiet) === true,
+    notifyVia: obj?.notifyVia === 'web' || obj?.notifyVia === 'daemon' ? obj.notifyVia : null,
     preview: asString(obj?.preview ?? obj?.summary ?? obj?.title ?? obj?.topic) ?? null,
     kind: asString(obj?.kind) ?? null,
     status: asString(obj?.status) ?? null,

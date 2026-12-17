@@ -548,6 +548,10 @@ test('each conversation keeps its own persistent Pi session, seeded once with th
   const sessionPath = first.sessionManager.getSessionFile()
   assert.ok(sessionPath)
   await first.dispose()
+  const seeded = history[1]!
+  assert.equal(await appendSpokenProactiveToPiSession({
+    stateDir, cwd: stateDir, threadId, source: 'proactive', messageId: seeded.id, content: seeded.content, sentAt: seeded.createdAt,
+  }), true)
 
   const second = await open(turnRequest(
     { message: message(6, 'user', '灰度比例呢', threadId), threadSummary: '不同的摘要', history: [message(5, 'assistant', '不会再次注入的历史', threadId)] },

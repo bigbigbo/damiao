@@ -7,6 +7,14 @@ import {
 
 export const JsonValue = Schema.Json
 export type JsonValue = typeof JsonValue.Type
+export const proactiveComposingLeaseMs = 15_000
+export const ProactivePresenceInput = Schema.Struct({
+  windowId: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,64}$/)),
+  seq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  composing: Schema.optionalKey(Schema.Boolean),
+  interacted: Schema.Boolean,
+})
+export type ProactivePresenceInput = typeof ProactivePresenceInput.Type
 export const maxImageAttachmentBytes = 15 * 1024 * 1024
 export const ImageAttachmentMimeType = Schema.Literals(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'])
 export const ImageAttachment = Schema.Struct({

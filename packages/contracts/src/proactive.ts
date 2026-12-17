@@ -87,3 +87,22 @@ export type ProactiveFeed = typeof ProactiveFeed.Type
 export const ProactiveFeedQuery = Schema.Struct({ before: optional(version), limit: optional(between(1, 100)) })
 export const ProactiveFeedPage = Schema.Struct({ feeds: Schema.Array(ProactiveFeed), nextBefore: Schema.NullOr(version) })
 export type ProactiveFeedPage = typeof ProactiveFeedPage.Type
+
+const counter = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const ProactiveRunsPayload = Schema.Struct({
+  engine: Schema.NullOr(Schema.Literals(['gemini', 'jev', 'main'])),
+  dayKey: NonBlank,
+  inputTokens: counter,
+  outputTokens: counter,
+  costMicroUsd: counter,
+  sent: counter,
+  runs: Schema.Array(Schema.Struct({
+    id: NonBlank,
+    engine: Schema.String,
+    status: Schema.String,
+    reason: Schema.NullOr(Schema.String),
+    startedAt: Timestamp,
+    finishedAt: timeOrNull,
+  })),
+})
+export type ProactiveRunsPayload = typeof ProactiveRunsPayload.Type

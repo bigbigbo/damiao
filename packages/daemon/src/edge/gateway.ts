@@ -7,13 +7,15 @@ import {
   ConnectorSyncRunInput, CreateMessage, CreateProactiveTodo, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
   ConversationSearchInput,
   GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
-  ProactiveFeedQuery, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
+  ProactiveFeedQuery, ProactivePresenceInput, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
   ThreadId, ThreadListQuery, UpdateBrainModelConfig, UpdateCapabilities, UpdateConnectorsConfig, UpdateConnectorV2Input,
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
+  type ProactiveRunsPayload,
 } from '@damiao/contracts'
 import { Cause, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
+import type { createProactivePresence } from '../contexts/proactive/presence.js'
 import type { ProactiveService } from '../contexts/proactive/service.js'
 import { CapabilitySettings, defaultStateDirectory } from '../contexts/brain/capabilities.js'
 import {
@@ -77,7 +79,12 @@ function optionalJsonBody<Value>(context: Context, schema: Schema.Decoder<Value>
   )
 }
 
-async function eventStream(context: Context, runtime: GatewayRuntime, brain?: BrainService['Service']) {
+async function eventStream(
+  context: Context,
+  runtime: GatewayRuntime,
+  brain?: BrainService['Service'],
+  presence?: GatewayOptions['presence'],
+) {
   const after = await runtime.runPromise(Effect.gen(function* () {
     const query = context.req.header('Last-Event-ID') ?? context.req.query('after')
     const decoded = yield* Schema.decodeUnknownEffect(EventQuery)(query === undefined ? {} : { after: query })
@@ -92,22 +99,32 @@ async function eventStream(context: Context, runtime: GatewayRuntime, brain?: Br
 
   return streamSSE(context, async (stream) => {
     const controller = new AbortController()
-    if (stream.aborted) return
-    stream.onAbort(() => controller.abort())
-    const exit = await runtime.runPromiseExit(Effect.scoped(Effect.gen(function* () {
-      const store = yield* SqliteStore
-      const live = brain ? yield* PubSub.subscribe(brain.deltas) : undefined
-      const saved = store.followEvents(after).pipe(
-        Stream.map((event) => ({ id: String(event.seq), data: JSON.stringify(event) })),
-      )
-      const frames = live ? Stream.merge(saved, Stream.fromSubscription(live).pipe(
-        Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
-      )) : saved
-      yield* Effect.promise(() => stream.write(': connected\n\n'))
-      yield* Stream.runForEach(frames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
-    })), { signal: controller.signal })
-    if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
-      throw Cause.squash(exit.cause)
+    const requestSignal = context.req.raw.signal
+    if (stream.aborted || requestSignal.aborted) return
+    const closePresence = presence?.openStream()
+    const abortStream = () => stream.abort()
+    requestSignal.addEventListener('abort', abortStream, { once: true })
+    stream.onAbort(() => {
+      closePresence?.()
+      controller.abort()
+    })
+    try {
+      const exit = await runtime.runPromiseExit(Effect.scoped(Effect.gen(function* () {
+        const store = yield* SqliteStore
+        const live = brain ? yield* PubSub.subscribe(brain.deltas) : undefined
+        const saved = store.followEvents(after).pipe(
+          Stream.map((event) => ({ id: String(event.seq), data: JSON.stringify(event) })),
+        )
+        const frames = live ? Stream.merge(saved, Stream.fromSubscription(live).pipe(
+          Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
+        )) : saved
+        yield* Effect.promise(() => stream.write(': connected\n\n'))
+        yield* Stream.runForEach(frames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
+      })), { signal: controller.signal })
+      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) throw Cause.squash(exit.cause)
+    } finally {
+      requestSignal.removeEventListener('abort', abortStream)
+      closePresence?.()
     }
   })
 }
@@ -121,6 +138,8 @@ export interface GatewayOptions {
   readonly herdrOrchestration?: HerdrOrchestration
   readonly codingClis?: CodingCliProbe['Service']
   readonly proactive?: ProactiveService['Service']
+  readonly presence?: ReturnType<typeof createProactivePresence>
+  readonly proactiveRuns?: () => Promise<ProactiveRunsPayload>
 }
 
 const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
@@ -492,6 +511,21 @@ export function createGateway(
     runtime.runPromise(Conversation.use((service) => service.messageBookmarkSource(id)))))
 
   const proactive = options?.proactive
+  const presence = options?.presence
+  const proactiveRuns = options?.proactiveRuns
+  if (presence) {
+    app.post('/proactive/presence', bodyLimit({ maxSize: 1024 }), async (context) => {
+      const input = await runtime.runPromise(jsonBody(context, ProactivePresenceInput, true))
+      if (!context.req.raw.signal.aborted && presence.hasStreams()) presence.report(input, Date.now())
+      return context.json({ ok: true })
+    })
+  }
+  if (proactiveRuns) {
+    app.get('/proactive/runs', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      return context.json(await proactiveRuns())
+    })
+  }
   if (proactive) {
     app.get('/proactive/state', async (context) => context.json(await runtime.runPromise(proactive.state())))
     app.get('/proactive/feeds', async (context) => {
@@ -718,6 +752,8 @@ export function createGateway(
     return context.json(snapshot)
   })
 
-  app.get('/events/stream', (context) => eventStream(context, runtime, brain))
+  app.get('/events/stream', (context) => context.req.method === 'HEAD'
+    ? context.body(null, 200)
+    : eventStream(context, runtime, brain, presence))
   return app
 }

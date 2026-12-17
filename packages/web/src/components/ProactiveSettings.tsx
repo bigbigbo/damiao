@@ -1,6 +1,6 @@
 import type { ProactivePreferences } from '@damiao/contracts'
 import { useState, type FormEvent } from 'react'
-import { useProactiveState, useUpdateProactivePreferences } from '../queries/hooks.js'
+import { useProactiveRuns, useProactiveState, useUpdateProactivePreferences } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
@@ -19,6 +19,7 @@ const limits = [
   { key: 'dailyUsdCap', label: '每日预算（美元）', min: 0, max: 100, step: 'any' },
   { key: 'dailyMessages', label: '每日主动消息上限', min: 0, max: 100, step: 1 },
 ] as const
+const usd = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
 
 function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: ProactivePreferences }) {
   const [enabled, setEnabled] = useState<boolean>()
@@ -82,6 +83,42 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
   )
 }
 
+function RunDiagnostics({ api }: { api: ApiClient }) {
+  const runs = useProactiveRuns(api)
+  const data = runs.data
+  return (
+    <section className="space-y-2 border-t border-[var(--damiao-border-hairline)] pt-3 text-sm" aria-labelledby="proactive-runs-heading">
+      <h3 id="proactive-runs-heading" className="font-medium">主动决策诊断</h3>
+      {runs.isError ? (
+        <p role="alert">暂时读不到主动决策诊断。 <Button size="xs" onClick={() => void runs.refetch()}>重试</Button></p>
+      ) : !data ? <p role="status">正在读取主动决策诊断…</p> : null}
+      {data && (
+        <>
+          <dl className="grid gap-1 text-[var(--damiao-text-secondary)] sm:grid-cols-2">
+            <div><dt className="inline">当前引擎：</dt><dd className="inline">{data.engine ? engineLabels[data.engine] : '未选择'}</dd></div>
+            <div><dt className="inline">统计日：</dt><dd className="inline">{data.dayKey}</dd></div>
+            <div><dt className="inline">输入 / 输出 Token：</dt><dd className="inline">{data.inputTokens.toLocaleString()} / {data.outputTokens.toLocaleString()}</dd></div>
+            <div><dt className="inline">已用预算：</dt><dd className="inline">{usd.format(data.costMicroUsd / 1_000_000)}</dd></div>
+            <div><dt className="inline">已发送：</dt><dd className="inline">{data.sent}</dd></div>
+          </dl>
+          <h4 className="font-medium">最近运行</h4>
+          {data.runs.length > 0 ? (
+            <ul className="max-h-48 space-y-1 overflow-y-auto text-xs text-[var(--damiao-text-secondary)]">
+              {data.runs.map((run) => (
+                <li key={run.id} className="break-words">
+                  <time dateTime={run.startedAt}>{new Date(run.startedAt).toLocaleString()}</time>
+                  {run.finishedAt ? <> – <time dateTime={run.finishedAt}>{new Date(run.finishedAt).toLocaleTimeString()}</time></> : null}
+                  {` · ${run.engine} · ${run.status}`}{run.reason ? ` · ${run.reason}` : null}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-[var(--damiao-text-secondary)]">暂无运行记录。</p>}
+        </>
+      )}
+    </section>
+  )
+}
+
 export function ProactiveSettings({ api }: { api: ApiClient }) {
   const state = useProactiveState(api, true)
   return (
@@ -90,10 +127,11 @@ export function ProactiveSettings({ api }: { api: ApiClient }) {
         <CardTitle>主动偏好</CardTitle>
         <CardDescription>全局静音不会影响明确设置的时间约定。</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-4">
         {state.data ? <PreferencesForm api={api} preferences={state.data.preferences} /> : state.isError ? (
           <p role="alert" className="text-sm">暂时读不到主动偏好。 <Button size="xs" onClick={() => void state.refetch()}>重试</Button></p>
         ) : <p role="status" className="text-sm">正在读取主动偏好…</p>}
+        <RunDiagnostics api={api} />
       </CardContent>
     </Card>
   )
