@@ -54,11 +54,10 @@ const make = (clock: () => Date) => Effect.gen(function* () {
     }),
     feeds: (query: typeof ProactiveFeedQuery.Type) => Effect.gen(function* () {
       const [{ items }, connectors] = yield* Effect.all([ambient.listSensors(), ambient.listConnectorsV2()], { concurrency: 'unbounded' })
-      const enabled = new Map(connectors.filter(({ config }) => config.enabled).map(({ descriptor, config }) => [descriptor.id, config.updatedAt]))
+      const enabled = new Set(connectors.filter(({ config }) => config.enabled).map(({ descriptor }) => descriptor.id))
       const sources = items.flatMap(({ config, descriptor }) => {
         const connector = config.connectorId === undefined ? descriptor.connectorId : config.connectorId
-        const since = [config.updatedAt, connector ? enabled.get(connector) : null].filter(Boolean).sort().at(-1) ?? null
-        return config.enabled && (!connector || enabled.has(connector)) ? [{ sensorId: descriptor.id, connectorId: connector ?? null, since }] : []
+        return config.enabled && (!connector || enabled.has(connector)) ? [{ sensorId: descriptor.id, connectorId: connector ?? null }] : []
       })
       return yield* store.read((db) => readFeedPage(db, clock(), sources, query))
     }),

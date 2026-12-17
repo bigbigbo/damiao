@@ -6,12 +6,14 @@ import { test, type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
 import {
   Bootstrap,
-  type AmbientFragmentListPayload, type Decision, type MessageResult, type ProactiveState, type ThreadPage,
+  type AmbientFragmentListPayload, type Decision, type MessageResult, type ProactiveFeedPage, type ProactiveState, type ProactiveTodo,
+  type SensorRunResultPayload, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
 import { activeHerdrSession, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
-import { evictOverflowFragmentsInTx, ingestAmbientFragmentsInTx } from '../src/contexts/connectors/sqlite.js'
+import { AmbientContextService } from '../src/contexts/connectors/domain.js'
+import { computeContentHash, evictOverflowFragmentsInTx, ingestAmbientFragmentsInTx } from '../src/contexts/connectors/sqlite.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { HerdrGateway, makeHerdrGateway } from '../src/platform/herdr-gateway.js'
 import { DaemonConfig } from '../src/platform/config.js'
@@ -117,11 +119,11 @@ async function fixture(context: TestContext) {
     const address = daemon.server.address()
     assert.ok(address && typeof address === 'object')
     const url = `http://127.0.0.1:${address.port}/v1`
-    async function api<Result>(route: string, status: number, body?: object) {
+    async function api<Result>(route: string, status: number, body?: object, method = body ? 'POST' : 'GET') {
       const response = await fetch(url + route, {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(5000),
-        ...(body && { method: 'POST', body: JSON.stringify(body) }),
+        method, ...(body && { body: JSON.stringify(body) }),
       })
       const result = await response.json() as Result
       assert.equal(response.status, status, JSON.stringify(result))
@@ -130,6 +132,7 @@ async function fixture(context: TestContext) {
     return {
       api,
       store,
+      runtime: daemon.runtime,
       stop: () => daemon.stop(),
       read: <Result>(query: (db: Connection) => Result) => daemon.runtime.runPromise(store.read(query)),
       write: <Result>(run: (db: Connection) => Result) => daemon.runtime.runPromise(store.write((tx) => run(tx.db))),
@@ -935,7 +938,8 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
 
   const upgraded = await start(root)
   const state = await upgraded.api<ProactiveState>('/proactive/state', 200)
-  assert.equal(state.todos.find(({ id }) => id === 'pending')?.needsReconfirmation, true)
+  const pendingTodo = state.todos.find(({ id }) => id === 'pending')!
+  assert.equal(pendingTodo.needsReconfirmation, true)
   assert.deepEqual(state.preferences.excludedSources, ['sender:release-wire:ci%20bot', 'sensor:muted'])
   const backupDirectory = join(root, 'migration-backups')
   const backups = await readdir(backupDirectory)
@@ -982,6 +986,11 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
     ])
   })
 
+  const confirmed = await upgraded.api<ProactiveTodo>('/proactive/todos/pending', 200,
+    { version: pendingTodo.version, claim: true }, 'PATCH')
+  assert.equal(confirmed.needsReconfirmation, undefined)
+  assert.equal(confirmed.version, pendingTodo.version + 1)
+
   await upgraded.write((db) => {
     db.exec(`
       INSERT INTO decision_runs (id, snapshot_key, day_key, engine, rubric, status, started_at)
@@ -1000,6 +1009,58 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
   const reopened = await start(root)
   assert.equal(await reopened.read((db) => db.prepare('SELECT COUNT(*) FROM todos').pluck().get()), 4)
   assert.deepEqual(await readdir(backupDirectory), backups)
+})
+
+test('a sensor replay claims a v24 Feed in place without renewing it or advancing the checkpoint', async (t) => {
+  const { root, start } = await fixture(t)
+  await (await start(root)).stop()
+  const timestamp = new Date(Date.now() - 6 * 3_600_000).toISOString()
+  const content = 'release replay fixture'
+  const old = new Database(join(root, 'damiao.db'))
+  try {
+    old.exec(legacySchemaFixtureSql)
+    old.prepare(`INSERT INTO ambient_fragments (id, source, thread_id, sender, timestamp, content, content_hash, search_text, ingested_at)
+      VALUES ('old-feed', 'release-wire', 'updates', 'CI', ?, ?, ?, ?, ?)`)
+      .run(timestamp, content, computeContentHash(content), content, timestamp)
+  } finally { old.close() }
+
+  const app = await start(root)
+  const { sensorRuntime, connectorRegistry } = await app.runtime.runPromise(AmbientContextService)
+  connectorRegistry.register({
+    id: 'release-wire', kind: 'local-plugin', name: 'Release Wire', description: 'fixture', configSchema: [],
+    async probe() { return { status: 'ready', detail: 'ok' } },
+  })
+  let runs = 0
+  sensorRuntime.register({
+    id: 'release-feed', connectorId: 'release-wire', mode: 'pull', name: 'Release Feed', description: 'fixture', configSchema: [],
+    async poll() {
+      return {
+        events: ++runs === 1 ? [] : [{
+          objectId: 'old-event', threadId: 'updates', sender: 'CI', observedAt: timestamp, observation: content,
+        }],
+        nextCursor: { runs }, baselineEstablished: true,
+      }
+    },
+  })
+  await app.api('/v2/connectors/release-wire', 200, { enabled: true }, 'PATCH')
+  await app.api('/sensors/release-feed', 200, { enabled: true }, 'PATCH')
+  await app.api('/proactive/preferences', 200, { windowHours: 72 }, 'PUT')
+  const feeds = () => app.api<ProactiveFeedPage>('/proactive/feeds', 200)
+  const checkpoint = () => app.read((db) => db.prepare('SELECT feed_seq FROM proactive_checkpoint').pluck().get())
+  const expiry = new Date(Date.parse(timestamp) + 48 * 3_600_000).toISOString()
+  assert.deepEqual((await feeds()).feeds, [])
+  const before = await checkpoint()
+  const baseline = await app.api<SensorRunResultPayload>('/sensors/release-feed/run', 200, {})
+  assert.equal(baseline.ok, true, baseline.error ?? undefined)
+  const replay = await app.api<SensorRunResultPayload>('/sensors/release-feed/run', 200, {})
+  assert.equal(replay.ok, true, replay.error ?? undefined)
+  assert.deepEqual([replay.isBaselineRun, replay.insertedCount, replay.deduplicatedCount], [false, 0, 1])
+  const visible = (await feeds()).feeds
+  assert.deepEqual(visible.map(({ id, sensorId, connectorId, expiresAt, baseline }) => [id, sensorId, connectorId, expiresAt, baseline]),
+    [['old-feed', 'release-feed', 'release-wire', expiry, true]])
+  assert.equal(await checkpoint(), before)
+  const indexed = await app.api<AmbientFragmentListPayload>('/connectors/search?q=release', 200)
+  assert.deepEqual(indexed.items.map(({ id }) => id), ['old-feed'])
 })
 
 test('a failed v25 integrity check rolls back both historical and new migration steps', async (t) => {

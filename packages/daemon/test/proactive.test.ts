@@ -116,6 +116,8 @@ test('Feed snapshots page through authorized recent text, including old baseline
   assert.equal(current.feeds[0]?.content, '午前发布')
   assert.equal(current.feeds[0]?.baseline, false)
   assert.ok(current.nextBefore)
+  await app.api('/sensors/release-wire', 200, 'PATCH', { intervalSec: 120 })
+  assert.deepEqual((await app.feeds()).feeds.map(({ content }) => content), ['午前发布', '灰度只接受新签名'])
   await app.api('/proactive/focus', 200, 'PUT', { label: '灰度环境' })
   const earlier = await app.feeds(`?before=${current.nextBefore}`)
   assert.equal(earlier.feeds[0]?.content, '灰度只接受新签名')

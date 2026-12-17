@@ -136,6 +136,7 @@ export function ingestAmbientFragmentsInTx(
   feed?: AmbientFeedIngest,
 ): {
   readonly inserted: readonly AmbientFragment[]
+  readonly claimedCount: number
   readonly deduplicatedCount: number
   readonly evictedCount: number
   readonly totalFragments: number
@@ -144,18 +145,20 @@ export function ingestAmbientFragmentsInTx(
   const configuredHours = feed?.windowHours
   const windowMs = configuredHours !== undefined && Number.isFinite(configuredHours)
     ? Math.max(proactiveFeedWindowMs, Math.min(72, configuredHours) * 3_600_000) : proactiveFeedWindowMs
-  const insertStmt = tx.db.prepare(`
+  const insertStmt = tx.db.prepare<unknown[], FragmentRow>(`
     INSERT OR IGNORE INTO ambient_fragments (
       id, source, thread_id, thread_title, sender, timestamp,
       content, content_hash, search_text, workspace_hint, metadata_json, ingested_at, expires_at,
       sensor_id, connector_id, baseline
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `)
-  const findByIdStmt = tx.db.prepare<[string], FragmentRow>(`
-    SELECT ${fragmentSelectColumns} FROM ambient_fragments WHERE id = ?
+    ON CONFLICT (source, thread_id, sender, timestamp, content_hash) DO UPDATE SET
+      sensor_id = excluded.sensor_id, connector_id = excluded.connector_id
+    WHERE excluded.sensor_id IS NOT NULL AND ambient_fragments.sensor_id IS NULL
+    RETURNING ${fragmentSelectColumns}
   `)
 
   const inserted: AmbientFragment[] = []
+  let claimedCount = 0
   let deduplicatedCount = 0
 
   for (const raw of inputs) {
@@ -179,7 +182,7 @@ export function ingestAmbientFragmentsInTx(
     })
 
     const id = AmbientFragmentId.make(randomUUID())
-    const runResult = insertStmt.run(
+    const saved = insertStmt.get(
       id,
       raw.source,
       threadId,
@@ -198,11 +201,11 @@ export function ingestAmbientFragmentsInTx(
       feed?.baseline ? 1 : 0,
     )
 
-    if (runResult.changes > 0) {
-      const saved = decodeFragmentRow(findByIdStmt.get(id)!)
-      inserted.push(saved)
+    if (saved?.id === id) {
+      inserted.push(decodeFragmentRow(saved))
     } else {
       deduplicatedCount += 1
+      if (saved) claimedCount += 1
     }
   }
 
@@ -211,6 +214,7 @@ export function ingestAmbientFragmentsInTx(
 
   return {
     inserted,
+    claimedCount,
     deduplicatedCount,
     evictedCount,
     totalFragments,

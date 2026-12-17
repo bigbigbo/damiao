@@ -159,10 +159,12 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
               sensorId: payload.sensorId, connectorId: payload.connectorId, baseline: payload.isBaselineRun,
               windowHours: readPreferences(tx.db, safeNow).windowHours,
             })
-            if (committed.inserted.length > 0) {
-              if (!payload.isBaselineRun) tx.db.prepare(`UPDATE proactive_checkpoint SET feed_seq = max(feed_seq, COALESCE((
+            if (committed.inserted.length > 0 && !payload.isBaselineRun) {
+              tx.db.prepare(`UPDATE proactive_checkpoint SET feed_seq = max(feed_seq, COALESCE((
                 SELECT MAX(rowid) FROM ambient_fragments WHERE sensor_id = ? AND expires_at > ? AND baseline = 0
               ), 0)) WHERE id = 1`).run(payload.sensorId, safeNow.toISOString())
+            }
+            if (committed.inserted.length > 0 || committed.claimedCount > 0) {
               tx.appendEvent({
                 type: 'connectors.synced',
                 entityId: payload.connectorId ?? payload.sensorId,
@@ -171,6 +173,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
                   connector: payload.connectorId ?? payload.sensorId,
                   sensorId: payload.sensorId,
                   insertedCount: committed.inserted.length,
+                  ...(committed.claimedCount > 0 ? { claimedCount: committed.claimedCount } : {}),
                   totalFragments: committed.totalFragments,
                 },
               })

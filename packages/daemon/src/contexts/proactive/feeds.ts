@@ -3,7 +3,7 @@ import type { Connection } from '../../platform/sqlite-store.js'
 import { readPreferences } from './preferences.js'
 
 type FeedRow = Omit<ProactiveFeed, 'baseline'> & { baseline: number; ingestedAt: string }
-type FeedSource = { sensorId: string; connectorId: string | null; since: string | null }
+type FeedSource = { sensorId: string; connectorId: string | null }
 
 function feedExclusion(key: string) {
   const legacy = /^(?:sensor:([^:]+)|sender:([^:]+):([^:]+))$/.exec(key)
@@ -28,8 +28,7 @@ export function readFeedPage(db: Connection, now: Date, sources: readonly FeedSo
     WHERE f.expires_at > ? AND min(f.timestamp, f.ingested_at) > ? AND f.ingested_at <= ?
       AND f.rowid <= ? AND f.rowid < ?
       AND EXISTS (SELECT 1 FROM json_each(?) AS a
-        WHERE f.sensor_id = a.value ->> '$.sensorId' AND f.connector_id IS (a.value ->> '$.connectorId')
-          AND ((a.value ->> '$.since') IS NULL OR f.ingested_at >= (a.value ->> '$.since')))
+        WHERE f.sensor_id = a.value ->> '$.sensorId' AND f.connector_id IS (a.value ->> '$.connectorId'))
       AND NOT EXISTS (SELECT 1 FROM json_each(?) AS x
         WHERE (x.value ->> '$.key') IN (f.source, f.sensor_id, f.connector_id, f.thread_id, f.source || ':' || f.thread_id)
           OR (lower(f.source) = lower(x.value ->> '$.source')

@@ -21,12 +21,13 @@ export function listTodos(db: Connection, now: Date) {
     ORDER BY state <> 'open', COALESCE(closed_at, updated_at) DESC, id`).all(new Date(now.getTime() - 30 * DAY_MS).toISOString()).map(decodeTodo)
 }
 
-function todoById(db: Connection, id: string): ProactiveTodo {
+function todoRowById(db: Connection, id: string): TodoRow {
   const row = db.prepare<[string, string, string], TodoRow>(`SELECT ${todoColumns} FROM todos
     WHERE id = ? OR legacy_ref = ? ORDER BY id <> ? LIMIT 1`).get(id, id, id)
   if (!row) throw new NotFoundError({ message: '待办不存在。' })
-  return decodeTodo(row)
+  return row
 }
+const todoById = (db: Connection, id: string) => decodeTodo(todoRowById(db, id))
 
 export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Type, now: Date, sourceRef: string | null) {
   const id = randomUUID()
@@ -41,7 +42,8 @@ export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Typ
 }
 
 export function updateTodo(db: Connection, id: string, input: typeof UpdateProactiveTodo.Type, now: Date) {
-  const todo = todoById(db, id)
+  const row = todoRowById(db, id)
+  const todo = decodeTodo(row)
   if (todo.version !== input.version) throw new ConflictError({ message: '待办已更新，请刷新后重试。' })
   const state = input.state ?? todo.state
   const origin = input.claim ? 'explicit' : todo.origin
@@ -57,10 +59,13 @@ export function updateTodo(db: Connection, id: string, input: typeof UpdateProac
   const owner = input.owner ?? todo.owner
   const dueAt = input.dueAt === undefined ? todo.dueAt : asIso(input.dueAt)
   const snoozedUntil = input.snoozedUntil === undefined ? todo.snoozedUntil : asIso(input.snoozedUntil)
-  if (title === todo.title && owner === todo.owner && dueAt === todo.dueAt && snoozedUntil === todo.snoozedUntil
+  const confirms = row.needsReconfirmation === 1 && (input.claim === true || input.title !== undefined || input.owner !== undefined
+    || input.state !== undefined || input.dueAt !== undefined || input.snoozedUntil !== undefined)
+  if (!confirms && title === todo.title && owner === todo.owner && dueAt === todo.dueAt && snoozedUntil === todo.snoozedUntil
     && origin === todo.origin && state === todo.state) return todo
   db.prepare(`UPDATE todos SET title = ?, owner = ?, due_at = ?, snoozed_until = ?, origin = ?, state = ?,
-    closed_at = ?, close_reason = ?, fade_at = ?, version = version + 1, updated_at = ? WHERE id = ?`)
+    closed_at = ?, close_reason = ?, fade_at = ?, evidence_json = json_remove(evidence_json, '$.continuation.needsReconfirmation'),
+    version = version + 1, updated_at = ? WHERE id = ?`)
     .run(title, owner, dueAt, snoozedUntil, origin, state, state === 'open' ? null : todo.closedAt ?? iso,
       state === 'open' ? null : state === todo.state ? todo.closeReason : 'manual',
       origin === 'explicit' ? null : todo.fadeAt, iso, todo.id)
