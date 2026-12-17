@@ -5,7 +5,6 @@ import {
   type Bootstrap,
   type BrainModelConfig,
   type BrainModelSettings,
-  type BriefingItem,
   type Decision,
   type EffectiveBrainModel,
   type EventSeq,
@@ -503,7 +502,7 @@ export function applyBrainDelta(
 // Herdr watch state changes do not emit SSE events and are refreshed by the 4s live-activity poll.
 export function shouldInvalidateLiveActivity(eventType: string): boolean {
   return (
-    eventType.startsWith('attention.')
+    eventType === 'proactive.changed'
     || eventType.startsWith('decision.')
     || eventType.startsWith('schedule.')
   )
@@ -755,7 +754,19 @@ export async function applySseEvent(
     return
   }
 
+  if (event.type === 'proactive.changed') {
+    if (event.entityId === 'todos' || event.entityId === 'focus' || event.entityId === 'facts') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveState })
+    } else {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })
+    }
+    return
+  }
+
   if (event.type.startsWith('connectors.')) {
+    if (event.type === 'connectors.synced' || event.type === 'connectors.config_updated') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveFeeds })
+    }
     void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
     void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
     void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
@@ -766,50 +777,5 @@ export async function applySseEvent(
   if (event.type === 'schedule.updated') {
     void queryClient.invalidateQueries({ queryKey: queryKeys.schedules })
     return
-  }
-
-  if (event.type.startsWith('attention.')) {
-    void queryClient.invalidateQueries({ queryKey: ['attention'] })
-    return
-  }
-
-  if (event.type === 'proactive.shelved') {
-    const rawSummary = typeof event.summary === 'object' && event.summary !== null && !Array.isArray(event.summary)
-      ? event.summary as Record<string, unknown> : null
-    const headline = typeof rawSummary?.headline === 'string' && rawSummary.headline.trim().length > 0
-      ? rawSummary.headline.trim()
-      : '搁置进展'
-    const summaryText = typeof rawSummary?.summary === 'string' && rawSummary.summary.trim().length > 0
-      ? rawSummary.summary.trim()
-      : (typeof rawSummary?.preview === 'string' && rawSummary.preview.trim().length > 0
-          ? rawSummary.preview.trim()
-          : headline)
-    const focusKey = typeof rawSummary?.focusId === 'string' && rawSummary.focusId.trim().length > 0
-      ? rawSummary.focusId.trim()
-      : event.entityId
-    queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => {
-      if (!prev) return prev
-      const existingIdx = prev.brief.findIndex((b) => {
-        const bObj = typeof b.latest.summary === 'object' && b.latest.summary !== null && !Array.isArray(b.latest.summary)
-          ? (b.latest.summary as Record<string, unknown>)
-          : null
-        return b.category === 'proactive_shelved' && (bObj?.focusId ?? b.latest.entityId) === focusKey
-      })
-      const nextItem: BriefingItem = {
-        count: existingIdx >= 0 ? prev.brief[existingIdx]!.count + 1 : 1,
-        latest: event,
-        category: 'proactive_shelved',
-        headline,
-        summaryText,
-        threadId: summary.threadId,
-      }
-      const remaining = existingIdx >= 0
-        ? prev.brief.filter((_, idx) => idx !== existingIdx)
-        : prev.brief
-      return {
-        ...prev,
-        brief: [nextItem, ...remaining],
-      }
-    })
   }
 }

@@ -1,6 +1,6 @@
 import type { LiveActivitySnapshot } from '@damiao/contracts'
 import { Effect } from 'effect'
-import type { AttentionServiceShape } from '../contexts/attention/infra.js'
+import type { ProactiveService } from '../contexts/proactive/service.js'
 import { Conversation } from '../contexts/conversation/domain.js'
 import type { Schedules } from '../contexts/schedules/infra.js'
 import { SqliteStore, type Connection } from '../platform/sqlite-store.js'
@@ -46,7 +46,7 @@ export function collectHerdrWatchActivity(db: Connection, now = Date.now()) {
 
 export interface LiveActivityOptions {
   readonly schedules?: Schedules['Service']
-  readonly attention?: Pick<AttentionServiceShape, 'logs' | 'isMuted'>
+  readonly proactive?: Pick<ProactiveService['Service'], 'isMuted'>
 }
 
 export function collectLiveActivitySnapshot(
@@ -63,20 +63,13 @@ export function collectLiveActivitySnapshot(
       Effect.catch(() => Effect.succeed({ activeWatches: [], needsAttentionCount: 0, activeWatchTargetCount: 0 })),
     )
 
-    const latest = options.attention ? (yield* options.attention.logs(1)).items[0] : undefined
-    const recentPatrol = latest ? {
-      id: latest.id, decision: latest.kind === 'reminded' ? 'deliver' as const : 'checked' as const,
-      summary: latest.title ? `${latest.title}：${latest.reason}` : latest.reason,
-      createdAt: latest.createdAt,
-    } : null
-
     const runningSchedules = options.schedules
       ? yield* options.schedules.listRunningRuns().pipe(
           Effect.catch(() => Effect.succeed([])),
         )
       : []
 
-    const proactivePaused = options.attention ? yield* options.attention.isMuted() : false
+    const proactivePaused = options.proactive ? yield* options.proactive.isMuted().pipe(Effect.orElseSucceed(() => true)) : false
 
     const pendingAttentionCount = yield* Conversation.use((service) => service.pendingDecisions()).pipe(
       Effect.map((decisions) => decisions.length),
@@ -85,7 +78,6 @@ export function collectLiveActivitySnapshot(
 
     return {
       ...watchActivity,
-      recentPatrol,
       runningSchedules,
       proactivePaused,
       pendingAttentionCount,

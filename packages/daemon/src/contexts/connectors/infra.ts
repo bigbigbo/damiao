@@ -13,19 +13,21 @@ import {
   type ConnectorsStatusSnapshot,
   type DomainError,
   type JsonValue,
+  type SourceId,
   type UpdateConnectorsConfig,
 } from '@damiao/contracts'
 import { Effect, Layer, Option } from 'effect'
 import { CommandRunner } from '../../platform/command-runner.js'
 import { DaemonConfig } from '../../platform/config.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
+import { readPreferences } from '../proactive/preferences.js'
 import type { AgentPatrolExecutor } from './agent-patrol.js'
 import {
   asString,
   asStringList,
   collectEnabledConnectorBrainTools,
   collectReadOnlyPatrolBrainTools,
-  registerBuiltinConnectorsAndSensors,
+  createBuiltinConnectorsAndSensors,
 } from './builtin/index.js'
 import { probeLocalClis, type LocalCliExecutableLookup } from './cli-probes.js'
 import { ComposioManager, type ComposioClientFactory } from './composio.js'
@@ -153,8 +155,14 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
       if (payload.fragments.length > 0) {
         const batch = await Effect.runPromise(
           store.write((tx) => {
-            const committed = ingestAmbientFragmentsInTx(tx, payload.fragments, maxFragments, safeNow)
+            const committed = ingestAmbientFragmentsInTx(tx, payload.fragments, maxFragments, safeNow, {
+              sensorId: payload.sensorId, connectorId: payload.connectorId, baseline: payload.isBaselineRun,
+              windowHours: readPreferences(tx.db, safeNow).windowHours,
+            })
             if (committed.inserted.length > 0) {
+              if (!payload.isBaselineRun) tx.db.prepare(`UPDATE proactive_checkpoint SET feed_seq = max(feed_seq, COALESCE((
+                SELECT MAX(rowid) FROM ambient_fragments WHERE sensor_id = ? AND expires_at > ? AND baseline = 0
+              ), 0)) WHERE id = 1`).run(payload.sensorId, safeNow.toISOString())
               tx.appendEvent({
                 type: 'connectors.synced',
                 entityId: payload.connectorId ?? payload.sensorId,
@@ -197,19 +205,34 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
       importTimeoutMs: options.pluginImportTimeoutMs,
     })
 
-    // Register built-in Connector + Sensor presets (disabled by default).
-    registerBuiltinConnectorsAndSensors(connectorRegistry, sensorRuntime, {
-      runner,
-      fetchImpl,
-      findGhExecutable: options.findGhExecutable,
-    })
-
     // One-time lossless migration from legacy connectors/config.json into V2 (never destroys legacy file).
     yield* Effect.promise(() =>
       migrateLegacyConnectorsConfig(directory).catch((error) => {
         console.warn('[Connectors] Legacy migration skipped:', error instanceof Error ? error.message : String(error))
       }),
     )
+
+    const presets = createBuiltinConnectorsAndSensors({ runner, fetchImpl, sensorRuntime, findGhExecutable: options.findGhExecutable })
+    function installConnectorPreset(id: SourceId) {
+      const preset = presets.connectors.find((item) => item.id === id)
+      if (preset && !connectorRegistry.getPlugin(preset.id)) connectorRegistry.register(preset)
+    }
+    function installSensorPreset(id: SourceId) {
+      const preset = presets.sensors.find((item) => item.id === id)
+      if (!preset || sensorRuntime.getPlugin(id)) return
+      if (preset.connectorId) installConnectorPreset(preset.connectorId)
+      sensorRuntime.register(preset)
+    }
+    yield* Effect.promise(async () => {
+      for (const preset of presets.connectors) {
+        const config = await connectorRegistry.getRawConfig(preset.id).catch(() => null)
+        if (config) installConnectorPreset(preset.id)
+      }
+      for (const preset of presets.sensors) {
+        const config = await sensorRuntime.getRawConfig(preset.id).catch(() => null)
+        if (config) installSensorPreset(preset.id)
+      }
+    })
 
     yield* Effect.promise(() => composio.rehydrate().catch((error) => {
       console.warn('[Composio] Restore skipped:', error instanceof Error ? error.message : String(error))
@@ -268,6 +291,10 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
      * callers returning to HTTP MUST redact via redactConnectorsConfig).
      */
     async function projectRawLegacyConnectorsConfig(): Promise<ConnectorsConfig> {
+      const absent = (error: unknown) => {
+        if (error instanceof NotFoundError) return { enabled: false, config: {} as Readonly<Record<string, JsonValue>>, updatedAt: null, intervalSec: null } as const
+        throw error
+      }
       const [
         maxFragments,
         githubConn,
@@ -278,12 +305,12 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
         slackSensor,
       ] = await Promise.all([
         sensorRuntime.getMaxFragments(),
-        connectorRegistry.getRawConfig('github'),
-        connectorRegistry.getRawConfig('jira'),
-        connectorRegistry.getRawConfig('slack'),
-        sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.github),
-        sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.jira),
-        sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.slack),
+        connectorRegistry.getRawConfig('github').catch(absent),
+        connectorRegistry.getRawConfig('jira').catch(absent),
+        connectorRegistry.getRawConfig('slack').catch(absent),
+        sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.github).catch(absent),
+        sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.jira).catch(absent),
+        sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.slack).catch(absent),
       ])
 
       const slackToken = asString(slackConn.config.token)
@@ -333,6 +360,9 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
      */
     async function applyLegacyConfigPatchToV2(patch: UpdateConnectorsConfig): Promise<ConnectorsConfig> {
       return await withConnectorsConfigLock(directory, async () => {
+        for (const kind of LEGACY_CONNECTOR_KINDS) {
+          if (patch[kind] !== undefined) installSensorPreset(LEGACY_MIGRATED_SENSOR_IDS[kind])
+        }
         if (patch.maxFragments !== undefined) {
           await sensorRuntime.setMaxFragments(patch.maxFragments)
         }
@@ -442,18 +472,18 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
             LEGACY_CONNECTOR_KINDS.map(async (kind): Promise<ConnectorSyncStatus> => {
               const sensorId = LEGACY_MIGRATED_SENSOR_IDS[kind]
               const [sensorStatus, persistedState] = await Promise.all([
-                sensorRuntime.getStatus(sensorId),
+                sensorRuntime.getPlugin(sensorId) ? sensorRuntime.getStatus(sensorId) : null,
                 readSensorState(directory, sensorId),
               ])
               const cursorKeys = Object.keys(persistedState.cursor)
               return {
                 connector: kind,
-                enabled: (config[kind]?.enabled ?? false) && sensorStatus.config.enabled,
-                baselineEstablished: sensorStatus.baselineEstablished,
-                lastSyncedAt: sensorStatus.lastSuccessAt,
-                lastError: sensorStatus.lastError,
+                enabled: (config[kind]?.enabled ?? false) && (sensorStatus?.config.enabled ?? false),
+                baselineEstablished: sensorStatus?.baselineEstablished ?? persistedState.baselineEstablished,
+                lastSyncedAt: sensorStatus?.lastSuccessAt ?? persistedState.lastSuccessAt,
+                lastError: sensorStatus?.lastError ?? persistedState.lastError,
                 ingestedCount: persistedState.ingestedCount,
-                cursorSummary: sensorStatus.baselineEstablished
+                cursorSummary: persistedState.baselineEstablished
                   ? `baseline ready (${cursorKeys.length} key(s))`
                   : null,
               }
@@ -529,6 +559,11 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
         const results: ConnectorSyncRunItem[] = []
         for (const kind of kinds) {
           const sensorId = LEGACY_MIGRATED_SENSOR_IDS[kind]
+          if (!sensorRuntime.getPlugin(sensorId)) {
+            results.push({ connector: kind, skipped: true, insertedCount: 0, deduplicatedCount: 0, evictedCount: 0,
+              error: null, syncedAt: new Date().toISOString() })
+            continue
+          }
           const runResult = yield* Effect.tryPromise({
             try: () => sensorRuntime.runSensor(sensorId, { ignoreBackoff: true }),
             catch: toDomainError,
@@ -578,6 +613,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
       updateConnectorV2: (id, patch) =>
         Effect.tryPromise({
           try: async () => {
+            installConnectorPreset(id)
             const plugin = connectorRegistry.getPlugin(id)
             if (plugin?.kind === 'mcp' && plugin.managedBy === 'composio' && patch.config && Object.keys(patch.config).length > 0) {
               throw new ValidationError({ message: '此连接由 Composio 管理。请通过 Composio 授权更新连接配置。' })
@@ -615,6 +651,7 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
         Effect.tryPromise({
           try: async () => {
             const run = async () => {
+              installSensorPreset(id)
               await sensorRuntime.updateConfig(id, patch)
               return await sensorRuntime.getStatus(id)
             }

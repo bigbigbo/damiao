@@ -42,7 +42,7 @@ test('the sidebar retains icon navigation and the app consolidates its controls 
     const [collapsed, setCollapsed] = useState(false)
     const props: SidebarProps = {
       collapsed, onToggleCollapsed: () => setCollapsed((value) => !value),
-      layoutState: 'mainOnly', activeMiniAppId: null, focusCount: 123,
+      layoutState: 'mainOnly', activeMiniAppId: null,
       connectionLabel: '已连接', connectionTone: 'active',
       threads: [{ id: threadId, title: '截图旁聊', summary: null, status: 'open', version: 1, updatedAt: '2026-11-25T00:00:00Z' }],
       miniApps: [{ id: appId, name: appName, version: 'v3', previousVersion: 'v2', permissions: [] }],
@@ -60,11 +60,10 @@ test('the sidebar retains icon navigation and the app consolidates its controls 
   await click('[aria-label="收起侧栏"]')
   assert.equal(query('.damiao-sidebar').dataset.collapsed, 'true')
   assert.equal(query('[aria-label="展开侧栏"]').getAttribute('aria-expanded'), 'false')
-  assert.equal(query('[aria-label="123 件"]').textContent, '99+')
   assert.ok(query('.damiao-sidebar [data-testid="damiao-live-desk"]'))
-  assert.ok(query('[data-testid="damiao-collapsed-badge"]'))
+  await click('[data-testid="damiao-collapsed-badge"]')
   for (const label of ['主对话', '在跟的事', '截图旁聊', appName, '设置']) await click(`button[title="${label}"]`)
-  assert.deepEqual(opened, ['main', 'focus', threadId, appId, 'settings'])
+  assert.deepEqual(opened, ['focus', 'main', 'focus', threadId, appId, 'settings'])
   await click('[aria-label="新建独立旁聊"]')
   assert.equal(query('.damiao-sidebar').dataset.collapsed, 'false')
   assert.ok(query('[data-testid="sidebar-sidechat-form"]'))

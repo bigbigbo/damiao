@@ -846,7 +846,7 @@ test('a Mini-App request mounts propose_mini_app, which validates the bundle and
   }
 
   await ask('检查一下今天的进度')
-  const ledgerTools = ['loop_capture', 'loop_feedback', 'attention_rule', 'world_fact', 'create_side_chat']
+  const ledgerTools = ['todo', 'focus', 'world_fact', 'proactive_preferences', 'create_side_chat']
   assert.deepEqual(toolNames.get('检查一下今天的进度'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools])
 
   const create = await ask('做一个全局待办小应用')

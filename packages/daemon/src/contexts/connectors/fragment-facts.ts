@@ -1,4 +1,4 @@
-import { LoopCourt, SensorActorRole, SensorFact, SensorProbeBinding, type JsonValue } from '@damiao/contracts'
+import { SensorCourtHint, SensorActorRole, SensorFact, SensorProbeBinding, type JsonValue } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
 import { safeHttpUrl } from '../../platform/safe-http-url.js'
 import type { Connection } from '../../platform/sqlite-store.js'
@@ -25,7 +25,7 @@ export interface StoredSensorFragment {
 
 const decode = Schema.decodeUnknownOption(SensorFact)
 const isRole = Schema.is(SensorActorRole)
-const isCourt = Schema.is(LoopCourt)
+const isCourt = Schema.is(SensorCourtHint)
 const isProbe = Schema.is(SensorProbeBinding)
 
 function sourceDetails(meta: Record<string, unknown>) {

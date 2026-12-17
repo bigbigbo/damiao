@@ -3,29 +3,12 @@ import {
   AssetListResponse,
   AssetRecord,
   AssistantSoul,
-  AttentionConfig,
-  AttentionExplanation,
-  AttentionExposeResult,
-  AttentionHabitsResult,
-  AttentionLedger,
-  AttentionLogs,
-  AttentionLoop,
-  AttentionOnboarding,
-  AttentionReactResult,
-  type AttentionRuleInput,
-  type ReactAttentionTouchInput,
-  type UpdateAttentionConfigInput,
-  type UpdateAttentionHabitInput,
-  type UpdateAttentionLoopInput,
-  type UpdateWorldFactInput,
-  WorldFact,
   Bootstrap,
   BrainModelConfig,
   BrainModelSettings,
   AIConversationSearchResult,
   ConversationSearchResult,
   type ConversationSearchInput,
-  JudgeModelConfig, JudgeModelSettings, JudgeTestResults,
   ClientRequestId,
   ComposioStatusSnapshot,
   ConnectorsConfig,
@@ -54,7 +37,9 @@ import {
   MiniAppRefreshResult,
   MiniAppRefreshStatus,
   MiniAppSummary,
-  PresenceSnapshot,
+  ProactiveFeedPage,
+  ProactivePreferences,
+  ProactiveState,
   PollComposioAuthResult,
   Schedule,
   ScheduleList,
@@ -75,7 +60,6 @@ import {
   type EventSeq,
   type JsonValue,
   type MessageId,
-  type ReportPresenceInput,
   type RunSensorV2Input,
   type SourceId,
   type StartComposioAuthInput,
@@ -89,6 +73,7 @@ import {
   type UpdateComposioConfigInput,
   type UpdateConnectorsConfig,
   type UpdateConnectorV2Input,
+  type UpdateProactivePreferences,
   type UpdateSensorV2Input,
 } from '@damiao/contracts'
 import { Effect, Schema } from 'effect'
@@ -533,17 +518,6 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson('/v1/system/soul', AssistantSoul, { method: 'PUT', body: input })
     },
 
-    getPresence(signal?: AbortSignal) {
-      return requestJson('/v1/attention/presence', PresenceSnapshot, { signal })
-    },
-
-    reportPresence(input: ReportPresenceInput) {
-      return requestJson('/v1/attention/presence', PresenceSnapshot, {
-        method: 'POST',
-        body: input,
-      })
-    },
-
     listSchedules(signal?: AbortSignal) {
       return requestJson('/v1/schedules', ScheduleList, { signal })
     },
@@ -568,73 +542,21 @@ export function createApiClient(config: ApiClientConfig) {
       })
     },
 
-    getAttentionLogs(limit: number, signal?: AbortSignal) {
-      return requestJson(`/v1/attention/logs?limit=${limit}`, AttentionLogs, { signal })
-    },
-
     getLiveActivity(signal?: AbortSignal) {
       return requestJson('/v1/live-activity', LiveActivitySnapshot, { signal })
     },
 
-    getAttentionConfig(signal?: AbortSignal) {
-      return requestJson('/v1/attention/config', AttentionConfig, { signal })
+    getProactiveState(signal?: AbortSignal) {
+      return requestJson('/v1/proactive/state', ProactiveState, { signal })
     },
 
-    updateAttentionConfig(input: UpdateAttentionConfigInput) {
-      return requestJson('/v1/attention/config', AttentionConfig, { method: 'PUT', body: input })
+    getProactiveFeeds(before: number | undefined, signal?: AbortSignal) {
+      const search = before === undefined ? '' : `?before=${before}`
+      return requestJson(`/v1/proactive/feeds${search}`, ProactiveFeedPage, { signal })
     },
 
-    getAttentionLedger(signal?: AbortSignal) {
-      return requestJson('/v1/attention/ledger', AttentionLedger, { signal })
-    },
-
-    correctWorldFact(id: string, input: UpdateWorldFactInput) {
-      return requestJson(`/v1/attention/facts/${encodeURIComponent(id)}`, WorldFact, { method: 'PATCH', body: input })
-    },
-
-    dismissWorldFact(id: string) {
-      return requestJson(`/v1/attention/facts/${encodeURIComponent(id)}/dismiss`, Schema.Struct({ dismissed: Schema.Boolean }), { method: 'POST' })
-    },
-
-    rescueAttentionInbound(input: { readonly touchId: string; readonly itemId: string }) {
-      return requestJson('/v1/attention/inbound/rescue', AttentionLoop, { method: 'POST', body: input })
-    },
-
-    updateAttentionLoop(loopId: string, input: UpdateAttentionLoopInput) {
-      return requestJson(`/v1/attention/loops/${encodeURIComponent(loopId)}`, AttentionLoop, { method: 'PATCH', body: input })
-    },
-
-    undoAttentionClose(loopId: string) {
-      return requestJson(`/v1/attention/loops/${encodeURIComponent(loopId)}/undo-close`, AttentionLoop, { method: 'POST' })
-    },
-
-    exposeAttentionTouch(touchId: string) {
-      return requestJson(`/v1/attention/touches/${encodeURIComponent(touchId)}/expose`, AttentionExposeResult, { method: 'POST' })
-    },
-
-    reactAttentionTouch(touchId: string, input: ReactAttentionTouchInput) {
-      return requestJson(`/v1/attention/touches/${encodeURIComponent(touchId)}/react`, AttentionReactResult, { method: 'POST', body: input })
-    },
-
-    explainAttentionLoop(loopId: string, signal?: AbortSignal) {
-      return requestJson(`/v1/attention/explain/${encodeURIComponent(loopId)}`, AttentionExplanation, { signal })
-    },
-
-    /** Day-1: the user's yes (one read-only local scan) or no (remembered, nothing is read). */
-    answerAttentionOnboarding(consent: boolean) {
-      return requestJson('/v1/attention/onboarding', AttentionOnboarding, { method: 'POST', body: { consent } })
-    },
-
-    confirmAttentionOnboarding(candidateIds: ReadonlyArray<string>) {
-      return requestJson('/v1/attention/onboarding/confirm', AttentionOnboarding, { method: 'POST', body: { candidateIds } })
-    },
-
-    updateAttentionHabit(key: string, input: UpdateAttentionHabitInput) {
-      return requestJson(`/v1/attention/habits/${encodeURIComponent(key)}`, AttentionHabitsResult, { method: 'PATCH', body: input })
-    },
-
-    addAttentionRule(input: AttentionRuleInput) {
-      return requestJson('/v1/attention/rules', AttentionHabitsResult, { method: 'POST', body: input })
+    updateProactivePreferences(input: UpdateProactivePreferences) {
+      return requestJson('/v1/proactive/preferences', ProactivePreferences, { method: 'PUT', body: input })
     },
 
     updateConnectorsConfig(input: UpdateConnectorsConfig) {
@@ -768,15 +690,6 @@ export function createApiClient(config: ApiClientConfig) {
 
     getBrainModelSettings(signal?: AbortSignal) {
       return requestJson('/v1/system/brain-model', BrainModelSettings, { signal })
-    },
-    getJudgeModelSettings(signal?: AbortSignal) {
-      return requestJson('/v1/system/judge-model', JudgeModelSettings, { signal })
-    },
-    updateJudgeModel(input: typeof JudgeModelConfig.Type) {
-      return requestJson('/v1/system/judge-model', JudgeModelConfig, { method: 'PUT', body: input })
-    },
-    testJudge(mode: 'samples' | 'recent' = 'samples') {
-      return requestJson('/v1/attention/judge/test', JudgeTestResults, { method: 'POST', body: { mode } })
     },
 
     updateBrainModel(input: UpdateBrainModelConfig) {

@@ -423,8 +423,7 @@ test('Gmail OAuth provisions isolated standard MCP connectors, restores them, an
   assert.equal([...mcp.initialized.values()].reduce((a, b) => a + b, 0), 2)
   const connectorItems = listConnectors(await api('/v2/connectors')).items
   assert.equal(connectorItems.filter((item) => item.descriptor.managedBy === 'composio').length, 2)
-  assert.equal(connectorItems.find((item) => item.descriptor.id === 'github')?.descriptor.icon, 'github')
-  assert.equal(connectorItems.find((item) => item.descriptor.id === 'github')?.descriptor.managedBy, 'builtin')
+  assert.ok(!connectorItems.some((item) => item.descriptor.managedBy === 'builtin'), 'OAuth does not install unrelated presets')
   assert.ok(!JSON.stringify(connectorItems).includes(KEY))
 
   assert.ok(active.sensor && other.sensor && active.account.sessionId && other.account.sessionId)

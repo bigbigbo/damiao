@@ -256,45 +256,6 @@ export const UpdateBrainModelConfig = Schema.Struct({
 })
 export type UpdateBrainModelConfig = typeof UpdateBrainModelConfig.Type
 
-export const ModelRef = Schema.Struct({
-  provider: NonBlank,
-  modelId: NonBlank,
-  kind: Schema.Literals(['chat', 'classifier']),
-})
-export type ModelRef = typeof ModelRef.Type
-export const JudgeModelConfig = Schema.Struct({
-  judge: Schema.NullOr(ModelRef),
-  phrase: Schema.NullOr(Schema.Struct({ ...ModelRef.fields, kind: Schema.Literal('chat') })),
-})
-export type JudgeModelConfig = typeof JudgeModelConfig.Type
-export const JudgeModelStatus = Schema.Struct({
-  state: Schema.Literals(['normal', 'degraded', 'paused', 'draining']),
-  degraded: Schema.Boolean,
-  reason: Schema.NullOr(Schema.String),
-  since: Schema.NullOr(Timestamp),
-  callsToday: Schema.Number,
-  costTodayUsd: Schema.Number,
-  averageLatencyMs: Schema.Number,
-})
-export type JudgeModelStatus = typeof JudgeModelStatus.Type
-export const JudgeModelSettings = Schema.Struct({
-  ...JudgeModelConfig.fields,
-  status: JudgeModelStatus,
-  classifierModels: Schema.Array(Schema.Struct({ provider: NonBlank, modelId: NonBlank })),
-})
-export type JudgeModelSettings = typeof JudgeModelSettings.Type
-export const JudgeTestInput = Schema.Struct({ mode: Schema.optionalKey(Schema.Literals(['samples', 'recent'])) })
-export const JudgeTestResults = Schema.Struct({
-  results: Schema.Array(Schema.Struct({
-    sample: Schema.String,
-    verdict: Schema.String,
-    summary: Schema.String,
-    latencyMs: Schema.Number,
-    costUsd: Schema.Number,
-  })),
-})
-export type JudgeTestResults = typeof JudgeTestResults.Type
-
 export const EffectiveBrainModel = Schema.Struct({
   provider: Schema.NullOr(Schema.String),
   modelId: Schema.NullOr(Schema.String),
@@ -403,30 +364,6 @@ export type AnswerDecision = typeof AnswerDecision.Type
 
 export const AdvanceLastSeen = commandSchema({ seq: EventSeq })
 export type AdvanceLastSeen = typeof AdvanceLastSeen.Type
-
-// --- Proactivity Mechanism Contracts ---
-
-export const PresenceState = Schema.Literals(['chatting', 'present', 'away', 'resting'])
-export type PresenceState = typeof PresenceState.Type
-
-export const ReportPresenceInput = Schema.Struct({
-  visible: Schema.Boolean,
-  lastInteractionAt: Schema.NullOr(IsoTimestamp),
-  now: Schema.optionalKey(IsoTimestamp),
-})
-export type ReportPresenceInput = typeof ReportPresenceInput.Type
-
-export const PresenceSnapshot = Schema.Struct({
-  state: PresenceState,
-  previousState: PresenceState,
-  visible: Schema.Boolean,
-  lastInteractionAt: Schema.NullOr(Timestamp),
-  awaySince: Schema.NullOr(Timestamp),
-  returnedFromAway: Schema.Boolean,
-  routineSummary: Schema.NullOr(Schema.String),
-  updatedAt: Timestamp,
-})
-export type PresenceSnapshot = typeof PresenceSnapshot.Type
 
 export const FocusWaitingOn = Schema.Literals(['user', 'external', 'self'])
 export type FocusWaitingOn = typeof FocusWaitingOn.Type
@@ -632,14 +569,6 @@ export const LiveActivityWatchItem = Schema.Struct({
 })
 export type LiveActivityWatchItem = typeof LiveActivityWatchItem.Type
 
-export const LiveActivityPatrolItem = Schema.Struct({
-  id: Schema.String,
-  decision: Schema.Literals(['deliver', 'checked']),
-  summary: Schema.String,
-  createdAt: Timestamp,
-})
-export type LiveActivityPatrolItem = typeof LiveActivityPatrolItem.Type
-
 export const LiveActivityScheduleItem = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
@@ -651,7 +580,6 @@ const LiveActivityCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 export const LiveActivitySnapshot = Schema.Struct({
   activeWatches: Schema.Array(LiveActivityWatchItem),
-  recentPatrol: Schema.NullOr(LiveActivityPatrolItem),
   runningSchedules: Schema.Array(LiveActivityScheduleItem),
   proactivePaused: Schema.Boolean,
   pendingAttentionCount: LiveActivityCount,

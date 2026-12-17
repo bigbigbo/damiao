@@ -1,9 +1,9 @@
-import type {
-  ConnectorStatusSnapshot,
-  SensorMode,
-  SensorRunSkipReason,
-  SensorStatusSnapshot,
+import {
   SourceId,
+  type ConnectorStatusSnapshot,
+  type SensorMode,
+  type SensorRunSkipReason,
+  type SensorStatusSnapshot,
 } from '@damiao/contracts'
 import { ChevronDown, Database, Play, RefreshCw, SlidersHorizontal, Telescope, Zap } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
@@ -55,6 +55,14 @@ const MIN_INTERVAL_PATROL_SEC = 60
 const MAX_INTERVAL_SEC = 86_400
 const MIN_MAX_FRAGMENTS = 50
 const MAX_MAX_FRAGMENTS = 100_000
+
+// /sensors lists installed instances only; these presets can be installed by ID.
+const sensorPresets = [
+  { id: SourceId.make('github-prs'), name: 'GitHub PR 动态感知' },
+  { id: SourceId.make('jira-assigned'), name: 'Jira 工单池感知' },
+  { id: SourceId.make('slack-mentions'), name: 'Slack 频道与提及感知' },
+  { id: SourceId.make('fs-watch'), name: '本地目录监听' },
+]
 
 const meta = 'flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-[var(--damiao-text-secondary)]'
 const strip = 'flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-4'
@@ -574,6 +582,55 @@ function SensorCard({
   )
 }
 
+function PatrolStatus({ items }: { items: readonly SensorStatusSnapshot[] }) {
+  const patrols = items.filter(({ descriptor }) => descriptor.mode === 'agent-patrol')
+  return (
+    <details className="space-y-2 rounded-xl border border-[var(--damiao-border-default)] p-3" data-testid="patrol-status">
+      <summary className="cursor-pointer text-sm font-semibold">巡检状态</summary>
+      {patrols.length ? (
+        <ul className="divide-y divide-[var(--damiao-border-hairline)]">
+          {patrols.map(({ descriptor, health, lastSyncAt, lastSuccessAt, lastError }) => (
+            <li key={descriptor.id} className="space-y-1 py-2">
+              <div className="flex flex-wrap items-baseline gap-2 text-sm">
+                <span className="wrap-anywhere font-medium">{descriptor.name}</span>
+                <ConnectionStatus label={healthMeta[health].label} tone={healthMeta[health].tone} />
+              </div>
+              <div className={meta}>
+                <span>上次运行 {lastSyncAt ? <time dateTime={lastSyncAt} title={new Date(lastSyncAt).toLocaleString()}>{describePast(lastSyncAt)}</time> : '尚未运行'}</span>
+                {lastSuccessAt ? <span>上次成功 <time dateTime={lastSuccessAt} title={new Date(lastSuccessAt).toLocaleString()}>{describePast(lastSuccessAt)}</time></span> : null}
+              </div>
+              {lastError ? <p className="wrap-anywhere text-xs text-[var(--damiao-danger-text)]">{lastError}</p> : null}
+            </li>
+          ))}
+        </ul>
+      ) : <p className={meta}>暂无已安装的巡检感知。</p>}
+    </details>
+  )
+}
+
+function AvailableSensorPresets({ api, items }: { api: ApiClient; items: readonly SensorStatusSnapshot[] }) {
+  const install = useUpdateV2Sensor(api)
+  const available = sensorPresets.filter(({ id }) => !items.some(({ descriptor }) => descriptor.id === id))
+  if (!available.length) return null
+  return (
+    <section className="space-y-2" aria-label="可安装的感知预设">
+      <h3 className="text-sm font-semibold">可安装的感知预设</h3>
+      <p className={meta}>安装后可先配置，再启用采集。</p>
+      <ul className="divide-y divide-[var(--damiao-border-hairline)] rounded-xl border border-[var(--damiao-border-default)] px-3">
+        {available.map(({ id, name }) => (
+          <li key={id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <span>{name}</span>
+            <Button size="xs" aria-label={`安装预设 ${name}`} disabled={install.isPending} onClick={() => install.mutate({ id, patch: {} })}>
+              {install.isPending && install.variables?.id === id ? '安装中…' : '安装预设'}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {install.error ? <p role="alert" className={dangerStrip}>{formatApiError(install.error)}</p> : null}
+    </section>
+  )
+}
+
 export function SensorsSettingsPanel({
   api,
   hasToken,
@@ -636,6 +693,12 @@ export function SensorsSettingsPanel({
           </section>
         )
       })}
+      {hasToken && sensors.data ? (
+        <>
+          <PatrolStatus items={sensors.data.items} />
+          <AvailableSensorPresets api={api} items={sensors.data.items} />
+        </>
+      ) : null}
     </div>
   )
 }

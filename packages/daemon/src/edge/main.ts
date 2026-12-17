@@ -14,7 +14,6 @@ await scaffoldAgentHomeLayout(stateDir)
 const daemon = await startDaemon({
   inference: PiInference,
   connectors: { autoPoll: true },
-  attentionTickMs: 15_000,
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

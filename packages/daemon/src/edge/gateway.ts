@@ -2,19 +2,19 @@ import { timingSafeEqual } from 'node:crypto'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
-import { JudgeTestInput } from '@damiao/contracts'
 import {
-  AdvanceLastSeen, AttentionLogLimit, AmbientConnectorSource, AnswerDecision, AssistantSoul, CaptureLoopInput, Command, ComposioManagedAccount, ConflictError, JudgeModelConfig,
-  ConnectorSyncRunInput, CreateMessage, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
+  AdvanceLastSeen, AmbientConnectorSource, AnswerDecision, AssistantSoul, Command, ComposioManagedAccount, ConflictError,
+  ConnectorSyncRunInput, CreateMessage, CreateProactiveTodo, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
   ConversationSearchInput,
-  GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, LoopId, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
-  ReactAttentionTouchInput, RescueAttentionInboundInput, RenameThread, ReportPresenceInput, RunSensorV2Input, ScheduleCommand, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
-  ThreadId, ThreadListQuery, AttentionOnboardingConsent, AttentionRuleInput, ConfirmOnboardingInput, UpdateAttentionHabitInput, UpdateAttentionConfigInput, UpdateAttentionLoopInput, UpdateBrainModelConfig, UpdateCapabilities, UpdateConnectorsConfig, UpdateConnectorV2Input,
-  UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateSensorV2Input, UpdateWorldFactInput, ValidationError, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
+  GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
+  ProactiveFeedQuery, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
+  ThreadId, ThreadListQuery, UpdateBrainModelConfig, UpdateCapabilities, UpdateConnectorsConfig, UpdateConnectorV2Input,
+  UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
+  UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
 } from '@damiao/contracts'
 import { Cause, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
-import type { AttentionService } from '../contexts/attention/infra.js'
+import type { ProactiveService } from '../contexts/proactive/service.js'
 import { CapabilitySettings, defaultStateDirectory } from '../contexts/brain/capabilities.js'
 import {
   BrainModelConfigStore, InferenceError, type BrainService,
@@ -54,9 +54,6 @@ const InstallMiniAppBody = Schema.Struct({
 })
 const EnableMiniAppBody = Schema.Struct({ version: NonBlank })
 
-/** A habits-notebook key: `window:arrival`, `quiet:shift:work`, `circuit:jira`, `propose:quota:4`, ... */
-const HabitKeyParam = Schema.String.check(Schema.isPattern(/^[a-z]+:[\w:.-]{1,80}$/))
-
 const AbortBrainBody = Schema.Struct({
   threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   messageId: Schema.optionalKey(Schema.NullOr(MessageId)),
@@ -80,7 +77,7 @@ function optionalJsonBody<Value>(context: Context, schema: Schema.Decoder<Value>
   )
 }
 
-async function eventStream(context: Context, runtime: GatewayRuntime, brain?: BrainService['Service'], connect?: () => () => void) {
+async function eventStream(context: Context, runtime: GatewayRuntime, brain?: BrainService['Service']) {
   const after = await runtime.runPromise(Effect.gen(function* () {
     const query = context.req.header('Last-Event-ID') ?? context.req.query('after')
     const decoded = yield* Schema.decodeUnknownEffect(EventQuery)(query === undefined ? {} : { after: query })
@@ -96,8 +93,7 @@ async function eventStream(context: Context, runtime: GatewayRuntime, brain?: Br
   return streamSSE(context, async (stream) => {
     const controller = new AbortController()
     if (stream.aborted) return
-    const disconnect = connect?.()
-    stream.onAbort(() => { disconnect?.(); controller.abort() })
+    stream.onAbort(() => controller.abort())
     const exit = await runtime.runPromiseExit(Effect.scoped(Effect.gen(function* () {
       const store = yield* SqliteStore
       const live = brain ? yield* PubSub.subscribe(brain.deltas) : undefined
@@ -109,7 +105,7 @@ async function eventStream(context: Context, runtime: GatewayRuntime, brain?: Br
       )) : saved
       yield* Effect.promise(() => stream.write(': connected\n\n'))
       yield* Stream.runForEach(frames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
-    })), { signal: controller.signal }).finally(() => disconnect?.())
+    })), { signal: controller.signal })
     if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
       throw Cause.squash(exit.cause)
     }
@@ -124,7 +120,7 @@ export interface GatewayOptions {
   readonly herdr?: HerdrGateway['Service']
   readonly herdrOrchestration?: HerdrOrchestration
   readonly codingClis?: CodingCliProbe['Service']
-  readonly attention?: AttentionService['Service']
+  readonly proactive?: ProactiveService['Service']
 }
 
 const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
@@ -147,17 +143,6 @@ export function createGateway(
   const orchestration = new OrchestrationPreferences(capabilities.directory)
   const resolveEffectiveModel = () =>
     modelConfig.getEffectiveModel(options?.directory).catch(() => NONE_EFFECTIVE_MODEL)
-  let classifierCatalog: { expiresAt: number; models: Promise<{ provider: string; modelId: string }[]> } | undefined
-  const listClassifierModels = () => {
-    const now = Date.now()
-    if (!classifierCatalog || now >= classifierCatalog.expiresAt) {
-      const models = import('@earendil-works/pi-coding-agent').then(async ({ ModelRuntime }) =>
-        (await (await ModelRuntime.create({ refreshOnCreate: false })).getAvailableOfType('classifier'))
-          .map((model) => ({ provider: model.provider, modelId: model.id }))).catch(() => [])
-      classifierCatalog = { expiresAt: now + 5 * 60_000, models }
-    }
-    return classifierCatalog.models
-  }
 
   app.onError((error, context) => {
     if (error instanceof ValidationError || Schema.isSchemaError(error)) return context.json({ error: error.message }, 400)
@@ -244,19 +229,6 @@ export function createGateway(
       resolveEffectiveModel(),
     ])
     return context.json({ models, brainConfig, effectiveBrainModel } satisfies BrainModelSettings)
-  })
-  app.get('/system/judge-model', async (context) => {
-    const config = await modelConfig.getJudgeConfig()
-    const status = options?.attention ? await runtime.runPromise(options.attention.judgeStatus()) : {
-      state: 'paused', degraded: true, reason: '感知服务未连接', since: null, callsToday: 0, costTodayUsd: 0, averageLatencyMs: 0,
-    }
-    return context.json({ ...config, status, classifierModels: await listClassifierModels() })
-  })
-  app.put('/system/judge-model', async (context) => {
-    const input = await runtime.runPromise(jsonBody(context, JudgeModelConfig, true))
-    const config = await modelConfig.setJudgeConfig(input)
-    if (options?.attention) await runtime.runPromise(options.attention.resetJudgeFault())
-    return context.json(config)
   })
   app.put('/system/brain-model', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
     const input = yield* jsonBody(context, UpdateBrainModelConfig)
@@ -519,77 +491,43 @@ export function createGateway(
   if (options?.assets) app.route('/assets', createAssetRoutes(options.assets, (id) =>
     runtime.runPromise(Conversation.use((service) => service.messageBookmarkSource(id)))))
 
-  const attention = options?.attention
-  if (attention) {
-    app.get('/attention/presence', async (context) => context.json(await runtime.runPromise(attention.getPresence())))
-    app.post('/attention/presence', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, ReportPresenceInput, true).pipe(Effect.flatMap(attention.reportPresence)),
-    )))
-    app.get('/attention/logs', async (context) => {
-      const limit = context.req.query('limit') ?? '50'
-      if (!/^\d+$/.test(limit)) throw new ValidationError({ message: '日志条数必须是 1 到 200 的整数。' })
-      return context.json(await runtime.runPromise(
-        Schema.decodeUnknownEffect(AttentionLogLimit)(Number(limit)).pipe(Effect.flatMap(attention.logs)),
-      ))
+  const proactive = options?.proactive
+  if (proactive) {
+    app.get('/proactive/state', async (context) => context.json(await runtime.runPromise(proactive.state())))
+    app.get('/proactive/feeds', async (context) => {
+      const { before, limit } = context.req.query()
+      return context.json(await runtime.runPromise(Schema.decodeUnknownEffect(ProactiveFeedQuery)({
+        ...(before !== undefined ? { before: Number(before) } : {}),
+        ...(limit !== undefined ? { limit: Number(limit) } : {}),
+      }).pipe(Effect.flatMap(proactive.feeds))))
     })
-    app.get('/attention/config', async (context) => context.json(await runtime.runPromise(attention.config())))
-    app.post('/attention/judge/test', async (context) => context.json(await runtime.runPromise(
-      optionalJsonBody(context, JudgeTestInput, true).pipe(Effect.flatMap(({ mode }) => attention.testJudge(mode))),
-    )))
-    app.put('/attention/config', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, UpdateAttentionConfigInput, true).pipe(Effect.flatMap((input) => attention.updateConfig(input))),
-    )))
-    app.get('/attention/ledger', async (context) => context.json(await runtime.runPromise(attention.ledger())))
-    app.get('/attention/facts', async (context) => context.json(await runtime.runPromise(attention.activeWorldFacts())))
-    app.patch('/attention/facts/:id', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, UpdateWorldFactInput, true).pipe(Effect.flatMap((input) => attention.correctWorldFact(context.req.param('id'), input))),
-    )))
-    app.post('/attention/facts/:id/dismiss', async (context) => context.json(await runtime.runPromise(
-      attention.dismissWorldFactById(context.req.param('id')),
-    )))
-    app.post('/attention/inbound/rescue', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, RescueAttentionInboundInput, true).pipe(Effect.flatMap((input) => attention.rescueInbound(input))),
-    )))
-    app.post('/attention/loops', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, CaptureLoopInput, true).pipe(Effect.flatMap((input) => attention.capture(input))),
+    app.post('/proactive/todos', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, CreateProactiveTodo, true).pipe(Effect.flatMap((input) => proactive.createTodo(input))),
     ), 201))
-    app.patch('/attention/loops/:id', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, UpdateAttentionLoopInput, true).pipe(Effect.flatMap((input) => attention.updateLoop(context.req.param('id'), input))),
+    app.patch('/proactive/todos/:id', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, UpdateProactiveTodo, true).pipe(Effect.flatMap((input) => proactive.updateTodo(context.req.param('id'), input))),
     )))
-    app.post('/attention/loops/:id/undo-close', async (context) => context.json(await runtime.runPromise(
-      attention.updateLoop(context.req.param('id'), { action: 'undo_close' }),
+    app.put('/proactive/focus', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, SetProactiveFocus, true).pipe(Effect.flatMap((input) => proactive.setFocus(input))),
     )))
-    app.post('/attention/touches/:id/expose', async (context) => context.json(await runtime.runPromise(
-      attention.expose(context.req.param('id')),
+    app.post('/proactive/facts', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, WorldFactInput, true).pipe(Effect.flatMap((input) => proactive.upsertFact(input))),
     )))
-    app.post('/attention/touches/:id/react', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, ReactAttentionTouchInput, true).pipe(Effect.flatMap((input) => attention.react(context.req.param('id'), input))),
+    app.patch('/proactive/facts/:id', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, UpdateWorldFactInput, true).pipe(Effect.flatMap((input) => proactive.correctFact(context.req.param('id'), input))),
     )))
-    app.get('/attention/explain/:loopId', async (context) => context.json(await runtime.runPromise(
-      Schema.decodeUnknownEffect(LoopId)(context.req.param('loopId')).pipe(Effect.flatMap((id) => attention.explain(id))),
+    app.post('/proactive/facts/:id/dismiss', async (context) => context.json(await runtime.runPromise(
+      proactive.dismissFact(context.req.param('id')),
     )))
-    // P3: the Day-1 invite (one consent, then one read-only scan), the habits notebook and rules stated in chat.
-    app.post('/attention/onboarding', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, AttentionOnboardingConsent, true).pipe(Effect.flatMap(({ consent }) => attention.onboard(consent))),
+    app.put('/proactive/preferences', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, UpdateProactivePreferences, true).pipe(Effect.flatMap(proactive.updatePreferences)),
     )))
-    app.post('/attention/onboarding/confirm', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, ConfirmOnboardingInput, true).pipe(Effect.flatMap(({ candidateIds }) => attention.confirmOnboarding(candidateIds))),
-    )))
-    app.patch('/attention/habits/:key', async (context) => context.json(await runtime.runPromise(
-      Schema.decodeUnknownEffect(HabitKeyParam)(context.req.param('key')).pipe(
-        Effect.mapError(() => new ValidationError({ message: '提醒偏好条目无效' })),
-        Effect.flatMap((key) => jsonBody(context, UpdateAttentionHabitInput, true).pipe(Effect.flatMap((input) => attention.updateHabit(key, input)))),
-      ),
-    )))
-    app.post('/attention/rules', async (context) => context.json(await runtime.runPromise(
-      jsonBody(context, AttentionRuleInput, true).pipe(Effect.flatMap((input) => attention.addRule(input))),
-    )))
-
   }
+  app.all('/attention/*', (context) => context.json({ error: '旧提醒接口已退役，请刷新客户端。' }, 410))
 
   // --- Live Activity Telemetry (Damiao Live Desk) ---
   app.get('/live-activity', async (context) => context.json(await runtime.runPromise(
-    collectLiveActivitySnapshot({ schedules: options?.schedules, attention }),
+    collectLiveActivitySnapshot({ schedules: options?.schedules, proactive }),
   )))
 
   // --- Connectors Endpoints ---
@@ -780,6 +718,6 @@ export function createGateway(
     return context.json(snapshot)
   })
 
-  app.get('/events/stream', (context) => eventStream(context, runtime, brain, attention?.connectEventStream))
+  app.get('/events/stream', (context) => eventStream(context, runtime, brain))
   return app
 }

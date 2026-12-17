@@ -17,10 +17,8 @@ import { Effect } from 'effect'
 import { X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArchiveSideChatDialog } from './components/ArchiveSideChatDialog.js'
-import { attentionHandlersFor, type AttentionMessageHandlers } from './components/AttentionCard.js'
 import { ConversationSearchDialog } from './components/ConversationSearchDialog.js'
 import { FocusView } from './components/FocusView.js'
-import { DeskLedger } from './components/DeskLedger.js'
 import { LibraryView } from './components/LibraryView.js'
 import { MainTimeline } from './components/MainTimeline.js'
 import { MiniAppHost } from './components/MiniAppHost.js'
@@ -42,18 +40,9 @@ import {
   useAnswerDecision,
   useArchivedThreads,
   useAssistantSoul,
-  useAnswerAttentionOnboarding,
-  useAttentionLedger,
-  useEditWorldFact,
-  useConfirmAttentionOnboarding,
   useBrainFailures,
   useChatAssets,
   useConversationHistory,
-  useExposeAttentionTouch,
-  useReactAttentionTouch,
-  useRescueAttentionInbound,
-  useUpdateAttentionHabit,
-  useUpdateAttentionLoop,
   useLiveActivity,
   useMessageBookmarks,
   useMiniAppUpdates,
@@ -61,7 +50,6 @@ import {
   useCloseThread,
   usePendingDecisions,
   usePostMainMessage,
-  usePresenceReporter,
   useReadReceipts,
   useRenameThread,
   useStreamingDrafts,
@@ -171,7 +159,6 @@ export function App() {
   const tokenRef = useRef<string | null>(initialToken)
   const streamAttemptRef = useRef(0)
   const [notice, setNotice] = useState<string | null>(null)
-  const [deskLedgerOpen, setDeskLedgerOpen] = useState(false)
   const [archiveConfirm, setArchiveConfirm] = useState<{ readonly thread: Thread; readonly error: string | null } | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchJumpVersion, setSearchJumpVersion] = useState(0)
@@ -187,7 +174,6 @@ export function App() {
   const [composerSessions] = useState(createComposerSessions)
   const [unread] = useState(createConversationUnread)
   const [notifications] = useState(() => createConversationNotifications((threadId) => {
-    setDeskLedgerOpen(false)
     workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
     workspaceSend({ type: 'CLOSE_OVERLAY' })
     if (threadId) openThread(threadId)
@@ -264,7 +250,7 @@ export function App() {
           ? null
           : resolveVisibleConversation(current.layout, currentThreadId, currentThreadOpen, desktop)
         applyBootstrapSnapshot(queryClient, snapshot, currentThreadId)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.attentionLedger })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })
         unread.select(isConversationForeground() ? visible : null)
         void unread.bootstrap(snapshot, api)
         notifications.bootstrap(snapshot)
@@ -312,7 +298,6 @@ export function App() {
     && connectionState !== 'bootstrapping'
     && connectionState !== 'resyncRequired'
     && metaQuery.data !== undefined
-  usePresenceReporter(api, queriesEnabled)
   useEffect(() => {
     if (!queriesEnabled) return
     function openSearchOnShortcut(event: KeyboardEvent) {
@@ -409,25 +394,6 @@ export function App() {
   const closeThreadMutation = useCloseThread(api)
   const renameThreadMutation = useRenameThread(api)
   const answerDecisionMutation = useAnswerDecision(api)
-  const attentionLedgerQuery = useAttentionLedger(api, queriesEnabled, deskLedgerOpen)
-  const editWorldFact = useEditWorldFact(api).mutateAsync
-  const [composerPrefill, setComposerPrefill] = useState<{ text: string; key: number }>()
-  const composerPrefillKey = useRef(0)
-  const rescueAttentionInbound = useRescueAttentionInbound(api).mutateAsync
-  const attentionLedger = queriesEnabled ? attentionLedgerQuery.data : undefined
-  const updateAttentionLoop = useUpdateAttentionLoop(api).mutateAsync
-  const reactAttentionTouch = useReactAttentionTouch(api).mutateAsync
-  const exposeAttentionTouch = useExposeAttentionTouch(api).mutateAsync
-  const answerAttentionOnboarding = useAnswerAttentionOnboarding(api).mutateAsync
-  const confirmAttentionOnboarding = useConfirmAttentionOnboarding(api).mutateAsync
-  const updateAttentionHabit = useUpdateAttentionHabit(api).mutateAsync
-  const attentionHandlers = useMemo<AttentionMessageHandlers | undefined>(() => attentionHandlersFor(attentionLedger, {
-    react: (touchId, input) => reactAttentionTouch({ touchId, input }),
-    expose: (touchId) => exposeAttentionTouch(touchId),
-    explain: (loopId) => Effect.runPromise(api.explainAttentionLoop(loopId)),
-    dropLoop: async (loopId) => { await updateAttentionLoop({ loopId, input: { action: 'drop' } }) },
-    undoClose: async (loopId) => { await updateAttentionLoop({ loopId, input: { action: 'undo_close' } }) },
-  }), [api, attentionLedger, exposeAttentionTouch, reactAttentionTouch, updateAttentionLoop])
 
   const assistantName = soulQuery.data?.name ?? defaultAssistantName
   useEffect(() => {
@@ -439,15 +405,16 @@ export function App() {
   useEffect(() => {
     if (connectionState === 'needsToken' && connectionError) {
       queryClient.removeQueries({ queryKey: queryKeys.meta })
+      queryClient.removeQueries({ queryKey: queryKeys.proactive })
       persistHostToken(null)
       setArchiveConfirm(null)
-      setDeskLedgerOpen(false)
       notifications.dispose()
     }
   }, [connectionState, connectionError, notifications, queryClient])
 
   function submitHostToken(token: string) {
     queryClient.removeQueries({ queryKey: queryKeys.meta })
+    queryClient.removeQueries({ queryKey: queryKeys.proactive })
     tokenRef.current = token
     persistHostToken(token)
     connectionSend({ type: 'SUBMIT_TOKEN', token })
@@ -563,8 +530,6 @@ export function App() {
     return doc.html
   }
 
-  const focusCount = attentionLedger?.active.length ?? 0
-
   const showLibraryView = layoutState === 'libraryView'
   const showMainColumn = layoutState === 'mainOnly' || layoutState === 'mainWithMiniApp'
   const showThreadCanvas = layoutState === 'focusedThread'
@@ -587,21 +552,13 @@ export function App() {
   }
 
   const sidebarProps: SidebarProps = {
-    damiao: {
-      streamingStepLabel,
-      onOpenLedger: () => {
-        closeMobileSidebar()
-        setDeskLedgerOpen(true)
-        if (queriesEnabled) void attentionLedgerQuery.refetch()
-      },
-    },
+    streamingStepLabel,
     assistantName,
     assistantMood,
     liveActivity: liveActivityQuery.data ?? null,
     layoutState,
     activeThreadId,
     activeMiniAppId,
-    focusCount,
     unreadCounts,
     threads,
     archivedThreads,
@@ -630,8 +587,6 @@ export function App() {
       threads={allKnownThreads}
       pendingDecisions={viewingMainHistory ? [] : pendingDecisions}
       composerSession={showMainColumn ? composerSessions.get('main') : undefined}
-      composerPrefill={composerPrefill}
-      onComposerPrefillHandled={() => setComposerPrefill(undefined)}
       streamingDrafts={viewingMainHistory ? [] : mainStreamingDrafts}
       isBrainRunning={!viewingMainHistory && isMainBrainRunning}
       isStoppingBrain={abortBrainMutation.isPending}
@@ -652,7 +607,6 @@ export function App() {
       onSendMessage={handleSendMainMessage}
       onAnswerDecision={handleAnswerDecision}
       onLoadAppPreview={handleLoadAppPreview}
-      attention={attentionHandlers}
     />
   )
 
@@ -728,19 +682,10 @@ export function App() {
           {showFocusView ? (
             <FocusView
               api={api}
-              goals={attentionLedger?.goals}
-              isLoading={!queriesEnabled || attentionLedgerQuery.isLoading}
               queriesEnabled={queriesEnabled}
               brief={brief}
               onOpenThread={openThread}
               onOpenMiniApp={openMiniApp}
-              attentionDesk={attentionLedger ? {
-                ledger: attentionLedger,
-                onUpdateLoop: (loopId, input) => updateAttentionLoop({ loopId, input }),
-                onAnswerOnboarding: answerAttentionOnboarding,
-                onConfirmOnboarding: confirmAttentionOnboarding,
-                onUpdateHabit: (key, input) => updateAttentionHabit({ key, input }),
-              } : undefined}
             />
           ) : null}
 
@@ -845,23 +790,6 @@ export function App() {
         onSelect={selectSearchHit}
       />
 
-      <DeskLedger
-        open={deskLedgerOpen}
-        onOpenChange={setDeskLedgerOpen}
-        ledger={attentionLedger}
-        ledgerError={queriesEnabled && attentionLedgerQuery.isError ? formatApiError(attentionLedgerQuery.error) : null}
-        onRetryLedger={() => void attentionLedgerQuery.refetch()}
-        ledgerRetrying={attentionLedgerQuery.isFetching}
-        onChat={(item) => {
-          openMain()
-          const summary = item.summary.trim()
-          setComposerPrefill({ text: `关于「${item.title}」${summary ? `（${summary}）` : ''}：`, key: ++composerPrefillKey.current })
-        }}
-        onEditFact={(id, input) => editWorldFact({ id, input })}
-        onFeedback={(loopId, action) => updateAttentionLoop({ loopId, input: { action, from: 'candidate' } })}
-        onRescue={rescueAttentionInbound}
-      />
-
       <ArchiveSideChatDialog
         thread={resolvedArchiveThread}
         submitting={closeThreadMutation.isPending}
@@ -892,7 +820,6 @@ export function App() {
           tokenRef.current = null
           persistHostToken(null)
           setArchiveConfirm(null)
-          setDeskLedgerOpen(false)
           setSearchOpen(false)
           connectionSend({ type: 'CLEAR_TOKEN' })
           composerSessions.dispose()

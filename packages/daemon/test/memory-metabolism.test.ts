@@ -94,13 +94,26 @@ test('new Agent Home seeds journal, archive and compact memory guidance without 
   const charter = await read('AGENTS.md')
   assert.match(charter, /memory\/USER\.md.*memory\/MEMORY\.md.*简短索引.*memory\/REPOS\.md.*memory\/people\/.*按需读取/u)
   assert.doesNotMatch(charter, /项目路径直接查/u)
-  assert.match(charter, /主对话待办.*`loop_capture`.*`loop_feedback`/u)
+  assert.match(charter, /主对话待办.*`todo`.*`focus`/u)
   assert.match(charter, /`memory\/FOCUS\.md` 是只读投影，长期目标写入 `memory\/GOALS\.md`/u)
-  assert.match(charter, /主对话明确提出提醒偏好时，用 `attention_rule`/u)
+  assert.match(charter, /主对话明确提出提醒偏好时，用 `proactive_preferences`/u)
   assert.doesNotMatch(charter, /register_recheck|PROACTIVE_PREFERENCES\.md/u)
   await write('AGENTS.md', 'existing charter')
   await scaffoldAgentHomeLayout(directory)
   assert.equal(await read('AGENTS.md'), 'existing charter')
+})
+
+test('Agent Home upgrades only the retired stock charter lines', async (context) => {
+  const { directory, read, write } = await home(context)
+  const personal = '# My charter\r\n- 自定义规则保持不动。'
+  await write('AGENTS.md', `${personal}\r\n- 提醒偏好和记忆：用户在主对话明确提出提醒偏好时，用 \`attention_rule\` 记录。更新记忆文件时先读后改，原地替换旧结论，别存临时 Git 分支状态。用户消息都要有简短自然的可见回复。\r\n`)
+  await scaffoldAgentHomeLayout(directory)
+  const updated = await read('AGENTS.md')
+  assert.ok(updated.startsWith(`${personal}\r\n`))
+  assert.match(updated, /用 `proactive_preferences` 记录/)
+  assert.doesNotMatch(updated, /attention_rule/)
+  await scaffoldAgentHomeLayout(directory)
+  assert.equal(await read('AGENTS.md'), updated)
 })
 
 const repoHeading = '## 仓库目录'

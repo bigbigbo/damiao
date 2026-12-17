@@ -3,13 +3,6 @@ import type {
   AssetRecord,
   AssetUpdateInput,
   AssistantSoul,
-  AttentionConfig,
-  AttentionLedger,
-  ReactAttentionTouchInput,
-  UpdateAttentionConfigInput,
-  UpdateAttentionHabitInput,
-  UpdateAttentionLoopInput,
-  UpdateWorldFactInput,
   ConnectorsStatusSnapshot,
   ConnectorsV2ListPayload,
   Decision,
@@ -21,6 +14,7 @@ import type {
   MessagePage,
   MessageReadReceipt,
   PageQuery,
+  ProactiveState,
   RunSensorV2Input,
   ScheduleAction,
   SensorsListPayload,
@@ -33,6 +27,7 @@ import type {
   UpdateComposioConfigInput,
   UpdateConnectorsConfig,
   UpdateConnectorV2Input,
+  UpdateProactivePreferences,
   UpdateCapabilities,
   UpdateSensorV2Input,
   UserPluginsSnapshot,
@@ -47,9 +42,8 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { Effect } from 'effect'
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import type { ApiClient } from '../services/api.js'
-import { createPresenceTracker, PRESENCE_HEARTBEAT_MS } from './presence.js'
 import { VersionConflictError } from '../services/errors.js'
 import { extractReplyReadReceipts } from '../services/payloads.js'
 import {
@@ -136,129 +130,35 @@ export function useRunScheduleNow(api: ApiClient) {
   })
 }
 
-export function useAttentionConfig(api: ApiClient, enabled: boolean) {
-  return useQuery<AttentionConfig>({
-    queryKey: queryKeys.attentionConfig,
-    queryFn: ({ signal }) => Effect.runPromise(api.getAttentionConfig(signal)),
-    enabled,
-    staleTime: 10_000,
-  })
-}
-
-export function useUpdateAttentionConfig(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (input: UpdateAttentionConfigInput) => Effect.runPromise(api.updateAttentionConfig(input)),
-    onSuccess: (config) => {
-      queryClient.setQueryData(queryKeys.attentionConfig, config)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.attentionLedger })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
-    },
-  })
-}
-
-export function useAttentionLedger(api: ApiClient, enabled: boolean, deskOpen = false) {
-  return useQuery<AttentionLedger>({
-    queryKey: queryKeys.attentionLedger,
-    queryFn: ({ signal }) => Effect.runPromise(api.getAttentionLedger(signal)),
+export function useProactiveState(api: ApiClient, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.proactiveState,
+    queryFn: ({ signal }) => Effect.runPromise(api.getProactiveState(signal)),
     enabled,
     staleTime: 5_000,
-    refetchInterval: deskOpen ? 60_000 : false,
   })
 }
 
-/** Every ledger write answers with fresh state over SSE too; invalidating here keeps the clicking tab instant. */
-export function useUpdateAttentionLoop(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (params: { readonly loopId: string; readonly input: UpdateAttentionLoopInput }) =>
-      params.input.action === 'undo_close'
-        ? Effect.runPromise(api.undoAttentionClose(params.loopId))
-        : Effect.runPromise(api.updateAttentionLoop(params.loopId, params.input)),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['attention'] }),
-  })
-}
-
-export function useRescueAttentionInbound(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (input: { readonly touchId: string; readonly itemId: string }) =>
-      Effect.runPromise(api.rescueAttentionInbound(input)),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['attention'] }),
-  })
-}
-
-export function useEditWorldFact(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async ({ id, input }: { readonly id: string; readonly input?: UpdateWorldFactInput }) => {
-      if (input) await Effect.runPromise(api.correctWorldFact(id, input))
-      else await Effect.runPromise(api.dismissWorldFact(id))
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.attentionLedger }),
-  })
-}
-
-export function useReactAttentionTouch(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (params: { readonly touchId: string; readonly input: ReactAttentionTouchInput }) =>
-      Effect.runPromise(api.reactAttentionTouch(params.touchId, params.input)),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['attention'] }),
-  })
-}
-
-/**
- * Once the daemon has the exposure, the cached ledger says so right away: a card or whisper that remounts before the
- * next refetch sees exposedAt and does not report the same view twice.
- */
-export function useExposeAttentionTouch(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (touchId: string) => Effect.runPromise(api.exposeAttentionTouch(touchId)),
-    onSuccess: ({ touchId, exposedAt }) => {
-      queryClient.setQueryData<AttentionLedger>(queryKeys.attentionLedger, (ledger) => ledger && {
-        ...ledger,
-        cards: ledger.cards.map((card) => (card.touchId === touchId ? { ...card, exposedAt } : card)),
-        whisper: ledger.whisper.map((line) => (line.touchId === touchId ? { ...line, exposedAt } : line)),
-      })
-    },
-  })
-}
-
-export function useAnswerAttentionOnboarding(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (consent: boolean) => Effect.runPromise(api.answerAttentionOnboarding(consent)),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['attention'] }),
-  })
-}
-
-export function useConfirmAttentionOnboarding(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (candidateIds: ReadonlyArray<string>) => Effect.runPromise(api.confirmAttentionOnboarding(candidateIds)),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['attention'] }),
-  })
-}
-
-export function useUpdateAttentionHabit(api: ApiClient) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (params: { readonly key: string; readonly input: UpdateAttentionHabitInput }) =>
-      Effect.runPromise(api.updateAttentionHabit(params.key, params.input)),
-    onSuccess: ({ config }) => queryClient.setQueryData(queryKeys.attentionConfig, config),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['attention'] }),
-  })
-}
-
-export function useAttentionLogs(api: ApiClient, enabled: boolean, limit = 50) {
-  return useQuery({
-    queryKey: [...queryKeys.attentionLogs, limit],
-    queryFn: ({ signal }) => Effect.runPromise(api.getAttentionLogs(limit, signal)),
+export function useProactiveFeeds(api: ApiClient, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.proactiveFeeds,
+    queryFn: ({ pageParam, signal }) => Effect.runPromise(api.getProactiveFeeds(pageParam, signal)),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextBefore ?? undefined,
     enabled,
-    staleTime: 10_000,
-    refetchInterval: enabled ? 10_000 : false,
+    staleTime: 5_000,
+  })
+}
+
+export function useUpdateProactivePreferences(api: ApiClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (input: UpdateProactivePreferences) => Effect.runPromise(api.updateProactivePreferences(input)),
+    onSuccess: (preferences) => {
+      queryClient.setQueryData<ProactiveState>(queryKeys.proactiveState, (state) => state && { ...state, preferences })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
+    },
   })
 }
 
@@ -271,40 +171,6 @@ export function useLiveActivity(api: ApiClient, enabled: boolean) {
     refetchInterval: enabled ? 4_000 : false,
     retry: false,
   })
-}
-
-export function usePresenceReporter(api: ApiClient, enabled: boolean): void {
-  useEffect(() => {
-    if (!enabled || typeof window === 'undefined' || typeof document === 'undefined') return
-
-    const tracker = createPresenceTracker({
-      isVisible: () => document.visibilityState !== 'hidden',
-      send: (report) => { void Effect.runPromise(api.reportPresence(report)).catch(() => {}) },
-    })
-    const onActivity = () => tracker.interaction()
-    const onVisibilityChange = () => tracker.visibility()
-
-    tracker.visibility()
-    window.addEventListener('pointerdown', onActivity, { passive: true })
-    window.addEventListener('keydown', onActivity, { passive: true })
-    window.addEventListener('input', onActivity, { passive: true })
-    window.addEventListener('compositionstart', onActivity, { passive: true })
-    window.addEventListener('compositionupdate', onActivity, { passive: true })
-    window.addEventListener('focus', onVisibilityChange)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    const timer = window.setInterval(() => tracker.heartbeat(), PRESENCE_HEARTBEAT_MS)
-
-    return () => {
-      window.removeEventListener('pointerdown', onActivity)
-      window.removeEventListener('keydown', onActivity)
-      window.removeEventListener('input', onActivity)
-      window.removeEventListener('compositionstart', onActivity)
-      window.removeEventListener('compositionupdate', onActivity)
-      window.removeEventListener('focus', onVisibilityChange)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-      window.clearInterval(timer)
-    }
-  }, [api, enabled])
 }
 
 export function useConnectorsStatus(api: ApiClient, enabled: boolean) {
@@ -466,17 +332,18 @@ export function useUpdateV2Sensor(api: ApiClient) {
     mutationFn: (input: { readonly id: SourceId; readonly patch: UpdateSensorV2Input }) =>
       Effect.runPromise(api.updateV2Sensor(input.id, input.patch)),
     onSuccess: (updated) => {
-      queryClient.setQueryData<SensorsListPayload>(queryKeys.v2Sensors, (prev) =>
-        prev
-          ? {
-              ...prev,
-              items: prev.items.map((item) => (item.descriptor.id === updated.descriptor.id ? updated : item)),
-            }
-          : prev,
-      )
+      queryClient.setQueryData<SensorsListPayload>(queryKeys.v2Sensors, (prev) => {
+        if (!prev) return prev
+        const installed = prev.items.some((item) => item.descriptor.id === updated.descriptor.id)
+        const items = installed
+          ? prev.items.map((item) => (item.descriptor.id === updated.descriptor.id ? updated : item))
+          : [...prev.items, updated]
+        return { ...prev, items }
+      })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
       void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveFeeds })
     },
   })
 }

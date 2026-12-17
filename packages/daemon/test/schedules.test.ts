@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql, rollbackV23ToV21Sql } from '../src/platform/schema.js'
+import { legacySchemaFixtureSql } from './fixtures/schema-v24.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -183,7 +184,7 @@ test('upgrading a v9 database preserves an existing weekly row and its next fire
   await app.stop()
   const db = new Database(join(directory, 'damiao.db'))
   try {
-    db.exec(rollbackV23ToV21Sql)
+    db.exec(legacySchemaFixtureSql + rollbackV23ToV21Sql)
     db.exec(rollbackV21ToV20Sql)
     db.exec(rollbackV20ToV19Sql)
     db.exec(rollbackV19ToV18Sql)
@@ -208,8 +209,7 @@ test('reminders ignore proactive controls, route to open or closed origins, catc
   let calls = 0
   const infer: BrainInference['Service']['infer'] = () => Effect.sync(() => { calls += 1; return '收到' })
   const app = await start(infer)
-  await writeFile(join(directory, 'PROACTIVE_PREFERENCES.md'), '# 主动性偏好\n暂停: 是\n每天最多: 0\n')
-  await app.api('/attention/presence', 200, { visible: false, lastInteractionAt: '2026-11-24T00:00:00Z' })
+  await app.api('/proactive/preferences', 200, { muted: true, dailyMessages: 0 }, 'PUT')
   const thread = await app.api<Thread>('/threads', 201, { ...command(), title: '原旁聊' })
   const origin = await app.api<MessageResult>(`/threads/${thread.id}/messages`, 201, { ...command(thread.version), content: '请提醒我交周报' })
   const main = await app.chat('提醒我复核账单')
@@ -417,7 +417,7 @@ test('scheduled queries load standing memory according to their originating thre
   }, (schedules) => schedules.length === 2 && schedules.every(({ runs }) => runs[0]?.status === 'delivered'))
   const mainInstructions = instructionsByThread.get(null)!
   const sideInstructions = instructionsByThread.get(thread.id)!
-  assert.match(mainInstructions, /## 在跟的事（注意力账本[\s\S]*合同确认/)
+  assert.match(mainInstructions, /## 待办、正在办与态势[\s\S]*合同确认/)
   assert.doesNotMatch(mainInstructions, /不要修改 Agent Home/)
   assert.doesNotMatch(sideInstructions, /## FOCUS\.md|合同确认/)
   assert.match(sideInstructions, /不要修改 Agent Home 的 `memory\/FOCUS\.md` 等常驻记忆文件。/)
@@ -987,7 +987,7 @@ test('v9 upgrades legacy reminders once, preserves Markdown and does not replay 
   await writeFile(focusPath, markdown)
   const legacyDb = new Database(join(directory, 'damiao.db'))
   try {
-    legacyDb.exec(rollbackV23ToV21Sql)
+    legacyDb.exec(legacySchemaFixtureSql + rollbackV23ToV21Sql)
     legacyDb.exec(rollbackV21ToV20Sql)
     legacyDb.exec(rollbackV20ToV19Sql)
     legacyDb.exec(rollbackV19ToV18Sql)
@@ -1004,7 +1004,7 @@ test('v9 upgrades legacy reminders once, preserves Markdown and does not replay 
   const mapping = Schema.decodeUnknownSync(ScheduleList)(await migrated.api('/schedules'))
   assert.deepEqual(mapping.legacy.map(({ status }) => status), ['needs_review', 'needs_review', 'already_delivered', 'needs_review'])
   assert.equal(mapping.items[0]?.timezone, 'Etc/GMT-8')
-  assert.equal(await readFile(focusPath, 'utf8'), markdown)
+  assert.equal(await readFile(`${focusPath}.before-proactive-v25`, 'utf8'), markdown)
   const queryOrigin = (await migrated.chat('请核实 /fixture/status.txt')).message
   const query = await migrated.api<Schedule>('/schedules', 201, { ...command(), originMessageId: queryOrigin.id, title: '中断查询', kind: 'readonly_query',
     queryPrompt: '核实 /fixture/status.txt 状态', timezone: 'UTC', rule: { kind: 'once', at: '2026-11-26T01:00Z' } })
@@ -1022,5 +1022,5 @@ test('v9 upgrades legacy reminders once, preserves Markdown and does not replay 
   assert.match(state.find(({ id }) => id === query.id)!.lastError!, /未重复运行/)
   assert.equal(state.find(({ id }) => id !== query.id)?.runs.length, 1)
   assert.match((await second.messages()).at(-1)!.content, /原定 09:00，已错过/)
-  assert.equal(await readFile(focusPath, 'utf8'), markdown)
+  assert.equal(await readFile(`${focusPath}.before-proactive-v25`, 'utf8'), markdown)
 })

@@ -16,6 +16,7 @@ import { searchConversations } from '../src/contexts/conversation/search.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { migrateV21ToV22Sql, rollbackV23ToV21Sql } from '../src/platform/schema.js'
 import { SCHEMA_VERSION, SqliteStore, type Connection } from '../src/platform/sqlite-store.js'
+import { legacySchemaFixtureSql } from './fixtures/schema-v24.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
 
 const timestamp = '2026-12-16T02:00:00.000Z'
@@ -88,7 +89,7 @@ test('v21 migration backfills message and side-chat metadata, then indexes commi
   await fresh.stop()
   const old = new Database(databasePath)
   try {
-    old.exec(rollbackV23ToV21Sql)
+    old.exec(legacySchemaFixtureSql + rollbackV23ToV21Sql)
     assert.equal(old.pragma('user_version', { simple: true }), 21)
     insertThread(old, 'archive', '压测复盘', 'Blue-42 摘要', 'closed')
     insertThread(old, 'active', '协作记录', 'Current summary')
@@ -164,7 +165,7 @@ test('v22 upgrade indexes the current scope and short search finds literals past
   await (await start()).stop()
   const old = new Database(databasePath)
   try {
-    old.exec(rollbackV23ToV21Sql)
+    old.exec(legacySchemaFixtureSql + rollbackV23ToV21Sql)
     old.exec(migrateV21ToV22Sql)
     old.pragma('user_version = 22')
     insertThread(old, 'side', 'title', 'summary\0K6')

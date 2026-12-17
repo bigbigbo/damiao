@@ -1067,3 +1067,82 @@ export const rollbackV19ToV18Sql = `
   COMMIT;
   PRAGMA foreign_keys = ON;
 `
+export const proactiveFeedWindowMs = 48 * 60 * 60 * 1000
+
+export const migrateV24ToV25Sql = `
+  ALTER TABLE ambient_fragments ADD COLUMN expires_at TEXT;
+  ALTER TABLE ambient_fragments ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0, 1));
+  ALTER TABLE ambient_fragments ADD COLUMN sensor_id TEXT;
+  ALTER TABLE ambient_fragments ADD COLUMN connector_id TEXT;
+  ALTER TABLE world_facts ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+
+  CREATE TABLE todos (
+    id TEXT PRIMARY KEY, legacy_ref TEXT UNIQUE, title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    subject TEXT NOT NULL, intent_key TEXT NOT NULL, material_key TEXT NOT NULL,
+    origin TEXT NOT NULL CHECK (origin IN ('explicit', 'inferred')),
+    state TEXT NOT NULL CHECK (state IN ('open', 'done', 'faded', 'dismissed')),
+    owner TEXT NOT NULL CHECK (owner IN ('user', 'assistant', 'external')),
+    completion TEXT NOT NULL CHECK (completion IN ('manual', 'verified')),
+    report_required INTEGER NOT NULL DEFAULT 0 CHECK (report_required IN (0, 1)),
+    due_at TEXT, snoozed_until TEXT, fade_at TEXT,
+    binding_json TEXT CHECK (binding_json IS NULL OR json_valid(binding_json)),
+    evidence_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_json)),
+    closed_at TEXT, close_reason TEXT, undo_until TEXT,
+    version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    CHECK (origin = 'inferred' OR fade_at IS NULL),
+    CHECK ((state = 'open') = (closed_at IS NULL)),
+    CHECK (state <> 'faded' OR (origin = 'inferred' AND report_required = 0))
+  );
+  CREATE UNIQUE INDEX todo_one_open ON todos(subject, intent_key) WHERE state = 'open';
+  CREATE INDEX todo_review ON todos(state, snoozed_until, fade_at, due_at);
+
+  CREATE TABLE focus (
+    id TEXT PRIMARY KEY, todo_id TEXT REFERENCES todos(id) ON DELETE SET NULL,
+    subject TEXT NOT NULL, label TEXT NOT NULL, source_ref TEXT NOT NULL,
+    started_at TEXT NOT NULL, ended_at TEXT, version INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE UNIQUE INDEX focus_one_current ON focus((1)) WHERE ended_at IS NULL;
+
+  CREATE TABLE decision_runs (
+    id TEXT PRIMARY KEY, snapshot_key TEXT NOT NULL, day_key TEXT NOT NULL,
+    watermarks_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(watermarks_json)),
+    engine TEXT NOT NULL, rubric TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running', 'quiet', 'applied', 'sent', 'failed', 'obsolete', 'blocked')),
+    reason TEXT, result_json TEXT CHECK (result_json IS NULL OR json_valid(result_json)),
+    cost_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK (cost_micro_usd >= 0),
+    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL, finished_at TEXT
+  );
+  CREATE INDEX run_budget ON decision_runs(day_key, status);
+
+  CREATE TABLE deliveries (
+    id TEXT PRIMARY KEY, run_id TEXT UNIQUE REFERENCES decision_runs(id) ON DELETE SET NULL,
+    message_id TEXT NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+    todo_id TEXT REFERENCES todos(id) ON DELETE SET NULL,
+    subject TEXT NOT NULL, intent_key TEXT NOT NULL, material_key TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('quiet', 'ring')),
+    sent_at TEXT NOT NULL, verified_at TEXT, pi_synced_at TEXT,
+    UNIQUE(subject, intent_key, material_key)
+  );
+  CREATE INDEX delivery_cooldown ON deliveries(subject, sent_at DESC);
+  CREATE INDEX delivery_sent ON deliveries(sent_at);
+
+  CREATE TABLE proactive_checkpoint (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    feed_seq INTEGER NOT NULL DEFAULT 0, focus_rev INTEGER NOT NULL DEFAULT 0,
+    facts_rev INTEGER NOT NULL DEFAULT 0, last_patrol_at TEXT, wake_at TEXT
+  );
+  INSERT INTO proactive_checkpoint (id, feed_seq)
+    VALUES (1, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'ambient_fragments'), 0));
+
+  CREATE TABLE proactive_preferences (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    config_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config_json))
+  );
+  INSERT INTO proactive_preferences (id) VALUES (1);
+
+  CREATE TABLE background_token_usage (
+    day_key TEXT PRIMARY KEY,
+    tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0)
+  );
+`

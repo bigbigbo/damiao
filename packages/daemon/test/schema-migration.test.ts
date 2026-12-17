@@ -1,27 +1,26 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
 import {
-  Bootstrap, AttentionLedger,
-  type AmbientFragmentListPayload, type Decision, type MessageResult, type ThreadPage,
+  Bootstrap,
+  type AmbientFragmentListPayload, type Decision, type MessageResult, type ProactiveState, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
 import { activeHerdrSession, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
+import { evictOverflowFragmentsInTx, ingestAmbientFragmentsInTx } from '../src/contexts/connectors/sqlite.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { HerdrGateway, makeHerdrGateway } from '../src/platform/herdr-gateway.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { SCHEMA_VERSION, SqliteStore, type Connection } from '../src/platform/sqlite-store.js'
 import {
-  migrateV16ToV17Sql, migrateV17ToV18Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql, rollbackV23ToV21Sql,
+  migrateV16ToV17Sql, migrateV17ToV18Sql, rollbackV18ToV17Sql, rollbackV19ToV18Sql, rollbackV20ToV19Sql, rollbackV21ToV20Sql, rollbackV23ToV21Sql as historicalRollbackV23ToV21Sql,
   initialSchema, migrateV11ToV12Sql, migrateV12ToV13Sql, migrateV13ToV14Sql, migrateV14ToV15Sql, migrateV9ToV10Sql, rollbackV13ToV12Sql, rollbackV14ToV13Sql, rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, migrateV15ToV16Sql,
 } from '../src/platform/schema.js'
 import { schemaV5Sql } from './fixtures/schema-v5.js'
-import { threadKey } from '../src/contexts/attention/domain.js'
 
 const at = (minute: number) => `2026-11-20T08:${String(minute).padStart(2, '0')}:00.000Z`
 
@@ -89,8 +88,13 @@ function rows(db: Connection, table: string, order: string) {
   return db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).all()
 }
 
+import { legacySchemaFixtureSql } from './fixtures/schema-v24.js'
+
+const rollbackV23ToV21Sql = legacySchemaFixtureSql + historicalRollbackV23ToV21Sql
+
 async function fixture(context: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'damiao-schema-'))
+  const root = resolve(`.damiao-schema-${randomUUID()}`)
+  await mkdir(root, { mode: 0o700 })
   const daemons: Awaited<ReturnType<typeof startDaemon>>[] = []
   context.after(async () => {
     try {
@@ -150,7 +154,7 @@ test('v19 source links backfill safely, match the fresh schema and survive a rol
   const v19Schema = schemaOf(db)
   const loop = db.prepare(`INSERT INTO loops (id, source_key, title, court, close_by, trust, lane, state, created_at, updated_at)
     VALUES (?, ?, 'Tracked item', 'you', 'you', 'inferred', 'any', ?, ?, ?)`)
-  loop.run('by-thread', threadKey('external', 'external:org/app#1'), 'open', at(1), at(1))
+  loop.run('by-thread', 'sensor:external:external%3Aorg%2Fapp%231', 'open', at(1), at(1))
   loop.run('by-object', 'focus:F-2', 'someday', at(1), at(1))
   loop.run('by-legacy-key', 'focus:F-3', 'open', at(1), at(1))
   db.prepare(`INSERT INTO loops (id, title, state, closed_at, created_at, updated_at)
@@ -170,7 +174,8 @@ test('v19 source links backfill safely, match the fresh schema and survive a rol
   add(10, 'github:org/app#42', '{"url":"https://github.com/org/app/pull/42"}')
   const retained = (connection: Connection) => ({
     loops: connection.prepare('SELECT id, source_key, title, state FROM loops ORDER BY id').all(),
-    objects: rows(connection, 'loop_objects', 'loop_id'), fragments: rows(connection, 'ambient_fragments', 'id'),
+    objects: rows(connection, 'loop_objects', 'loop_id'),
+    fragments: connection.prepare('SELECT rowid, id, metadata_json FROM ambient_fragments ORDER BY id').all(),
   })
   const data = retained(db)
   db.close()
@@ -282,8 +287,8 @@ test('a version 5 database migrates to the current schema, exporting connector c
   assert.deepEqual([snapshot.cursorSeq, snapshot.lastSeen], [4, { userLastSeenSeq: 2, version: 4 }])
   const task = await migrated.api<ThreadPage>('/threads/t-task', 200)
   assert.deepEqual([task.thread.status, task.messages.map(({ id }) => id)], ['closed', ['m-task']])
-  const focus = Schema.decodeUnknownSync(AttentionLedger)(await migrated.api('/attention/ledger', 200))
-  assert.deepEqual(focus.items, [])
+  const proactive = await migrated.api<ProactiveState>('/proactive/state', 200)
+  assert.deepEqual([proactive.todos, proactive.focus], [[], null])
   const recalled = await migrated.api<AmbientFragmentListPayload>(`/connectors/search?q=${encodeURIComponent('标签字段')}`, 200)
   assert.deepEqual(recalled.items.map(({ id }) => id), ['f-1'])
 
@@ -571,7 +576,7 @@ test('v17 to v18 migration matches a fresh database and rolls back without losin
     assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION)
     assert.deepEqual(schemaOf(db), freshSchema)
     assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'herdr_incidents'").get(), undefined)
-    assert.deepEqual(rows(db, 'world_facts', 'id'), facts)
+    assert.deepEqual(rows(db, 'world_facts', 'id'), facts.map((fact) => ({ ...fact as object, version: 1 })))
     assert.equal(db.prepare('SELECT origin_message_id FROM herdr_workers').pluck().get(), 'orphan')
     assert.deepEqual(db.pragma('foreign_key_check'), [])
   })
@@ -603,7 +608,7 @@ test('v17 to v18 migration matches a fresh database and rolls back without losin
 
   const reopened = await start(directory)
   assert.deepEqual(await reopened.read(schemaOf), freshSchema)
-  assert.deepEqual(await reopened.read((db) => rows(db, 'world_facts', 'id')), facts)
+  assert.deepEqual(await reopened.read((db) => rows(db, 'world_facts', 'id')), facts.map((fact) => ({ ...fact as object, version: 1 })))
   await reopened.stop()
   const interruptedRollback = new Database(path)
   try {
@@ -632,6 +637,7 @@ test('a v16 database gains the world facts board and keeps historical briefing a
   legacy.pragma('user_version = 16')
   legacy.prepare(`INSERT INTO loops (id, source_key, title, created_at, updated_at)
     VALUES ('legacy-briefing', 'sensor:inbox:old', '旧简报', ?, ?)`).run(stamp, stamp)
+  legacy.exec("UPDATE loops SET trust = 'inferred' WHERE id = 'legacy-briefing'")
   const inferred = legacy.prepare(`INSERT INTO loops (id, source_key, title, trust, engaged_at, created_at, updated_at)
     VALUES (?, ?, ?, 'inferred', ?, ?, ?)`)
   inferred.run('legacy-focus', 'focus:F-03', '旧推断事项', null, stamp, stamp)
@@ -652,11 +658,9 @@ test('a v16 database gains the world facts board and keeps historical briefing a
       { id: 'legacy-candidate', trust: 'inferred' }, { id: 'legacy-engaged', trust: 'explicit' }, { id: 'legacy-focus', trust: 'explicit' },
     ])
   })
-  const ledger = Schema.decodeUnknownSync(AttentionLedger)(await upgraded.api('/attention/ledger', 200))
-  assert.ok(ledger.inbound.some(({ loopId, title }) => loopId === 'legacy-briefing' && title === '旧简报'))
-  assert.ok(ledger.active.some(({ id }) => id === 'legacy-focus'))
-  assert.ok(ledger.active.some(({ id }) => id === 'legacy-engaged'))
-  assert.ok(!ledger.active.some(({ id }) => id === 'legacy-candidate'))
+  const proactive = await upgraded.api<ProactiveState>('/proactive/state', 200)
+  assert.deepEqual(proactive.todos.map(({ id }) => id).sort(), ['legacy-engaged', 'legacy-focus'])
+  assert.equal(proactive.focus, null)
 })
 
 test('v18 to v19 migrates active legacy watches and orphan targets, keeps the queue, and restores the v18 schema', async (t) => {
@@ -853,6 +857,7 @@ test('v23 continuation budget migration preserves existing rows and is safe to r
   const rows = `SELECT * FROM loop_continuations`
   let existing
   try {
+    old.exec(legacySchemaFixtureSql)
     old.exec(`
       ALTER TABLE loop_continuations DROP COLUMN budget_waived;
       PRAGMA user_version = 23;
@@ -867,7 +872,7 @@ test('v23 continuation budget migration preserves existing rows and is safe to r
   await upgraded.write((db) => {
     assert.deepEqual(db.prepare(rows).all(), [{ ...existing[0] as object, budget_waived: 0 }])
     assert.throws(() => db.prepare('UPDATE loop_continuations SET budget_waived = 2').run(), /CHECK constraint failed/)
-    db.exec('UPDATE loop_continuations SET budget_waived = 1; PRAGMA user_version = 23;')
+    db.exec(`UPDATE loop_continuations SET budget_waived = 1; ${legacySchemaFixtureSql} PRAGMA user_version = 23;`)
   })
   await upgraded.stop()
 
@@ -877,5 +882,167 @@ test('v23 continuation budget migration preserves existing rows and is safe to r
     assert.deepEqual(db.prepare(rows).all(), [{ ...existing[0] as object, budget_waived: 1 }])
     assert.equal(db.pragma('integrity_check', { simple: true }), 'ok')
     assert.deepEqual(db.pragma('foreign_key_check'), [])
+  })
+})
+
+test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todos without rearming work', async (t) => {
+  const { root, start } = await fixture(t)
+  await (await start(root)).stop()
+  const file = join(root, 'damiao.db')
+  const writer = new Database(file)
+  t.after(() => writer.close())
+  writer.pragma('wal_autocheckpoint = 0')
+  writer.exec(legacySchemaFixtureSql)
+  const now = new Date()
+  const recent = now.toISOString()
+  const stale = new Date(now.getTime() - 3 * 86_400_000).toISOString()
+  const beforeAnchor = new Date(2026, 11, 17, 3).toISOString()
+  const afterAnchor = new Date(2026, 11, 17, 4).toISOString()
+  writer.exec(`
+    INSERT INTO events (seq, type, entity_id, version, summary_json, created_at) VALUES
+      (1, 'message.created', 'm1', 1, '{}', '${recent}'), (2, 'message.created', 'm2', 1, '{}', '${recent}');
+    INSERT INTO messages (id, seq, role, content, refs_json, created_at) VALUES
+      ('m1', 1, 'assistant', 'already sent', '[]', '${recent}'), ('m2', 2, 'assistant', 'different message', '[]', '${recent}');
+    INSERT INTO loops (id, source_key, title, court, trust, state, fulfillment, due_at, surface_after, closed_at, created_at, updated_at) VALUES
+      ('pending', 'focus:F-04', 'Deliver result', 'me', 'explicit', 'presumed_done', 1, '${recent}', '${recent}', NULL, '${recent}', '${recent}'),
+      ('parked', 'focus:F-05', 'Parked item', 'you', 'explicit', 'someday', 0, NULL, NULL, NULL, '${recent}', '${recent}'),
+      ('finished', 'focus:F-06', 'Finished item', 'you', 'explicit', 'soft_closed', 0, NULL, NULL, '${recent}', '${recent}', '${recent}'),
+      ('dropped', 'focus:F-07', 'Dropped item', 'them', 'explicit', 'dropped', 0, NULL, NULL, NULL, '${recent}', '${recent}'),
+      ('unclaimed', 'sensor:test:noise', 'Unclaimed candidate', 'you', 'inferred', 'open', 0, NULL, NULL, NULL, '${recent}', '${recent}');
+    INSERT INTO loop_objects VALUES ('pending', 'generic:object'), ('parked', 'generic:object');
+    INSERT INTO evidence (id, object_key, loop_id, probe, level, verdict, summary, digest, observed_at)
+      VALUES ('e1', 'generic:object', 'pending', 'manual', 1, 'progressed', 'fixture evidence', 'proof', '${recent}');
+    INSERT INTO loop_continuations (loop_id, prompt, status, max_hops, max_duration_minutes, run_id, pending_summary)
+      VALUES ('pending', 'Legacy goal', 'running', 4, 60, 'old-run', 'Do not replay this draft');
+    INSERT INTO touches (id, at, loop_id, lane, posture, shadow, digest, meta_json)
+      VALUES ('t1', '${recent}', 'pending', 'work', 'quiet', 0, 'old-sent-key', '{"messageId":"m1"}');
+    INSERT INTO touches (id, at, lane, posture, shadow, tokens, meta_json)
+      VALUES ('background', '${afterAnchor}', 'work', 'quiet', 0, 3, '{"background":"agent_patrol"}');
+    INSERT INTO proactive_token_usage VALUES ('usage-1', 'memory_consolidation', 4, '${beforeAnchor}'),
+      ('usage-2', 'agent_patrol', 12, '${afterAnchor}'), ('usage-3', 'wakeup', 999, '${afterAnchor}');
+    INSERT INTO habits (key, sentence, stats_json, pinned, updated_at) VALUES
+      ('source:sensor:muted', 'Exclude muted source', '{}', 1, '${recent}'),
+      ('source:sender:release-wire:ci%20bot', 'Exclude bot', '{}', 1, '${recent}'),
+      ('source:sensor:kept', 'Keep this source', '{"kept":true}', 1, '${recent}'),
+      ('source:sensor:unlearned', 'Not explicitly excluded', '{}', 0, '${recent}');
+    INSERT INTO ambient_fragments (id, source, thread_id, sender, timestamp, content, content_hash, search_text, ingested_at) VALUES
+      ('recent', 'fixture', 'group', 'test', '${recent}', 'recent body', 'recent', 'recent body', '${recent}'),
+      ('late', 'fixture', 'group', 'test', '${stale}', 'late body', 'late', 'late body', '${recent}');
+  `)
+  assert.ok((await stat(`${file}-wal`)).size > 32)
+  const legacyRows = ['loops', 'loop_objects', 'evidence', 'loop_continuations', 'touches'].map((table) =>
+    writer.prepare(`SELECT * FROM ${table} ORDER BY 1`).all())
+
+  const upgraded = await start(root)
+  const state = await upgraded.api<ProactiveState>('/proactive/state', 200)
+  assert.equal(state.todos.find(({ id }) => id === 'pending')?.needsReconfirmation, true)
+  assert.deepEqual(state.preferences.excludedSources, ['sender:release-wire:ci%20bot', 'sensor:muted'])
+  const backupDirectory = join(root, 'migration-backups')
+  const backups = await readdir(backupDirectory)
+  assert.equal(backups.length, 1)
+  assert.equal((await stat(backupDirectory)).mode & 0o777, 0o700)
+  const backupPath = join(backupDirectory, backups[0]!)
+  assert.equal((await stat(backupPath)).mode & 0o777, 0o600)
+  const backup = new Database(backupPath, { readonly: true })
+  try {
+    assert.equal(backup.pragma('user_version', { simple: true }), 24)
+    assert.equal(backup.prepare("SELECT content FROM messages WHERE id = 'm1'").pluck().get(), 'already sent')
+    assert.equal(backup.pragma('integrity_check', { simple: true }), 'ok')
+    assert.equal(backup.prepare("SELECT 1 FROM sqlite_master WHERE name = 'todos'").get(), undefined)
+  } finally { backup.close() }
+
+  await upgraded.read((db) => {
+    assert.deepEqual(['loops', 'loop_objects', 'evidence', 'loop_continuations', 'touches'].map((table) =>
+      db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all()), legacyRows)
+    assert.deepEqual(db.prepare(`SELECT id, state, owner, closed_at AS closedAt FROM todos ORDER BY id`).all(), [
+      { id: 'dropped', state: 'dismissed', owner: 'external', closedAt: recent },
+      { id: 'finished', state: 'done', owner: 'user', closedAt: recent },
+      { id: 'parked', state: 'open', owner: 'user', closedAt: null },
+      { id: 'pending', state: 'open', owner: 'assistant', closedAt: null },
+    ])
+    const pending = db.prepare<[], {
+      legacy_ref: string; report_required: number; due_at: string; snoozed_until: string; evidence_json: string
+    }>("SELECT * FROM todos WHERE id = 'pending'").get()!
+    assert.deepEqual([pending.legacy_ref, pending.report_required, pending.due_at, pending.snoozed_until], ['F-04', 1, recent, recent])
+    assert.equal(db.prepare("SELECT snoozed_until FROM todos WHERE id = 'parked'").pluck().get(), '9999-12-31T23:59:59.999Z')
+    const evidence = JSON.parse(pending.evidence_json)
+    assert.equal(evidence.observations[0].digest, 'proof')
+    assert.deepEqual(evidence.deliverySeeds, [{ digest: 'old-sent-key', at: recent, messageId: 'm1' }])
+    assert.equal(evidence.continuation.needsReconfirmation, true)
+    assert.doesNotMatch(pending.evidence_json, /Do not replay/)
+    assert.deepEqual(db.prepare('SELECT * FROM deliveries').all(), [])
+    assert.deepEqual(db.prepare('SELECT * FROM focus').all(), [])
+    assert.deepEqual(db.prepare('SELECT id, baseline, expires_at FROM ambient_fragments ORDER BY id').all(), [
+      { id: 'late', baseline: 0, expires_at: null },
+      { id: 'recent', baseline: 1, expires_at: new Date(now.getTime() + 2 * 86_400_000).toISOString() },
+    ])
+    assert.equal(db.prepare('SELECT feed_seq FROM proactive_checkpoint').pluck().get(), 2)
+    assert.deepEqual(rows(db, 'background_token_usage', 'day_key'), [
+      { day_key: '2026-12-16', tokens: 4 }, { day_key: '2026-12-17', tokens: 15 },
+    ])
+  })
+
+  await upgraded.write((db) => {
+    db.exec(`
+      INSERT INTO decision_runs (id, snapshot_key, day_key, engine, rubric, status, started_at)
+        VALUES ('run', 'snapshot', 'fixture-day', 'generative', 'v1', 'sent', '${recent}');
+      INSERT INTO deliveries (id, run_id, message_id, subject, intent_key, material_key, mode, sent_at)
+        VALUES ('d1', 'run', 'm1', 'subject', 'intent', 'material', 'quiet', '${recent}');
+    `)
+    assert.throws(() => db.exec(`INSERT INTO deliveries (id, message_id, subject, intent_key, material_key, mode, sent_at)
+      VALUES ('d2', 'm2', 'subject', 'intent', 'material', 'ring', '${recent}')`), { code: 'SQLITE_CONSTRAINT_UNIQUE' })
+    db.exec("DELETE FROM decision_runs WHERE id = 'run'")
+    assert.equal(db.prepare('SELECT run_id FROM deliveries').pluck().get(), null)
+    db.exec("DELETE FROM messages WHERE id = 'm1'")
+    assert.deepEqual(db.prepare('SELECT * FROM deliveries').all(), [])
+  })
+  await upgraded.stop()
+  const reopened = await start(root)
+  assert.equal(await reopened.read((db) => db.prepare('SELECT COUNT(*) FROM todos').pluck().get()), 4)
+  assert.deepEqual(await readdir(backupDirectory), backups)
+})
+
+test('a failed v25 integrity check rolls back both historical and new migration steps', async (t) => {
+  const { root, start } = await fixture(t)
+  await (await start(root)).stop()
+  const path = join(root, 'damiao.db')
+  const old = new Database(path)
+  old.pragma('foreign_keys = OFF')
+  old.exec(legacySchemaFixtureSql)
+  old.exec(`ALTER TABLE loop_continuations DROP COLUMN budget_waived; PRAGMA user_version = 23;
+    INSERT INTO loop_objects VALUES ('orphan', 'fixture:object');`)
+  const before = schemaOf(old)
+  old.close()
+  await assert.rejects(start(root), /Database foreign key check failed after v25 migration/)
+  const failed = new Database(path, { readonly: true })
+  try {
+    assert.equal(failed.pragma('user_version', { simple: true }), 23)
+    assert.deepEqual(schemaOf(failed), before)
+    assert.deepEqual(failed.prepare('SELECT * FROM loop_objects').all(), [{ loop_id: 'orphan', object_key: 'fixture:object' }])
+  } finally { failed.close() }
+  assert.equal((await readdir(join(root, 'migration-backups'))).length, 1)
+})
+
+test('cold overflow cannot evict visible feeds or renew expiry on replay', async (t) => {
+  const { root, start } = await fixture(t)
+  const app = await start(root)
+  const now = new Date('2026-12-17T00:00:00.000Z')
+  const future = { source: 'fixture', threadId: 'group', sender: 'someone', timestamp: '2026-12-27T00:00:00Z', content: 'future' }
+  const recent = { ...future, timestamp: '2026-12-16T00:00:00Z', content: 'recent' }
+  const stale = { ...future, timestamp: '2026-12-10T00:00:00Z', content: 'stale' }
+  await app.write((db) => {
+    const tx = { db, appendEvent: () => { throw new Error('unexpected event') } }
+    const first = ingestAmbientFragmentsInTx(tx, [future, recent, stale], 1, now,
+      { sensorId: 's1', connectorId: 'c1', baseline: true })
+    assert.deepEqual([first.totalFragments, first.evictedCount], [2, 1])
+    const replay = ingestAmbientFragmentsInTx(tx, [recent], 1, new Date('2026-12-17T12:00:00.000Z'),
+      { sensorId: 's2', connectorId: null, baseline: false, windowHours: 72 })
+    assert.deepEqual([replay.inserted.length, replay.deduplicatedCount], [0, 1])
+    assert.deepEqual(db.prepare('SELECT content, expires_at, sensor_id, connector_id, baseline FROM ambient_fragments ORDER BY content').all(), [
+      { content: 'future', expires_at: '2026-12-19T00:00:00.000Z', sensor_id: 's1', connector_id: 'c1', baseline: 1 },
+      { content: 'recent', expires_at: '2026-12-18T00:00:00.000Z', sensor_id: 's1', connector_id: 'c1', baseline: 1 },
+    ])
+    assert.equal(evictOverflowFragmentsInTx(tx, 1, new Date('2026-12-18T00:00:00.000Z')), 1)
+    assert.deepEqual(db.prepare("SELECT rowid FROM ambient_fragments_fts WHERE ambient_fragments_fts MATCH 'recent'").all(), [])
   })
 })

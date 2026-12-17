@@ -1,4 +1,3 @@
-import { JudgeModelCard } from './JudgeModelCard.js'
 import {
   defaultAssistantName,
   type BrainModelSettings,
@@ -36,9 +35,9 @@ import {
   formatShortTime,
 } from '../services/payloads.js'
 import { THEME_MODE_LABELS, THEME_MODES, useTheme } from '../services/theme.js'
-import { AttentionSettingsPanel } from './AttentionSettingsPanel.js'
 import { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
 import { HerdrSettingsPanel } from './HerdrSettingsPanel.js'
+import { ProactiveSettings } from './ProactiveSettings.js'
 import { SkillsSettingsPanel } from './SkillsSettingsPanel.js'
 import { SensorsSettingsPanel } from './SensorsSettingsPanel.js'
 import { NotificationSettings } from './NotificationSettings.js'
@@ -464,7 +463,6 @@ export function ModelSettingsPanel({
         </CardContent>
       </Card>
 
-      <JudgeModelCard api={api} enabled={hasToken} models={models} />
 
       <Card>
         <CardHeader className="pb-2.5">
@@ -683,7 +681,7 @@ export function SettingsDialog({
           {open && activeTab === 'proactive' ? (
             <div className="space-y-4">
               <NotificationSettings notifications={notifications} />
-              <AttentionSettingsPanel api={api} hasToken={queriesEnabled} />
+              {queriesEnabled ? <ProactiveSettings api={api} /> : null}
             </div>
           ) : null}
         </TabsContent>

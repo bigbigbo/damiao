@@ -5,6 +5,7 @@ import {
   type AmbientFragment,
   type JsonValue,
 } from '@damiao/contracts'
+import { proactiveFeedWindowMs } from '../../platform/schema.js'
 import type { Connection, WriteTransaction } from '../../platform/sqlite-store.js'
 import type { AmbientSearchOptions, NewAmbientFragmentInput } from './domain.js'
 
@@ -106,17 +107,25 @@ function buildSearchText(input: {
   ].filter(Boolean).join('\n')
 }
 
-export function evictOverflowFragmentsInTx(tx: WriteTransaction, maxFragments: number): number {
+export function evictOverflowFragmentsInTx(tx: WriteTransaction, maxFragments: number, now = new Date()): number {
   const safeCap = Math.max(1, Math.floor(maxFragments))
-  const deleted = tx.db.prepare<[number]>(`
+  const deleted = tx.db.prepare<[string, number]>(`
     DELETE FROM ambient_fragments
-    WHERE rowid IN (
+    WHERE (expires_at IS NULL OR expires_at <= ?)
+    AND rowid IN (
       SELECT rowid FROM ambient_fragments
       ORDER BY timestamp DESC, rowid DESC
       LIMIT -1 OFFSET ?
     )
-  `).run(safeCap)
+  `).run(now.toISOString(), safeCap)
   return deleted.changes
+}
+
+interface AmbientFeedIngest {
+  readonly sensorId: string
+  readonly connectorId: string | null
+  readonly baseline: boolean
+  readonly windowHours?: number
 }
 
 export function ingestAmbientFragmentsInTx(
@@ -124,6 +133,7 @@ export function ingestAmbientFragmentsInTx(
   inputs: readonly NewAmbientFragmentInput[],
   maxFragments = 5000,
   now = new Date(),
+  feed?: AmbientFeedIngest,
 ): {
   readonly inserted: readonly AmbientFragment[]
   readonly deduplicatedCount: number
@@ -131,11 +141,15 @@ export function ingestAmbientFragmentsInTx(
   readonly totalFragments: number
 } {
   const nowIso = now.toISOString()
+  const configuredHours = feed?.windowHours
+  const windowMs = configuredHours !== undefined && Number.isFinite(configuredHours)
+    ? Math.max(proactiveFeedWindowMs, Math.min(72, configuredHours) * 3_600_000) : proactiveFeedWindowMs
   const insertStmt = tx.db.prepare(`
     INSERT OR IGNORE INTO ambient_fragments (
       id, source, thread_id, thread_title, sender, timestamp,
-      content, content_hash, search_text, workspace_hint, metadata_json, ingested_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      content, content_hash, search_text, workspace_hint, metadata_json, ingested_at, expires_at,
+      sensor_id, connector_id, baseline
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const findByIdStmt = tx.db.prepare<[string], FragmentRow>(`
     SELECT ${fragmentSelectColumns} FROM ambient_fragments WHERE id = ?
@@ -152,6 +166,7 @@ export function ingestAmbientFragmentsInTx(
     const sender = raw.sender.trim() || 'unknown'
     const parsedTs = Date.parse(raw.timestamp)
     const timestamp = Number.isNaN(parsedTs) ? nowIso : new Date(parsedTs).toISOString()
+    const expiresAt = feed ? new Date(Math.min(Date.parse(timestamp), now.getTime()) + windowMs).toISOString() : null
     const contentHash = computeContentHash(content)
     const workspaceHint = raw.workspaceHint?.trim() || null
     const searchText = buildSearchText({
@@ -177,6 +192,10 @@ export function ingestAmbientFragmentsInTx(
       workspaceHint,
       JSON.stringify(raw.metadata ?? {}),
       nowIso,
+      expiresAt,
+      feed?.sensorId ?? null,
+      feed?.connectorId ?? null,
+      feed?.baseline ? 1 : 0,
     )
 
     if (runResult.changes > 0) {
@@ -187,7 +206,7 @@ export function ingestAmbientFragmentsInTx(
     }
   }
 
-  const evictedCount = inserted.length > 0 ? evictOverflowFragmentsInTx(tx, maxFragments) : 0
+  const evictedCount = inserted.length > 0 ? evictOverflowFragmentsInTx(tx, maxFragments, now) : 0
   const totalFragments = tx.db.prepare<[], number>('SELECT COUNT(*) FROM ambient_fragments').pluck().get() ?? 0
 
   return {

@@ -14,7 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { FocusView } from '../src/components/FocusView.js'
+import { MiniAppBrief } from '../src/components/FocusView.js'
 import { MainTimeline } from '../src/components/MainTimeline.js'
 import { Sidebar } from '../src/components/Sidebar.js'
 import { ThreadPanel } from '../src/components/ThreadPanel.js'
@@ -274,7 +274,7 @@ test('a silent side chat opening renders as an assistant bubble after SSE and af
   assert.doesNotMatch(html, /独立旁聊已就绪/)
 })
 
-test('FocusView merges away updates cleanly, strictly filters out machine pipeline events, and renders Chinese business results with jump links', () => {
+test('Focus preserves mini-app briefings and excludes old proactive and machine events', () => {
   const machineNoise: BriefingItem[] = [
     {
       count: 4,
@@ -326,20 +326,7 @@ test('FocusView merges away updates cleanly, strictly filters out machine pipeli
     assert.equal(isWhitelistedBriefingEvent(item.latest), false, `Expected ${item.latest.type} to be rejected`)
   }
 
-  // Noise-only briefing renders no away-updates card in FocusView!
-  const emptyNoiseHtml = renderToStaticMarkup(
-    createElement(FocusView, {
-      focus: null,
-      brief: machineNoise,
-      pendingCount: 0,
-      onUpdateItem: async () => {},
-      onCloseItem: async () => {},
-      onSaveRawMarkdown: async () => {},
-      onOpenThread: () => {},
-      onOpenPending: () => {},
-    }),
-  )
-  assert.doesNotMatch(emptyNoiseHtml, /focus-away-updates-section/)
+  assert.equal(renderToStaticMarkup(createElement(MiniAppBrief, { brief: machineNoise })), '')
 
   const businessItems: BriefingItem[] = [
     {
@@ -363,6 +350,7 @@ test('FocusView merges away updates cleanly, strictly filters out machine pipeli
       headline: '小应用巡检异常',
       summaryText: 'PR 盯盘新增 CI 失败 1 个：acme/web#42',
       appId: 'pr-radar',
+      threadId: ThreadId.make('thr-release-1'),
       latest: {
         seq: EventSeq.make(22),
         type: 'app.briefing',
@@ -375,12 +363,8 @@ test('FocusView merges away updates cleanly, strictly filters out machine pipeli
   ]
 
   const mergedFocusHtml = renderToStaticMarkup(
-    createElement(FocusView, {
-      focus: null,
+    createElement(MiniAppBrief, {
       brief: [...machineNoise, ...businessItems],
-      onUpdateItem: async () => {},
-      onCloseItem: async () => {},
-      onSaveRawMarkdown: async () => {},
       onOpenThread: () => {},
       onOpenMiniApp: () => {},
     }),
@@ -388,8 +372,7 @@ test('FocusView merges away updates cleanly, strictly filters out machine pipeli
 
   assert.doesNotMatch(mergedFocusHtml, /message\.created|connectors\.synced|decision\.created|internal progress|legacy downgraded/)
   assert.doesNotMatch(mergedFocusHtml, /2 项记录|标记已读|focus-acknowledge-brief-button/)
-  assert.match(mergedFocusHtml, /夜间发版窗口搁置进展/)
-  assert.match(mergedFocusHtml, /已归入在跟的事备查/)
+  assert.doesNotMatch(mergedFocusHtml, /夜间发版窗口搁置进展|已归入在跟的事备查/)
   assert.match(mergedFocusHtml, /小应用巡检异常/)
   assert.match(mergedFocusHtml, /acme\/web#42/)
   assert.match(mergedFocusHtml, /查看应用/)

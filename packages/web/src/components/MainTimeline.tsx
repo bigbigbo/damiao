@@ -34,8 +34,6 @@ export interface MainTimelineProps {
   readonly threads?: ReadonlyArray<Thread>
   readonly pendingDecisions: ReadonlyArray<Decision>
   readonly composerSession?: ComposerSession
-  readonly composerPrefill?: ComposerProps['prefill']
-  readonly onComposerPrefillHandled?: () => void
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
   readonly isBrainRunning?: boolean
   readonly isStoppingBrain?: boolean
@@ -60,7 +58,6 @@ export interface MainTimelineProps {
     readonly answer?: JsonValue
   }) => Promise<void>
   readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
-  readonly attention?: MessageItemProps['attention']
 }
 
 export function MainTimeline({
@@ -71,8 +68,6 @@ export function MainTimeline({
   threads = [],
   pendingDecisions,
   composerSession,
-  composerPrefill,
-  onComposerPrefillHandled,
   streamingDrafts,
   isBrainRunning = false,
   isStoppingBrain = false,
@@ -93,7 +88,6 @@ export function MainTimeline({
   uploadImage,
   onAnswerDecision,
   onLoadAppPreview,
-  attention,
 }: MainTimelineProps) {
   const shareId = useRef(0)
   const [share, setShare] = useState<ShareCardSelection | null>(null)
@@ -188,7 +182,6 @@ export function MainTimeline({
               onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
               onAnswerDecision={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
-              attention={attention}
             />
           ))}
 
@@ -244,8 +237,6 @@ export function MainTimeline({
             testId="main-composer"
             assistantName={assistantName}
             session={session}
-            prefill={composerPrefill}
-            onPrefillHandled={onComposerPrefillHandled}
             uploadImage={uploadImage}
             onSubmit={onSendMessage}
           />}

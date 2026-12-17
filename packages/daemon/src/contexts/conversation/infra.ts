@@ -290,7 +290,7 @@ function persistMessage(
       ...(autoTitle ? { threadTitle: autoTitle } : {}),
       ...(replyTo === undefined ? {} : { replyToMessageId: replyTo }),
       ...(silent ? { silent } : {}),
-      // Counts as unread but never raises a desktop notification (a calm attention card).
+      // Counts as unread without raising a desktop notification.
       ...(quiet ? { quiet } : {}),
     },
   })

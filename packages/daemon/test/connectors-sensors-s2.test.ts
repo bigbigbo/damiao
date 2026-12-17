@@ -692,7 +692,7 @@ test('Slice 2 V2 HTTP APIs + Startup Legacy Migration (ignoring archived) + Brai
   assert.equal(sensorsList.maxFragments, 4321)
   assert.deepEqual(
     sensorsList.items.map((s) => s.descriptor.id).sort(),
-    ['fs-watch', 'github-prs', 'jira-assigned', 'slack-mentions'],
+    ['github-prs', 'jira-assigned', 'slack-mentions'],
   )
 
   // 5. PATCH /v1/sensors/:id updates interval and config

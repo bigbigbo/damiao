@@ -25,8 +25,6 @@ export interface ComposerProps {
   readonly testId?: string
   readonly assistantName?: string
   readonly session?: ComposerSession
-  readonly prefill?: { readonly text: string; readonly key: number }
-  readonly onPrefillHandled?: () => void
   readonly quote?: QuoteRef | null
   readonly onClearQuote?: (quote: QuoteRef) => void
   readonly uploadImage?: ApiClient['uploadImage']
@@ -43,8 +41,6 @@ export function Composer({
   testId,
   assistantName = defaultAssistantName,
   session,
-  prefill,
-  onPrefillHandled,
   quote: externalQuote,
   onClearQuote,
   uploadImage,
@@ -66,15 +62,6 @@ export function Composer({
     : placeholder
 
   const previousQuote = useRef(quote)
-  const prefilledKey = useRef<number | null>(null)
-  useEffect(() => {
-    if (!prefill || prefilledKey.current === prefill.key || disabled || actor.getSnapshot().matches('submitting')) return
-    prefilledKey.current = prefill.key
-    const draft = actor.getSnapshot().context.draft
-    actor.send({ type: 'CHANGE_DRAFT', value: `${draft}${draft ? '\n' : ''}${prefill.text}` })
-    textareaRef.current?.focus()
-    onPrefillHandled?.()
-  }, [prefill, actor, disabled, isSubmitting, onPrefillHandled])
   useEffect(() => {
     if (quote && quote !== previousQuote.current && !disabled && !isSubmitting) textareaRef.current?.focus()
     previousQuote.current = quote

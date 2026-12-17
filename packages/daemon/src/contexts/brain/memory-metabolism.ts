@@ -329,7 +329,7 @@ export async function runMemoryMetabolism(
   now: Date,
   propose: (prompt: string) => Promise<string>,
   signal?: AbortSignal,
-  /** Off under attention `v2`: FOCUS.md is then a ledger projection that only the ledger rewrites. */
+  /** Off in daemon operation: FOCUS.md is a read-only projection of SQLite state. */
   archiveFocus = true,
 ): Promise<MemoryMetabolismResult> {
   const root = resolve(directory, 'memory')

@@ -151,11 +151,8 @@ export type PrepareConversationSearch =
   (cwd: string, signal: AbortSignal) => Effect.Effect<ConversationSearchCompletion | undefined, InferenceError>
 
 export class BrainInference extends Context.Service<BrainInference, {
-  readonly completeAttention?: (role: 'judge' | 'phrase' | 'fallback') => import('../attention/render.js').PhraseLine
   readonly prepareConversationSearch?: PrepareConversationSearch
   infer(request: InferenceRequest): Effect.Effect<string, InferenceError>
-  /** Whether the model `infer` runs on enforces `maxOutputTokens` on the provider side; absent means it cannot. */
-  capsOutput?(): Effect.Effect<boolean>
 }>()('@damiao/daemon/BrainInference') {}
 
 export class BrainService extends Context.Service<BrainService, {

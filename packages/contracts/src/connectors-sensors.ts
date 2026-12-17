@@ -1,5 +1,4 @@
 import { Schema, SchemaGetter } from 'effect'
-import { LoopCourt, ProbeKind } from './attention-primitives.js'
 import { HttpUrl, NonBlank, Version } from './ids.js'
 
 const Timestamp = Schema.String
@@ -164,11 +163,12 @@ export type SensorStatusSnapshot = typeof SensorStatusSnapshot.Type
 
 export const SensorActorRole = Schema.Literals(['author', 'assignee', 'reviewer', 'requester', 'participant', 'observer'])
 export type SensorActorRole = typeof SensorActorRole.Type
-export const SensorProbeBinding = Schema.Struct({ kind: ProbeKind, args: Schema.Record(Schema.String, Schema.Json) })
+export const SensorCourtHint = Schema.Literals(['you', 'me', 'them', 'time'])
+export const SensorProbeBinding = Schema.Struct({ kind: NonBlank, args: Schema.Record(Schema.String, Schema.Json) })
 export type SensorProbeBinding = typeof SensorProbeBinding.Type
 const SensorSourceDetails = Schema.Struct({
   actorRole: Schema.optionalKey(SensorActorRole),
-  courtHint: Schema.optionalKey(LoopCourt),
+  courtHint: Schema.optionalKey(SensorCourtHint),
   initialMisclassification: Schema.optionalKey(Schema.Boolean),
   changeSummary: Schema.optionalKey(NonBlank.check(Schema.isMaxLength(240))),
   url: Schema.optionalKey(HttpUrl),

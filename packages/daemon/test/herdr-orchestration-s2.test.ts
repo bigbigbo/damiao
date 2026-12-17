@@ -13,7 +13,6 @@ import { authorizedHerdrDirectory, herdrScreenFingerprints } from '../src/contex
 import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
 import { getSessionWorker } from '../src/contexts/brain/herdr-session.js'
 import { HerdrOrchestration, HerdrOrchestrationService } from '../src/contexts/brain/herdr-dispatch.js'
-import { AttentionService } from '../src/contexts/attention/infra.js'
 import { Schedules } from '../src/contexts/schedules/infra.js'
 import { herdrLifecycleBashReason } from '../src/contexts/brain/command-guards.js'
 import { maxOrchestrationFileBytes } from '../src/contexts/brain/orchestration-prefs.js'
@@ -160,11 +159,13 @@ async function fixture(context: TestContext) {
     },
   }
   const gateway = makeHerdrGateway(commands, async () => '/fixture/herdr')
-  async function start(infer?: BrainInference['Service']['infer'], quick = false, clock = Date.now) {
+  async function start(infer?: BrainInference['Service']['infer'], quick = false, clock = Date.now, memoryIntervalMs?: number) {
     const previous = process.env.DAMIAO_DIR
     process.env.DAMIAO_DIR = home
     try {
-      daemon = await startDaemon({ port: 0, connectors: { autoPoll: false }, scheduleClock: { now: clock, intervalMs: 60_000 }, attention: { clock: () => new Date(clock()) }, herdrPollIntervalMs: quick ? 20 : 60_000,
+      daemon = await startDaemon({ port: 0, connectors: { autoPoll: false }, scheduleClock: { now: clock, intervalMs: 60_000 },
+        memoryClock: { now: () => new Date(clock()), ...(memoryIntervalMs === undefined ? {} : { intervalMs: memoryIntervalMs }) },
+        herdrPollIntervalMs: quick ? 20 : 60_000,
         herdrGateway: Layer.succeed(HerdrGateway, gateway), commandRunner: Layer.succeed(CommandRunner, commands),
         inference: infer ? Layer.succeed(BrainInference, { infer }) : undefined,
       })
@@ -756,7 +757,7 @@ test('ready Herdr dispatch is absent from scheduled queries and memory consolida
     calls.set(kind, request.tools.map(({ name }) => name))
     if (kind === 'metabolism') return '{"promotions":[],"archives":[]}'
     return '已收到。'
-  }), false, () => clock)
+  }), false, () => clock, 50)
   const { message } = await http<{ message: { id: string } }>('/messages', 201, {
     content: '记录一次联调', clientRequestId: randomUUID(), expectedVersion: 0,
   })
@@ -779,8 +780,6 @@ test('ready Herdr dispatch is absent from scheduled queries and memory consolida
   await mkdir(join(rig.home, 'memory/journal'), { recursive: true })
   await writeFile(join(rig.home, 'memory/journal', `${startedAt.slice(0, 10)}.md`), '### 联调记录\n> 短期测试信息\n')
   clock = now.getTime()
-  const attention = await runtime.runPromise(AttentionService)
-  await runtime.runPromise(attention.maintainMemory(now))
   await waitUntil(() => calls.has('metabolism'))
 
   for (const kind of ['scheduled', 'metabolism']) {

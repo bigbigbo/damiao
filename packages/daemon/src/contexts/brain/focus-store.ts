@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { link, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { ConflictError, defaultAssistantName, FocusSnoozeTimestamp, ValidationError, type FocusGoal, type FocusWaitingOn } from '@damiao/contracts'
 import { Schema } from 'effect'
 import { appendArchiveBlocks, readMemoryFile, writeMemoryFile } from './memory-files.js'
@@ -26,10 +26,6 @@ export interface ParsedFocusItem {
   readonly snoozeCount: number
 }
 
-export function isFocusItemSnoozed(item: { readonly snoozedUntil?: string | null }, now: Date): boolean {
-  return Boolean(item.snoozedUntil && Date.parse(item.snoozedUntil) > now.getTime())
-}
-
 const isSnoozeTimestamp = Schema.is(FocusSnoozeTimestamp)
 
 export interface ParsedFocusDocument {
@@ -37,29 +33,6 @@ export interface ParsedFocusDocument {
   readonly openItems: readonly ParsedFocusItem[]
   readonly closedLines: readonly string[]
   readonly rawMarkdown: string
-}
-
-export const DEFAULT_FOCUS_MARKDOWN = [
-  '# 目标与在跟的事',
-  '',
-  '## 目标',
-  '',
-  '（记录用户长期在意的结果、背景与当前进展。）',
-  '',
-  '## 在跟的事',
-  '',
-  '（超出当轮对话、有明确终点的事项记在这里；结束即移入下方已关闭并写一句结果。）',
-  '',
-  '## 已关闭',
-  '',
-].join('\n')
-
-export function normalizeObjectId(raw: string): string {
-  return raw.trim().replace(/\s+/g, '').toLowerCase()
-}
-
-export function normalizeFocusId(raw: string): string {
-  return raw.trim().replace(/^\[|\]$/g, '').replace(/^#/, '').trim()
 }
 
 function splitListField(raw: string): string[] {
@@ -395,42 +368,8 @@ export function renderActiveFocusForPrompt(doc: ParsedFocusDocument, assistantNa
   return (closedHeadingIdx >= 0 ? serialized.slice(0, closedHeadingIdx) : serialized).trim()
 }
 
-export function matchFocusItemByObjectId(
-  items: readonly ParsedFocusItem[],
-  objectId: string,
-): ParsedFocusItem | undefined {
-  const target = normalizeObjectId(objectId)
-  if (!target) return undefined
-  return items.find((item) =>
-    item.objects.some((candidate) => {
-      const norm = normalizeObjectId(candidate)
-      return norm.length > 0 && (norm === target || target.endsWith(`:${norm}`) || norm.endsWith(`:${target}`))
-    }),
-  )
-}
-
 export function focusFilePath(directory: string): string {
   return join(directory, FOCUS_RELATIVE_PATH)
-}
-
-export async function initializeFocusFile(directory: string): Promise<void> {
-  const path = focusFilePath(directory)
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  const exists = await stat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined
-    throw error
-  })
-  if (!exists) {
-    const tmp = `${path}.${randomUUID()}.tmp`
-    try {
-      await writeFile(tmp, DEFAULT_FOCUS_MARKDOWN, { mode: 0o600, flag: 'wx' })
-      await link(tmp, path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EEXIST') throw error
-      })
-    } finally {
-      await rm(tmp, { force: true })
-    }
-  }
 }
 
 export function focusRevision(content: string | Buffer): string {
@@ -449,15 +388,6 @@ export function validatedFocusMarkdown(raw: string, requireClosedSection = false
     throw new ValidationError({ message: 'FOCUS.md 内容不完整，请检查「在跟的事」和「已关闭」分区。' })
   }
   return doc
-}
-
-export async function readFocusRevision(directory: string, requireClosedSection = false) {
-  const file = await open(focusFilePath(directory), 'r')
-  try {
-    const bytes = await file.readFile()
-    const fileStat = await file.stat()
-    return { doc: validatedFocusMarkdown(bytes.toString('utf8'), requireClosedSection), revision: focusRevision(bytes), updatedAt: fileStat.mtime.toISOString() }
-  } finally { await file.close() }
 }
 
 async function assertFocusRevision(directory: string, expectedRevision: string) {

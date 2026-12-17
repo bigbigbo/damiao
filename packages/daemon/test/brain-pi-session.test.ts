@@ -14,7 +14,7 @@ import {
 import { Effect, Schema } from 'effect'
 import {
   BrainInference, BrainModelConfigStore, DEFAULT_TAIL_CHAR_BUDGET, PiInference,
-  appendSpokenProactiveToPiSession, buildUserPrompt, describePiToolStep, openPiSession, proactiveSpeakingRules,
+  appendSpokenProactiveToPiSession, buildUserPrompt, describePiToolStep, openPiSession,
   sideChatSystemPrompt, systemPrompt, tailWithinBudget,
   type ActiveBrainSessionControls, type BrainActivityStep, type BrainTool, type InferenceRequest, type TurnContext,
 } from '../src/contexts/brain/index.js'
@@ -22,7 +22,6 @@ import { watchSessionUsage } from '../src/contexts/brain/infra.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { DaemonConfig } from '../src/platform/config.js'
-import { continuationSettlementTool, type CheckedSettlement } from '../src/contexts/attention/continuation.js'
 import { scheduledQueryInstructions } from '../src/contexts/schedules/query.js'
 import { readSoul } from '../src/contexts/brain/soul.js'
 
@@ -343,7 +342,7 @@ test('Pi discards failed tool continuations even after streaming text and comple
 
 test('the main system prompt is environment-neutral and the side chat prompt keeps only scoped guidance', () => {
   assert.doesNotMatch(systemPrompt, /herdr|agy|codex/i)
-  for (const omitted of [proactiveSpeakingRules, 'loop_capture', 'update_focus_snooze', 'register_recheck', 'create_side_chat', 'journal/YYYY-MM-DD']) {
+  for (const omitted of ['`todo`', '`focus`', '`proactive_preferences`', 'create_side_chat', 'journal/YYYY-MM-DD']) {
     assert.ok(!sideChatSystemPrompt.includes(omitted), omitted)
   }
   for (const required of [
@@ -1160,7 +1159,7 @@ test('session budget discounts only cache reads, counts total-only responses, an
   watch.dispose()
 })
 
-test('unattended Pi continuation completes a cache-heavy read-only hop and stops on settlement', async (context) => {
+test('unattended Pi read-only work blocks writes and accounts for cached usage', async (context) => {
   const dirs = await fixture(context)
   const { root } = dirs
   const target = join(root, 'should-not-exist.txt')
@@ -1169,27 +1168,22 @@ test('unattended Pi continuation completes a cache-heavy read-only hop and stops
   const { provider, requests, wireText } = await loopbackModel(context, root, [
     toolCallReply('bash', { command: `echo 'pwned' | uniq - ${target}` }, undefined, usage),
     toolCallReply('ls', { path: root }, undefined, usage),
-    toolCallReply('loop_continuation_settle', { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' }, undefined, usage),
+    (send, response) => {
+      send({ role: 'assistant', content: '已通过只读核实。' })
+      send({}, 'stop')
+      response.write(`data: ${JSON.stringify({ choices: [], usage })}\n\n`)
+      response.end('data: [DONE]\n\n')
+    },
   ])
   const infer = await configureLoopback(dirs, provider)
-  let settled: CheckedSettlement | undefined
-  const controller = new AbortController()
-  const settle = continuationSettlementTool({
-    title: '交付物核实', prompt: '只读核实', evidence: '文件已就绪', previousSummary: null,
-    hop: 1, maxHops: 5, tokenBudget: 16_000,
-    checkProbe: async () => { throw new Error('unexpected probe check') },
-    reportUsage() {},
-  }, controller.signal, (result) => { settled = result })
-
   let measured: Parameters<NonNullable<InferenceRequest['onUsage']>>[0] | undefined
-  await infer(turnRequest({ message: message(1, 'user', '{"hop":1}'), history: [] }, {
+  const result = await infer(turnRequest({ message: message(1, 'user', '只读核实'), history: [] }, {
     cwd: root,
     instructions: '',
     sessionMode: 'ephemeral',
-    scheduledQuery: { instructions: '仅执行只读核实并调用 loop_continuation_settle 交卷。' },
+    scheduledQuery: { instructions: '仅执行只读核实。' },
     readOnlyGuard: { allowFullTools: false, allowedWritePaths: [], unattended: true },
     thinkingOverride: 'low',
-    tools: [settle],
     tokenBudget: 16_000,
     onUsage: (value) => { measured = value },
   }))
@@ -1199,16 +1193,11 @@ test('unattended Pi continuation completes a cache-heavy read-only hop and stops
   const toolNames = (requests[0]?.tools ?? []).map(({ function: fn }) => fn.name)
   assert.ok(toolNames.includes('read'))
   assert.ok(toolNames.includes('bash'))
-  assert.ok(toolNames.includes('loop_continuation_settle'))
   assert.equal(toolNames.includes('edit'), false)
   assert.equal(toolNames.includes('write'), false)
   assert.equal(toolNames.includes('tool_search'), false)
 
-  const wireSettle = requests[0]?.tools?.find(({ function: fn }) => fn.name === 'loop_continuation_settle')
-  assert.equal(wireSettle?.function.parameters?.type, 'object')
-  assert.equal(wireSettle?.function.parameters?.anyOf, undefined)
-
   assert.match(wireText(1, 'tool').join('\n'), /只读|禁止指定输出文件/u)
   await assert.rejects(stat(target), { code: 'ENOENT' })
-  assert.deepEqual(settled, { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' })
+  assert.equal(result, '已通过只读核实。')
 })

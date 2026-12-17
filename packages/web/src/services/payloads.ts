@@ -1,16 +1,11 @@
 import {
-  AttentionCardRef,
-  AttentionPsRef,
-  AttentionReceiptRef,
   BrainModelConfig,
   DecisionId,
-  LoopCaptureRef,
   EffectiveBrainModel,
   MessageId,
   MessageReadReceipt,
   ThreadId,
   type AgentEvent,
-  type BriefingCategory,
   type BriefingItem,
   type Decision,
   type JsonValue,
@@ -47,28 +42,23 @@ export interface ExtractedMessageMeta {
   readonly replyToMessageId?: string
   readonly linkedThreadId?: ThreadId
   readonly linkedDecisionId?: DecisionId
-  /** The single decision card of the attention engine. */
-  readonly attentionCard?: AttentionCardRef
-  /** The 0-token P.S. bar under a reply, never part of the reply text. */
-  readonly attentionPs?: AttentionPsRef
-  readonly attentionReceipt?: AttentionReceiptRef
-  /** "记下了" capsules: what this reply captured into the attention ledger. */
-  readonly captures: ReadonlyArray<LoopCaptureRef>
+  readonly historicalNotes: ReadonlyArray<string>
 }
-
-const decodeAttentionCard = Schema.decodeUnknownOption(AttentionCardRef)
-const decodeAttentionPs = Schema.decodeUnknownOption(AttentionPsRef)
-const decodeAttentionReceipt = Schema.decodeUnknownOption(AttentionReceiptRef)
-const decodeLoopCapture = Schema.decodeUnknownOption(LoopCaptureRef)
 
 export function extractMessageMeta(message: Message): ExtractedMessageMeta {
   let replyToMessageId: string | undefined
   let linkedThreadId: ThreadId | undefined
   let linkedDecisionId: DecisionId | undefined
-  let attentionCard: AttentionCardRef | undefined
-  let attentionPs: AttentionPsRef | undefined
-  let attentionReceipt: AttentionReceiptRef | undefined
-  const captures: LoopCaptureRef[] = []
+  const historicalNotes: string[] = []
+  const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
+  let body: string | undefined
+  const bodyText = () => body ??= normalize(message.content)
+  function addHistoricalNote(value: JsonValue | undefined) {
+    const text = asString(value)
+    if (!text) return
+    const key = normalize(text)
+    if (!bodyText().includes(key) && !historicalNotes.some((note) => normalize(note) === key)) historicalNotes.push(text)
+  }
 
   for (const item of message.refs) {
     const obj = asRecord(item)
@@ -76,20 +66,24 @@ export function extractMessageMeta(message: Message): ExtractedMessageMeta {
 
     const kind = asString(obj.kind)
     if (kind === 'attention_card') {
-      attentionCard ??= Option.getOrUndefined(decodeAttentionCard(obj))
+      addHistoricalNote(obj.receipt)
+      addHistoricalNote(obj.prep)
       continue
     }
     if (kind === 'attention_ps') {
-      attentionPs ??= Option.getOrUndefined(decodeAttentionPs(obj))
+      // Standalone notes already have their original text in the message body.
+      if (!Array.isArray(obj.options) || obj.options.length > 0 || !bodyText()) {
+        addHistoricalNote(obj.line)
+        addHistoricalNote(obj.prep)
+      }
       continue
     }
     if (kind === 'attention_receipt') {
-      attentionReceipt ??= Option.getOrUndefined(decodeAttentionReceipt(obj))
+      addHistoricalNote(asString(obj.summary) ?? obj.title)
       continue
     }
     if (kind === 'loop_capture') {
-      const capture = Option.getOrUndefined(decodeLoopCapture(obj))
-      if (capture && !captures.some((entry) => entry.loopId === capture.loopId)) captures.push(capture)
+      addHistoricalNote(asString(obj.echo) ?? obj.title)
       continue
     }
     const threadId = asString(obj.threadId)
@@ -111,10 +105,7 @@ export function extractMessageMeta(message: Message): ExtractedMessageMeta {
     ...(replyToMessageId ? { replyToMessageId } : {}),
     linkedThreadId,
     linkedDecisionId,
-    ...(attentionCard ? { attentionCard } : {}),
-    ...(attentionPs ? { attentionPs } : {}),
-    ...(attentionReceipt ? { attentionReceipt } : {}),
-    captures,
+    historicalNotes,
   }
 }
 
@@ -195,7 +186,7 @@ export interface ParsedEventSummary {
   readonly replyToMessageId: string | null
   readonly role: string | null
   readonly silent: boolean
-  /** Unread, but never a desktop notification: a calm attention card. */
+  /** Unread, but never a desktop notification. */
   readonly quiet: boolean
   readonly preview: string | null
   readonly kind: string | null
@@ -222,7 +213,6 @@ export function parseEventSummary(event: AgentEvent): ParsedEventSummary {
 const WHITELISTED_BRIEFING_TYPES = new Set([
   'app.briefing',
   'app.alert',
-  'proactive.shelved',
 ])
 
 export function isWhitelistedBriefingEvent(event: AgentEvent): boolean {
@@ -230,11 +220,9 @@ export function isWhitelistedBriefingEvent(event: AgentEvent): boolean {
 }
 
 export interface PresentedBriefingItem {
-  readonly category: BriefingCategory
   readonly headline: string
   readonly summaryText: string
   readonly fullText: string
-  readonly focusId: string | null
   readonly hasDistinctHeadline: boolean
   readonly targetThreadId: ThreadId | null
   readonly appId: string | null
@@ -247,9 +235,7 @@ function normalizeBriefingPrefix(text: string): string {
 export function presentBriefingItem(item: BriefingItem): PresentedBriefingItem {
   const summary = parseEventSummary(item.latest)
   const rawObj = asRecord(item.latest.summary)
-  const category: BriefingCategory = item.category
-    ?? (item.latest.type.startsWith('app.') ? 'mini_app' : 'proactive_shelved')
-  const fallbackHeadline = category === 'mini_app' ? '小应用巡检异常' : '搁置进展'
+  const fallbackHeadline = '小应用巡检异常'
   const headline = (item.headline ?? asString(rawObj?.headline) ?? asString(rawObj?.title) ?? fallbackHeadline).trim() || fallbackHeadline
   const summaryText = (item.summaryText ?? summary.preview ?? asString(rawObj?.detail) ?? fallbackHeadline).trim() || fallbackHeadline
   const rawFull =
@@ -269,15 +255,12 @@ export function presentBriefingItem(item: BriefingItem): PresentedBriefingItem {
   )
 
   return {
-    category,
     headline,
     summaryText,
     fullText,
-    focusId: asString(rawObj?.focusId) ?? null,
     hasDistinctHeadline,
     targetThreadId: item.threadId ?? summary.threadId ?? null,
-    appId: item.appId
-      ?? (category === 'mini_app' ? (asString(rawObj?.appId) ?? item.latest.entityId) : null),
+    appId: item.appId ?? asString(rawObj?.appId) ?? item.latest.entityId,
   }
 }
 

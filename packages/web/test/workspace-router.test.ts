@@ -5,7 +5,9 @@ import { EventSeq, MessageId, ThreadId, type Bootstrap, type ConversationSearchH
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { queryKeys } from '../src/queries/keys.js'
+import { applySseEvent } from '../src/queries/sync.js'
 import { createWorkspaceRouter } from '../src/router.js'
+import { createApiClient } from '../src/services/api.js'
 import { mountDom } from './workspace-dom.js'
 
 const active: Thread = {
@@ -26,14 +28,10 @@ const snapshot: Bootstrap = {
   messages: [], nextBefore: null, threads: [active], brief: [], pendingDecisions: [], enabledMiniApps: apps,
 }
 
-function emptyLedger() {
-  return {
-    desk: { worldFacts: [], candidates: [], filtered: [], activity: [], dayStart: active.updatedAt },
-    inbound: [], filteredLowNoise: [], items: [], active: [], tray: [], presumedDone: [], goals: [], receipts: [], cards: [],
-    budget: { spentTokens: 0, tokenCap: 20000, cardsToday: 0, dailyQuota: 3, prepTokens: 0, prepCap: 0 },
-    today: { captured: 0, closed: 0, nextUp: null }, whisper: [], habits: [], onboarding: { status: 'confirmed', candidates: [], hint: null },
-    wrap: { active: false, captured: 0, autoClosed: 0, tomorrowFirst: null, fridayPromise: null, line: '暂无新事项' }, preps: [], silentClose: [],
-  }
+const emptyProactiveState = {
+  todos: [], focus: null, facts: [], preferences: {
+    enabled: true, muted: false, engine: 'auto', dailyUsdCap: 0.25, windowHours: 48, dailyMessages: 3, excludedSources: [], rules: [],
+  },
 }
 
 function threadPage(thread: Thread) {
@@ -567,66 +565,103 @@ test('a thread lookup failure keeps the route and supports in-place retry', asyn
   assert.match(query('header')?.textContent ?? '', /独立旁聊/)
 })
 
-test('/focus gates focus, schedule, and patrol queries until bootstrap completes', async (context) => {
+test('/focus gates proactive and schedule queries until bootstrap completes', async (context) => {
   const boot = Promise.withResolvers<void>()
   const preBootstrapCalls: string[] = []
   let booted = false
-  let patrolCalls = 0
   const { act, click, query, until, history } = await mountWorkspace(context, ['/focus'], (url) => {
     if (url.pathname === '/v1/bootstrap') return boot.promise.then(() => Response.json(snapshot))
-    if (url.pathname === '/v1/attention/ledger') {
+    if (url.pathname === '/v1/proactive/state' || url.pathname === '/v1/proactive/feeds') {
       if (!booted) preBootstrapCalls.push(url.pathname)
-      return Response.json({}, { status: 503 })
+      return Response.json(url.pathname.endsWith('/state') ? emptyProactiveState : { feeds: [], nextBefore: null })
     }
     if (url.pathname === '/v1/schedules') {
       if (!booted) preBootstrapCalls.push(url.pathname)
       return Response.json({ items: [], legacy: [] })
-    }
-    if (url.pathname === '/v1/attention/logs') {
-      patrolCalls++
-      if (!booted) preBootstrapCalls.push(url.pathname)
-      return Response.json({ items: [] })
     }
   })
   await until(() => query('[data-testid="focus-view"]')?.textContent?.includes('正在读取在跟的事'))
   assert.equal(history.location.pathname, '/focus')
   assert.equal(query('header h1')?.textContent, '在跟的事')
   assert.equal(query('main h1'), null)
-  assert.match(query('main')?.textContent ?? '', /时间约定 …/)
+  assert.match(query('main')?.textContent ?? '', /时间约定/)
   assert.deepEqual(preBootstrapCalls, [])
   assert.equal(query('#focus-schedules-title'), null)
-  assert.equal(query('[data-testid="patrol-journal-section"]'), null)
 
   booted = true
   await act(() => boot.resolve())
-  await until(() => query('[data-testid="patrol-journal-section"]')?.closest('[hidden]'))
-  assert.equal(patrolCalls, 0)
+  await until(() => query('main')?.textContent?.includes('暂无来源消息'))
   await click('[data-testid="focus-tab-schedules"]')
   await until(() => query('#focus-schedules-title'))
   await until(() => /时间约定 0/.test(query('main')?.textContent ?? ''))
   assert.deepEqual(preBootstrapCalls, [])
-  assert.equal(patrolCalls, 0)
-  await click('[data-testid="focus-tab-records"]')
-  await act(() => query<HTMLButtonElement>('[data-testid="patrol-journal-toggle"]')!.click())
-  await until(() => patrolCalls === 1)
 })
 
-test('cat opens the ledger without navigating; patrol remains in Focus records', async (context) => {
-  let patrolCalls = 0
-  const { click, query, until, history } = await mountWorkspace(context, ['/focus'], (url) => {
-    if (url.pathname === '/v1/attention/logs') { patrolCalls++; return Response.json({ items: [] }) }
-  })
-  await until(() => query('[data-testid="focus-view"]'))
+test('cat opens the Focus route without a separate desk modal', async (context) => {
+  const { click, query, until, history } = await mountWorkspace(context, ['/'])
+  await until(() => query('[data-testid="damiao-canvas-trigger"]'))
   await click('[data-testid="damiao-canvas-trigger"]')
-  await until(() => query('[data-testid="desk-tab-facts"]')?.getAttribute('aria-selected') === 'true')
-  await click('[data-testid="desk-tab-flow"]')
-  assert.equal(patrolCalls, 0)
+  await until(() => query('[data-testid="focus-view"]'))
   assert.equal(history.location.pathname, '/focus')
-  await click('[aria-label="关闭值班底账"]')
-  await until(() => !query('[data-testid="desk-ledger"]'))
-  await click('[data-testid="focus-tab-records"]')
-  await click('[data-testid="patrol-journal-toggle"]')
-  await until(() => patrolCalls > 0)
+  assert.equal(query('[role="dialog"]'), null)
+})
+
+test('Focus renders four read-only state areas, pages source records, and refreshes the affected areas', async (context) => {
+  const at = active.updatedAt
+  const newer = '2026-12-05T00:00:00.000Z'
+  let title = '核对发布'
+  let latest = '最近的来源消息'
+  let stateReads = 0
+  const cursors: (string | null)[] = []
+  const todo = {
+    id: 'todo-1', legacyRef: null, title: '明确交办发布', subject: 'release',
+    intentKey: 'review', materialKey: 'v1', origin: 'explicit', state: 'open', owner: 'user',
+    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: null, closeReason: null, version: 1, createdAt: at, updatedAt: at,
+  }
+  const feed = { source: 'source-a', sensorId: 'sensor-a', connectorId: 'connector-a', channelId: null,
+    sender: 'Pat', occurredAt: at, expiresAt: newer, baseline: false }
+  const { act, query, until, client } = await mountWorkspace(context, ['/focus'], (url, init) => {
+    if (url.pathname === '/v1/proactive/state') {
+      assert.equal(init.method, 'GET')
+      stateReads++
+      return Response.json({
+        ...emptyProactiveState,
+        todos: [todo, { ...todo, id: 'todo-2', title: '旧的推断事项', origin: 'inferred', state: 'faded', closedAt: at }],
+        focus: { id: 'focus-1', todoId: 'todo-1', subject: 'release', label: title, startedAt: at, endedAt: null, version: 1 },
+        facts: [{ id: 'fact-1', factKey: 'freeze', summary: '周五封版', impact: 'global', scopeTags: [], deadlineAt: null,
+          expiresAt: newer, sourceRef: null, observedAt: at, status: 'active', createdAt: at, updatedAt: at, version: 1 }],
+      })
+    }
+    if (url.pathname === '/v1/proactive/feeds') {
+      assert.equal(init.method, 'GET')
+      const before = url.searchParams.get('before')
+      cursors.push(before)
+      return Response.json(before
+        ? { feeds: [{ ...feed, seq: 1, id: 'feed-1', content: '更早的来源消息' }], nextBefore: null }
+        : { feeds: [{ ...feed, seq: 2, id: 'feed-2', content: latest }], nextBefore: 2 })
+    }
+  })
+  const text = () => query('main')?.textContent ?? ''
+  await until(() => text().includes(latest))
+  assert.match(text(), /正在办.*核对发布.*态势.*周五封版.*待办.*明确交办发布.*待办历史.*旧的推断事项.*已消融.*来源消息/)
+  const more = [...query('main')!.querySelectorAll('button')].find((button) => button.textContent === '更多来源消息')!
+  await act(() => more.click())
+  await until(() => text().includes('更早的来源消息'))
+  assert.ok(cursors.includes('2'))
+
+  const api = createApiClient({ getToken: () => 'test-token' })
+  const event = { seq: EventSeq.make(12), version: 2, summary: {}, createdAt: at }
+  const beforeFocus = cursors.length
+  title = '重新核对发布'
+  await act(() => applySseEvent(client, api, { ...event, type: 'proactive.changed', entityId: 'focus', summary: { scope: 'focus' } }))
+  await until(() => text().includes(title))
+  assert.equal(cursors.length, beforeFocus)
+  const beforeFeed = stateReads
+  latest = '同步后的来源消息'
+  await act(() => applySseEvent(client, api, { ...event, type: 'connectors.synced', entityId: 'source-a' }))
+  await until(() => text().includes(latest))
+  assert.equal(stateReads, beforeFeed)
 })
 
 test('unfocused sidechat reload preserves read cursor until focus and keeps main unread intact', async (context) => {
@@ -711,14 +746,14 @@ test('/apps/$appId waits for bootstrap and clears meta during cursor-expired res
   assert.equal(history.location.pathname, '/apps/radar')
 })
 
-test('the ledger waits for bootstrap and pauses queries throughout a cursor-expired resync', async (context) => {
+test('the Focus route pauses proactive queries throughout a cursor-expired resync', async (context) => {
   const boot1 = Promise.withResolvers<void>()
   const boot2 = Promise.withResolvers<void>()
   const expired = Promise.withResolvers<void>()
   let resync = false
   let resyncBootRequested = false
-  let ledgerCalls = 0
-  const { act, query, click, until, client } = await mountWorkspace(context, ['/'], (url) => {
+  let stateCalls = 0
+  const { act, query, until, client } = await mountWorkspace(context, ['/focus'], (url) => {
     if (url.pathname === '/v1/bootstrap') {
       if (!resync) return boot1.promise.then(() => Response.json(snapshot))
       resyncBootRequested = true
@@ -730,71 +765,62 @@ test('the ledger waits for bootstrap and pauses queries throughout a cursor-expi
         return Response.json({ error: 'Cursor expired' }, { status: 409 })
       })
     }
-    if (url.pathname === '/v1/attention/ledger') {
-      ledgerCalls++
-      return Response.json(emptyLedger())
+    if (url.pathname === '/v1/proactive/state') {
+      stateCalls++
+      return Response.json(emptyProactiveState)
     }
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
   })
-  await until(() => query('[data-testid="damiao-canvas-trigger"]'))
-  await click('[data-testid="damiao-canvas-trigger"]')
-  await until(() => query('[data-testid="desk-tab-flow"]'))
-  await click('[data-testid="desk-tab-flow"]')
-  assert.match(query('[data-testid="desk-ledger"] [role="status"]')!.textContent!, /正在读取值班底账/)
-  assert.ok(!query('[role="tabpanel"]')?.textContent?.includes('今天还没有感知流水'))
-  await act(() => client.invalidateQueries({ queryKey: queryKeys.attentionLedger }))
-  assert.equal(ledgerCalls, 0)
+  const text = () => query('[data-testid="focus-view"]')?.textContent
+  await until(() => text()?.includes('正在读取在跟的事'))
+  await act(() => client.invalidateQueries({ queryKey: queryKeys.proactive }))
+  assert.equal(stateCalls, 0)
   await act(() => boot1.resolve())
-  await until(() => ledgerCalls > 0 && query('[role="tabpanel"]')?.textContent?.includes('今天还没有感知流水'))
-  const beforeResync = ledgerCalls
+  await until(() => stateCalls > 0 && text()?.includes('当前没有待办'))
+  const beforeResync = stateCalls
   await act(() => expired.resolve())
   await until(() => resyncBootRequested)
   assert.equal(client.getQueryData(queryKeys.meta), undefined)
-  assert.ok(!query('[role="tabpanel"]')?.textContent?.includes('今天还没有感知流水'))
-  assert.match(query('[data-testid="desk-ledger"] [role="status"]')!.textContent!, /正在读取值班底账/)
-  await act(() => client.invalidateQueries({ queryKey: queryKeys.attentionLedger }))
-  assert.equal(ledgerCalls, beforeResync)
+  assert.doesNotMatch(text() ?? '', /当前没有待办/)
+  assert.match(text() ?? '', /正在读取在跟的事/)
+  await act(() => client.invalidateQueries({ queryKey: queryKeys.proactive }))
+  assert.equal(stateCalls, beforeResync)
   await act(() => boot2.resolve())
-  await until(() => ledgerCalls > beforeResync && query('[role="tabpanel"]')?.textContent?.includes('今天还没有感知流水'))
+  await until(() => stateCalls > beforeResync && text()?.includes('当前没有待办'))
 })
 
-test('a stream 401 clears the open ledger so it stays closed after reauthentication', async (context) => {
+test('a stream 401 disables proactive queries until reauthentication', async (context) => {
   const unauthorized = Promise.withResolvers<void>()
   let expired = false
-  let ledgerCalls = 0
-  const { act, query, click, until, window } = await mountWorkspace(context, ['/'], (url) => {
+  let stateCalls = 0
+  const { act, query, click, until, window, client } = await mountWorkspace(context, ['/focus'], (url) => {
     if (url.pathname === '/v1/events/stream' && !expired) {
       return unauthorized.promise.then(() => {
         expired = true
         return Response.json({ error: 'Unauthorized' }, { status: 401 })
       })
     }
-    if (url.pathname === '/v1/attention/ledger') {
-      ledgerCalls++
-      return Response.json(emptyLedger())
+    if (url.pathname === '/v1/proactive/state') {
+      stateCalls++
+      return Response.json(emptyProactiveState)
     }
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
   })
-  await until(() => query(main))
-  await click('[data-testid="damiao-canvas-trigger"]')
-  await until(() => query('[data-testid="desk-tab-flow"]'))
-  await click('[data-testid="desk-tab-flow"]')
-  await until(() => ledgerCalls > 0)
-  const beforeReset = ledgerCalls
+  await until(() => stateCalls > 0)
+  const beforeReset = stateCalls
   await act(() => unauthorized.resolve())
   await until(() => query('#daemon-token-input'))
-  assert.equal(query('[data-testid="desk-ledger"]'), null)
   assert.equal(window.localStorage.getItem(tokenKey), null)
-  assert.equal(ledgerCalls, beforeReset)
+  assert.equal(client.getQueryData(queryKeys.proactiveState), undefined)
+  assert.equal(stateCalls, beforeReset)
   await act(() => {
     const input = query<HTMLInputElement>('#daemon-token-input')!
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'replacement-token')
     input.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   await click('form button[type="submit"]')
-  await until(() => query(main))
-  assert.equal(query('[data-testid="desk-ledger"]'), null)
-  await until(() => ledgerCalls > beforeReset)
-  await click('[data-testid="damiao-canvas-trigger"]')
-  assert.equal(query('[data-testid="desk-tab-facts"]')!.getAttribute('aria-selected'), 'true')
+  await until(() => stateCalls > beforeReset)
+  assert.equal(query('[data-testid="focus-tab-overview"]')!.getAttribute('aria-selected'), 'true')
 })
 
 test('sidechat, focus, and mini-app navigation use history and reload the split view', async (context) => {
@@ -869,111 +895,6 @@ test('creating and archiving the current sidechat updates the URL', async (conte
   await act(() => history.back())
   await until(() => query('[data-testid="focus-view"]'))
   assert.equal(history.location.pathname, '/focus')
-})
-
-test('App ledger wires fact correction, dismissal, candidate actions, rescue and chat without sending', async (context) => {
-  const stamp = new Date().toISOString()
-  const inboundItem = (loopId: string) => ({ loopId, source: 'generic-plugin', sourceLabel: '任意来源',
-    sender: 'Jakob', title: `安排 ${loopId}`, summary: '  ', askLine: '现在回复吗？', urgent: false, updatedAt: stamp, touchId: null })
-  let candidates = [inboundItem('claim'), inboundItem('drop')]
-  let worldFacts = [{ id: 'window', factKey: 'window', summary: '服务维护', impact: 'global' as const, scopeTags: [], deadlineAt: null,
-    expiresAt: new Date(Date.now() + 86_400_000).toISOString(), sourceRef: null, status: 'active' as const,
-    observedAt: stamp, createdAt: stamp, updatedAt: stamp }]
-  let filtered = [{ touchId: 'filtered-touch', id: 'ignored', source: 'generic-plugin', threadId: 'thread',
-    threadTitle: '订阅消息', sender: 'Pat', summary: '普通动态', timestamp: stamp }]
-  const calls: unknown[] = []
-  let autoSent = 0
-  let ledgerFails = true
-  const loop = (id: string, state = 'open') => ({ id, sourceKey: `sensor:generic-plugin:${id}`, title: `安排 ${id}`, court: 'you', closeBy: 'you',
-    probeKind: null, probeStatus: 'none', lane: 'any', projectKey: null, trust: 'explicit', fulfillment: false,
-    blocking: false, state, dueAt: null, lastTouchedAt: null, waitedWorkUnits: 0, deferCount: 0,
-    surfaceAfter: null, nextVerifyAt: null, closedBy: null, closedAt: null, closeNote: null, objectKeys: [] })
-  const activeLoops: ReturnType<typeof loop>[] = []
-  const workspace = await mountWorkspace(context, [activePath], (url, init) => {
-    if (url.pathname === '/v1/attention/ledger' && ledgerFails) return Response.json({ error: 'Ledger unavailable' }, { status: 503 })
-    if (url.pathname === '/v1/attention/ledger') return Response.json({ ...emptyLedger(),
-      desk: { worldFacts, candidates, filtered, activity: [], dayStart: stamp },
-      active: activeLoops, items: activeLoops,
-    })
-    if (url.pathname === '/v1/attention/facts/window' && init.method === 'PATCH') {
-      const input = JSON.parse(String(init.body))
-      calls.push(['fact', input])
-      worldFacts = [{ ...worldFacts[0]!, ...input }]
-      return Response.json(worldFacts[0])
-    }
-    if (url.pathname === '/v1/attention/facts/window/dismiss' && init.method === 'POST') {
-      calls.push('dismiss')
-      worldFacts = []
-      return Response.json({ dismissed: true })
-    }
-    if (url.pathname.startsWith('/v1/attention/loops/') && init.method === 'PATCH') {
-      const id = url.pathname.split('/').at(-1)!
-      const input = JSON.parse(String(init.body))
-      calls.push([id, input])
-      candidates = candidates.filter((item) => item.loopId !== id)
-      if (input.action === 'claim') activeLoops.push(loop(id))
-      return Response.json(loop(id, input.action === 'drop' ? 'dropped' : 'open'))
-    }
-    if (url.pathname === '/v1/attention/inbound/rescue') {
-      assert.equal(init.method, 'POST')
-      calls.push(JSON.parse(String(init.body)))
-      filtered = []
-      activeLoops.push(loop('rescued'))
-      return Response.json(loop('rescued'))
-    }
-    if (url.pathname === '/v1/messages' && init.method === 'POST') { autoSent++; return Response.json({}) }
-  })
-  const { query, click, until, window, history, act } = workspace
-  const button = async (container: string, text: string) => {
-    const target = [...query(container)!.querySelectorAll('button')].find((node) => node.textContent === text)
-    assert.ok(target, text)
-    await act(() => target.click())
-  }
-  const dialog = '[data-testid="desk-ledger"]'
-  await until(() => query('[data-testid="thread-panel"]'))
-  await click('[data-testid="damiao-canvas-trigger"]')
-  await until(() => query(`${dialog} [role="alert"]`))
-  assert.equal(query(`${dialog} [role="status"]`), null)
-  ledgerFails = false
-  await button(dialog, '重试')
-  const factRow = '[data-testid="desk-fact-window"]'
-  await until(() => query(factRow))
-  await button(factRow, '更正')
-  await act(() => {
-    const input = query<HTMLInputElement>(`${factRow} input`)!
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, '维护时间已确认')
-    input.dispatchEvent(new window.Event('input', { bubbles: true }))
-  })
-  await button(factRow, '保存更正')
-  await until(() => query(factRow)?.textContent?.includes('维护时间已确认') && !query(`${factRow} form`))
-  await button(factRow, '作废')
-  await until(() => !query(factRow))
-  assert.doesNotMatch(query('[data-testid="damiao-scene-subtitle"]')!.textContent!, /桌上有|待看|清空/)
-  await click('[data-testid="desk-tab-candidates"]')
-  await button('[data-testid="desk-candidate-claim"]', '聊这条')
-  await until(() => query<HTMLTextAreaElement>('#main-composer-input')?.value === '关于「安排 claim」：')
-  assert.equal(history.location.pathname, '/')
-  assert.equal(window.document.activeElement, query('#main-composer-input'))
-  assert.equal(query(dialog), null)
-  await click('[data-testid="damiao-canvas-trigger"]')
-  await click('[data-testid="desk-tab-candidates"]')
-  await button('[data-testid="desk-candidate-claim"]', '提进 Focus')
-  await until(() => !query('[data-testid="desk-candidate-claim"]'))
-  await button('[data-testid="desk-candidate-drop"]', '忽略')
-  await until(() => !query('[data-testid="desk-candidate-drop"]'))
-  await click('[data-testid="desk-tab-flow"]')
-  await button(dialog, '捞回')
-  await until(() => query(dialog)?.textContent?.includes('今天还没有感知流水'))
-  assert.deepEqual(calls, [['fact', { summary: '维护时间已确认' }], 'dismiss',
-    ['claim', { action: 'claim', from: 'candidate' }], ['drop', { action: 'drop', from: 'candidate' }],
-    { touchId: 'filtered-touch', itemId: 'ignored' }])
-  await click('[aria-label="关闭值班底账"]')
-  await click('[data-testid="sidebar-focus-button"]')
-  await until(() => query('[data-testid="attention-active-section"]')?.textContent?.includes('安排 claim'))
-  const focus = query('[data-testid="attention-active-section"]')!.textContent!
-  assert.match(focus, /安排 rescued/)
-  assert.doesNotMatch(focus, /安排 drop/)
-  assert.equal(autoSent, 0)
 })
 
 test('unknown paths replace the current history entry with main', async (context) => {
