@@ -59,6 +59,8 @@ export interface BrainTool {
   stepLabel?: string
   parameters: Schema.Constraint
   jsonSchema?: Record<string, unknown>
+  /** The tool can be mounted in an unattended inspection turn. */
+  readOnly?: true
   /** When true, returning `{ __endProactiveTurn: true }` from execute settles the session immediately. */
   endsTurnOnCompletion?: boolean
   execute(input: unknown, signal?: AbortSignal): Promise<JsonValue>

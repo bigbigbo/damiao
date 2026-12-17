@@ -23,7 +23,6 @@ import { DaemonConfig } from '../../platform/config.js'
 import { notifyDesktop, type DesktopNotification } from '../../platform/desktop-notification.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { InferenceError, TOKEN_BUDGET_EXHAUSTED_MESSAGE } from '../brain/domain.js'
-import { validateUnattendedReadOnlyCommand } from '../brain/command-guards.js'
 import { focusFilePath, parseFocusMarkdown, validatedFocusMarkdown } from '../brain/focus-store.js'
 import { cachedReviewRequests, probeHasTerminalCounterEvidence, sensorProtocol, type StoredSensorFragment } from '../connectors/fragment-facts.js'
 import { AmbientContextService } from '../connectors/domain.js'
@@ -1866,11 +1865,8 @@ export class AttentionService extends Context.Service<AttentionService, Attentio
         return abortable(signal, async () => {
           const args = withoutPin(binding.args)
           const parsed = parseProbeArgs(binding.kind, args)
-          if (parsed.kind === 'shell_ro') {
-            validateUnattendedReadOnlyCommand(parsed.command)
-            if (!parsed.expect) {
-              throw new ValidationError({ message: '续跑使用 shell_ro 探针时必须提供 expect 完成判据，否则无法唤醒。' })
-            }
+          if (parsed.kind === 'shell_ro' && !parsed.expect) {
+            throw new ValidationError({ message: '续跑使用 shell_ro 探针时必须提供 expect 完成判据，否则无法唤醒。' })
           }
           return dryRunProbe(binding.kind, args, await probeDeps(now, signal))
         }).catch((error: unknown) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }))

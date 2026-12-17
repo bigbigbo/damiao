@@ -36,6 +36,7 @@ export function assetTools(service: Assets, origin: AssetToolOrigin = {}, option
   const readOnly = options.readOnly === true
   const find: BrainTool = {
     name: 'asset',
+    ...(readOnly ? { readOnly: true } : {}),
     description: readOnly
       ? 'Search or list the user’s past deliverables and library documents by title, body text or path. Read-only: returns paths and metadata you can then read with the native read tool.'
       : 'Search, list and curate the user’s deliverables and library documents. Use search with q for a topic, list for the most recent ones, and promote (keep it in the library and protect it), archive or restore only when the user asks. Pass assetId from a previous search or list result.',

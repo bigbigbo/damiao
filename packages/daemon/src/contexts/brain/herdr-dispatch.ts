@@ -209,7 +209,7 @@ export class HerdrOrchestration {
       description: 'Start or update a coordination session in this chat. State the goal, handoffs and final criteria. Spawn with kind, placement and prompt, prompt an existing idle agent, or adopt an existing agent for observation (control drive only with user authorization). Pass sessionId to join an active session and contextFiles for relevant plan documents.',
       execute: (input, signal) => this.exclusive(() => this.gateway.withEndpoint(() => this.dispatch(decodeDispatch(input), scope, signal))),
     }, {
-      name: 'herdr_status', parameters: statusSchema,
+      name: 'herdr_status', parameters: statusSchema, readOnly: true,
       description: 'Read this chat’s sessions, worker states, notes, pending questions and recent terminal evidence. Use for progress questions.',
       execute: (input, signal) => this.gateway.withEndpoint(() => this.status(Schema.decodeUnknownSync(statusSchema, strict)(input ?? {}), scope, signal)),
     }, {

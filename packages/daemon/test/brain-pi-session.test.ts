@@ -1163,12 +1163,12 @@ test('session budget discounts only cache reads, counts total-only responses, an
 test('unattended Pi continuation completes a cache-heavy read-only hop and stops on settlement', async (context) => {
   const dirs = await fixture(context)
   const { root } = dirs
-  const target = join(root, 'should-not-exist.txt')
+  const target = join(root, 'herdr-settings.json')
   const usage = { prompt_tokens: 15_680, completion_tokens: 20, total_tokens: 15_700,
     prompt_tokens_details: { cached_tokens: 14_000, cache_write_tokens: 80 } }
   const { provider, requests, wireText } = await loopbackModel(context, root, [
-    toolCallReply('bash', { command: `echo 'pwned' | uniq - ${target}` }, undefined, usage),
-    toolCallReply('ls', { path: root }, undefined, usage),
+    toolCallReply('bash', { command: `printf 'ready|done' > "${target}"` }, undefined, usage),
+    toolCallReply('connector_fixture_inspect', {}, undefined, usage),
     toolCallReply('loop_continuation_settle', { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' }, undefined, usage),
   ])
   const infer = await configureLoopback(dirs, provider)
@@ -1189,7 +1189,10 @@ test('unattended Pi continuation completes a cache-heavy read-only hop and stops
     scheduledQuery: { instructions: '仅执行只读核实并调用 loop_continuation_settle 交卷。' },
     readOnlyGuard: { allowFullTools: false, allowedWritePaths: [], unattended: true },
     thinkingOverride: 'low',
-    tools: [settle],
+    tools: [settle, {
+      name: 'connector_fixture_inspect', readOnly: true, description: 'Inspect fixture', parameters: Schema.Struct({}),
+      async execute() { return { verified: true } },
+    }],
     tokenBudget: 16_000,
     onUsage: (value) => { measured = value },
   }))
@@ -1197,18 +1200,80 @@ test('unattended Pi continuation completes a cache-heavy read-only hop and stops
   assert.equal(requests.length, 3)
   assert.deepEqual(measured, { input: 4800, output: 60, cacheRead: 42_000, cacheWrite: 240, total: 47_100, effective: 9300 })
   const toolNames = (requests[0]?.tools ?? []).map(({ function: fn }) => fn.name)
-  assert.ok(toolNames.includes('read'))
-  assert.ok(toolNames.includes('bash'))
-  assert.ok(toolNames.includes('loop_continuation_settle'))
+  for (const name of ['read', 'grep', 'find', 'ls', 'bash', 'tool_search', 'loop_continuation_settle', 'connector_fixture_inspect']) {
+    assert.ok(toolNames.includes(name), name)
+  }
   assert.equal(toolNames.includes('edit'), false)
   assert.equal(toolNames.includes('write'), false)
-  assert.equal(toolNames.includes('tool_search'), false)
 
   const wireSettle = requests[0]?.tools?.find(({ function: fn }) => fn.name === 'loop_continuation_settle')
   assert.equal(wireSettle?.function.parameters?.type, 'object')
   assert.equal(wireSettle?.function.parameters?.anyOf, undefined)
 
-  assert.match(wireText(1, 'tool').join('\n'), /只读|禁止指定输出文件/u)
+  assert.match(wireText(1, 'tool').join('\n'), /Herdr 设置/u)
+  assert.match(wireText(2, 'tool').join('\n'), /"verified":true/u)
   await assert.rejects(stat(target), { code: 'ENOENT' })
   assert.deepEqual(settled, { outcome: 'done', report: '已通过只读核实，确认交付物完整可用。' })
+})
+
+test('unattended tool loadout and interception share the read-only capability boundary', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model } = await loopbackModel(context, root, [])
+  const writerNames = ['schedule', 'world_fact', 'attention_rule', 'create_side_chat', 'loop_capture', 'loop_feedback',
+    'asset_path', 'herdr_dispatch', 'herdr_reply', 'herdr_cleanup', 'connector_fixture_write']
+  const readNames = ['herdr_status', 'search_conversations', 'asset', 'connector_fixture_inspect', 'mcp_fixture_lookup']
+  const fixtureTool = (name: string): BrainTool => ({
+    name, description: name, parameters: Schema.Struct({}), async execute() { throw new Error('not called') },
+  })
+  const request = turnRequest({ message: message(1, 'user', 'Inspect'), history: [] }, {
+    cwd: root, sessionMode: 'ephemeral',
+    tools: [...readNames.map((name): BrainTool => ({ ...fixtureTool(name), readOnly: true })),
+      fixtureTool('loop_continuation_settle'), ...writerNames.map(fixtureTool)],
+    readOnlyGuard: { allowFullTools: false, allowedWritePaths: [], unattended: true },
+  })
+  const pi = await openPiSession(request, { modelRuntime, model, stateDir })
+  context.after(() => pi.dispose())
+  const emit = (session: typeof pi, toolName: string, input = {}) => session.extensionRunner.emitToolCall({
+    type: 'tool_call', toolName, toolCallId: randomUUID(), input,
+  })
+  for (const name of [...readNames, 'read', 'grep', 'find', 'ls', 'tool_search', 'loop_continuation_settle']) {
+    assert.ok(pi.getActiveToolNames().includes(name), name)
+    assert.equal(await emit(pi, name), undefined, name)
+  }
+  assert.equal(await emit(pi, 'bash', { command: "fixture-inspector list | grep 'ready|done'" }), undefined)
+  assert.match((await emit(pi, 'bash', { command: 'PATH=/example fixture-inspector list' }))?.reason ?? '', /PATH/u)
+  for (const name of [...writerNames, 'edit', 'write']) {
+    assert.ok(!pi.getActiveToolNames().includes(name), name)
+    assert.equal((await emit(pi, name, { path: 'report.txt' }))?.block, true, name)
+  }
+
+  const authorized = await openPiSession({
+    ...request, readOnlyGuard: { allowFullTools: true, allowedWritePaths: ['report.txt'], unattended: true },
+  }, { modelRuntime, model, stateDir })
+  context.after(() => authorized.dispose())
+  assert.ok(authorized.getActiveToolNames().includes('write'))
+  assert.equal(await emit(authorized, 'write', { path: './report.txt' }), undefined)
+  assert.equal((await emit(authorized, 'write', { path: 'other.txt' }))?.block, true)
+  assert.equal((await emit(authorized, 'schedule'))?.block, true)
+  assert.equal((await emit(authorized, 'bash', { command: 'PATH=/example fixture-inspector list' }))?.block, true)
+})
+
+test('non-continuation background guard never suggests an unmounted settlement tool', async (context) => {
+  const { root, stateDir } = await fixture(context)
+  const { modelRuntime, model } = await loopbackModel(context, root, [])
+  const pi = await openPiSession(turnRequest({ message: message(1, 'user', 'Inspect'), history: [] }, {
+    cwd: root, sessionMode: 'ephemeral',
+    readOnlyGuard: { allowFullTools: false, allowedWritePaths: [] },
+  }), { modelRuntime, model, stateDir })
+  context.after(() => pi.dispose())
+  for (const [toolName, input] of [
+    ['edit', { path: 'report.txt' }],
+    ['write', { path: 'report.txt' }],
+    ['bash', { command: 'PATH=/example fixture-inspector list' }],
+  ] as const) {
+    const result = await pi.extensionRunner.emitToolCall({ type: 'tool_call', toolName, toolCallId: randomUUID(), input })
+    assert.equal(result?.block, true, toolName)
+    assert.match(result?.reason ?? '', /后台回合仅允许只读检查/u)
+    assert.doesNotMatch(result?.reason ?? '', /loop_continuation_settle/u)
+  }
 })

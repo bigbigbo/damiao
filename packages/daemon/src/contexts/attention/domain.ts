@@ -91,7 +91,7 @@ export function parseProbeArgs(kind: ProbeKind, input: unknown): ProbeArgs {
     case 'slack_thread':
       return { kind, channel: text(raw, 'channel'), threadTs: text(raw, 'threadTs', /^\d+(?:\.\d+)?$/) }
     case 'shell_ro': {
-      const command = validateReadOnlyRecheckCommand(text(raw, 'command'))
+      const command = validateReadOnlyRecheckCommand(typeof raw.command === 'string' ? raw.command : '')
       const expect = typeof raw.expect === 'string' && raw.expect ? raw.expect : undefined
       if (expect) {
         try { new RegExp(expect) } catch { throw new ValidationError({ message: '探针参数 expect 不是有效的正则' }) }
