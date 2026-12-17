@@ -10,7 +10,7 @@ import { abortable, object, parse } from './decision-validation.js'
 import { gate, logicalDay, type GatePorts } from './gate.js'
 import { accountFor, beginRun, diagnostics, finishRun, HoldRun } from './ledger.js'
 import { readPreferences } from './preferences.js'
-import { applyOrganized, closeVerifiedTodo, fadeEligibleTodos, type Organized } from './reducer.js'
+import { applyOrganized, closeVerifiedTodo, fadeEligibleTodos, hasOrganizedTodo, type Organized } from './reducer.js'
 import { authorizedFeeds, type ProactiveService } from './service.js'
 import { commitSpeech, notifySpeech, pendingPiSync, prepareSpeech, strongProof, type VerifyPort } from './speech.js'
 
@@ -19,7 +19,7 @@ const RETRY = [60_000, 5 * 60_000, 20 * 60_000] as const
 const decodeOrganization = Schema.decodeUnknownSync(Schema.Struct({
   title: Schema.String, dueAt: Schema.NullOr(Schema.String), evidenceIds: Schema.Array(Schema.String),
 }), { onExcessProperty: 'error' })
-const quietReasons = new Set(['abstain', 'unsupported', 'unverified', 'ring_disabled', 'subject_cooldown', 'duplicate',
+const quietReasons = new Set(['abstain', 'unsupported', 'unverified', 'ring_disabled', 'ring_quota', 'subject_cooldown', 'duplicate',
   'stale_todo', 'stale_proof', 'invalid_evidence', 'unavailable'])
 
 export interface ProactiveWorkerOptions {
@@ -31,7 +31,7 @@ export interface ProactiveWorkerOptions {
   readonly retryMs?: readonly [number, number, number]
   readonly jitter?: () => number
   readonly prepareMain?: (directory: string, signal: AbortSignal) => Promise<TextModel | undefined>
-  readonly select?: (preference: ProactivePreferences['engine'], model?: TextModel) => Promise<DecisionPort | null>
+  readonly select?: (preference: ProactivePreferences['engine'], prepareMain: () => Promise<TextModel | undefined>) => Promise<DecisionPort | null>
   readonly verify?: VerifyPort
   readonly allowRing?: boolean
 }
@@ -79,12 +79,17 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       return write((tx) => f(tx, identity))
     })
   const retryMs = options.retryMs ?? RETRY
-  const modelAndEngine = async (preference: ProactivePreferences['engine'], signal: AbortSignal) => {
-    const main = await options.prepareMain?.(directory, signal).catch(() => undefined)
-    signal.throwIfAborted()
-    const engine = options.select ? await options.select(preference, main) : await selectDecisionEngine(preference, { directory, main })
-    return { main, engine }
+  const prepareRoundMain = (signal: AbortSignal) => {
+    let model: Promise<TextModel | undefined> | undefined
+    return () => model ??= (async () => {
+      signal.throwIfAborted()
+      const prepared = await options.prepareMain?.(directory, signal).catch(() => undefined)
+      signal.throwIfAborted()
+      return prepared
+    })()
   }
+  const selectEngine = (preference: ProactivePreferences['engine'], prepareMain: () => Promise<TextModel | undefined>) =>
+    options.select ? options.select(preference, prepareMain) : selectDecisionEngine(preference, { directory, main: prepareMain })
 
   async function syncPi(signal: AbortSignal) {
     if (!ports.syncPi) return
@@ -100,17 +105,26 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
     }
   }
 
-  async function evaluate(patrol: boolean, attempts: number, signal: AbortSignal): Promise<number | undefined> {
+  async function maintain(patrol: boolean, signal: AbortSignal) {
     if (patrol) await syncPi(signal).catch(() => undefined)
-    const faded = await write((tx) => fadeEligibleTodos(tx, now()))
+    const faded = await write((tx) => {
+      const time = now()
+      if (patrol) tx.db.prepare('UPDATE proactive_checkpoint SET last_patrol_at = ? WHERE id = 1').run(time.toISOString())
+      return fadeEligibleTodos(tx, time)
+    })
     if (faded) await Effect.runPromise(ports.project()).catch(() => undefined)
+  }
+
+  async function evaluate(patrol: boolean, attempts: number, signal: AbortSignal): Promise<number | undefined> {
+    await maintain(patrol, signal)
     const initial = await read((db) => ({ hold: gate(db, now(), ports), vector: dirtyVector(db) }))
     const guardEnd = initial.hold?.wakeAt
     if (guardEnd !== undefined) {
-      await write(({ db }) => setWake(db, guardEnd))
+      await write(({ db }) => {
+        if (dirtyVector(db).preferenceRev === initial.vector.preferenceRev) setWake(db, guardEnd)
+      })
       return guardEnd
     }
-    if (patrol) await write(({ db }) => { db.prepare('UPDATE proactive_checkpoint SET last_patrol_at = ? WHERE id = 1').run(now().toISOString()) })
     const bounds = await read((db) => ({ mainSeq: mainStatus(db).seq, watermarks: initial.vector, snapshotMaxSeq: 0 }))
     const record = (engine: string, snapshot = bounds) => write(({ db }) => beginRun(db, now(), snapshot, engine))
     let run: Awaited<ReturnType<typeof record>> | undefined
@@ -119,8 +133,8 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       if (initial.hold) throw new HoldRun(initial.hold.reason)
       const auth = await authorization(signal)
       const snapshot = await read((db) => readSnapshot(db, now(), auth))
-      const { main, engine } = snapshot.groups.length ? await modelAndEngine(
-        await read((db) => readPreferences(db, now()).engine), signal) : { main: undefined, engine: null }
+      const prepareMain = prepareRoundMain(signal)
+      const engine = snapshot.groups.length ? await selectEngine(await read((db) => readPreferences(db, now()).engine), prepareMain) : null
       run = await record(engine?.id ?? 'none', snapshot)
       if (!snapshot.groups.length) throw new HoldRun('empty')
       if (!engine) throw new HoldRun('unavailable')
@@ -155,9 +169,9 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       const finish = (reason: string, update?: (tx: WriteTransaction, identity: string) => boolean) =>
         withAuthorization(signal, (tx, identity) => {
           check(tx.db, identity)
-          const didChange = update?.(tx, identity) ?? false
-          finishRun(tx.db, run!, now(), didChange ? 'applied' : 'quiet', reason, covered)
-          return didChange
+          if (update && !update(tx, identity)) return false
+          finishRun(tx.db, run!, now(), update ? 'applied' : 'quiet', reason, covered)
+          return true
         })
 
       // One low-frequency normalization / maintenance action; never speak from a snapshot we just changed.
@@ -175,16 +189,21 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
             check(tx.db, identity, item)
             return proof.until > now().getTime() && closeVerifiedTodo(tx, item.todo!, proof.key, now(), false)
           })
-          if (applied) await Effect.runPromise(ports.project()).catch(() => undefined)
-          return
+          if (applied) {
+            await Effect.runPromise(ports.project()).catch(() => undefined)
+            return
+          }
         }
-        if (item.feed && main && (update.action === 'add_todo' || update.action === 'upsert_fact')) {
+        if (item.feed && (update.action === 'add_todo' || update.action === 'upsert_fact')) {
           const action = update.action
+          if (action === 'add_todo' && await read((db) => hasOrganizedTodo(db, item))) continue
           if (action === 'upsert_fact' && !options.verify) {
             unsupportedUpdate = true
             continue
           }
           const proof = action === 'upsert_fact' ? await strongProof(options.verify, item, 'speak', now, signal) : undefined
+          const main = await prepareMain()
+          if (!main) continue
           await recheck(item)
           const value = await organize(proof ? { ...item, text: proof.text } : item, main, account, signal)
           if (proof && (!proof.text.includes(value.title) || value.dueAt && !proof.text.includes(value.dueAt))) {
@@ -194,8 +213,10 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
             check(tx.db, identity, item)
             return (!proof || proof.until > now().getTime()) && applyOrganized(tx, item, action, value, now())
           })
-          if (applied) await Effect.runPromise(ports.project()).catch(() => undefined)
-          return
+          if (applied) {
+            await Effect.runPromise(ports.project()).catch(() => undefined)
+            return
+          }
         }
       }
       const proposal = plan.speakCandidate
@@ -205,7 +226,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         return
       }
       await recheck(candidate, proposal.urgency)
-      const draft = await prepareSpeech({ candidate, proposal, verify: options.verify, model: main, soul: await ports.soul(),
+      const draft = await prepareSpeech({ candidate, proposal, verify: options.verify, prepareMain, soul: await ports.soul(),
         now, account, recheck: () => recheck(candidate, proposal.urgency), signal, allowRing: options.allowRing ?? false })
       const saved = await withAuthorization(signal, (tx, identity) => commitSpeech(tx, now(), run!, draft,
         (db) => check(db, identity, candidate, draft.mode), covered, ports.hasStreams))
@@ -224,7 +245,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       if (deadline !== undefined) {
         await write(({ db }) => {
           finishRun(db, id, now(), 'obsolete', reason)
-          setWake(db, deadline)
+          if (dirtyVector(db).preferenceRev === id.watermarks.preferenceRev) setWake(db, deadline)
         })
         return deadline
       }
@@ -236,7 +257,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       const retryAt = retry === undefined ? undefined : now().getTime() + Math.ceil(retry * (0.9 + 0.2 * (options.jitter ?? Math.random)()))
       await write(({ db }) => {
         finishRun(db, id, now(), 'failed', reason, [], attempts + 1)
-        setWake(db, retryAt)
+        if (dirtyVector(db).preferenceRev === id.watermarks.preferenceRev) setWake(db, retryAt)
       })
       return retryAt
     }
@@ -244,8 +265,8 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
 
   return {
     runs: async () => {
-      const { engine } = await modelAndEngine(await read((db) => readPreferences(db, now()).engine),
-        AbortSignal.timeout(3000)).catch(() => ({ engine: null }))
+      const engine = await selectEngine(await read((db) => readPreferences(db, now()).engine),
+        prepareRoundMain(AbortSignal.timeout(3000))).catch(() => null)
       return read((db) => diagnostics(db, now(), engine?.id ?? null))
     },
     start: () => Effect.gen(function* () {
@@ -263,7 +284,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       let holdUntil = initial.wakeAt ? Date.parse(initial.wakeAt) : 0
       let debounceUntil = 0
       let lastVector = initial.consumed
-      let resumedAt = initial.resumedAt
+      let preferenceRev = initial.vector.preferenceRev
       const noteDirty = (ms: number) => {
         firstDirty ??= ms
         debounceUntil = Math.min(firstDirty + maxDelay, ms + delay)
@@ -277,8 +298,10 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       yield* Effect.forever(Effect.gen(function* () {
         const progress = yield* store.read(readProgress)
         const ms = now().getTime()
-        if (progress.resumedAt > resumedAt) {
-          resumedAt = progress.resumedAt
+        const preferencesChanged = progress.vector.preferenceRev !== preferenceRev
+        const recheckHold = preferencesChanged && holdUntil !== 0
+        if (preferencesChanged) {
+          preferenceRev = progress.vector.preferenceRev
           holdUntil = 0
         }
         const nextPatrol = Date.parse(progress.lastPatrolAt!) + patrolMs
@@ -289,18 +312,28 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         }
         if (dirty && !sameWatermarks(lastVector, progress.vector) && !debounceUntil && !holdUntil) noteDirty(ms)
         lastVector = progress.vector
-        const nextDirty = dirty && progress.attempts <= retryMs.length ? debounceUntil : Infinity
-        const wakeAt = holdUntil || Math.min(nextPatrol, nextDirty)
-        yield* store.write(({ db }) => setWake(db,
-          wakeAt < nextPatrol || holdUntil > ms || dirty && wakeAt <= ms ? Math.max(ms, wakeAt) : undefined))
+        const nextDirty = dirty && progress.attempts <= retryMs.length ? (recheckHold ? ms : debounceUntil) : Infinity
+        const nextDecision = holdUntil || nextDirty
+        const wakeAt = Math.min(nextPatrol, nextDecision)
+        yield* store.write(({ db }) => {
+          if (dirtyVector(db).preferenceRev === progress.vector.preferenceRev) {
+            // A maintenance-only patrol must not replace the persisted model hold.
+            setWake(db, holdUntil !== 0 || nextDecision <= nextPatrol ? Math.max(ms, nextDecision) : undefined)
+          }
+        })
         if (wakeAt > ms) {
           yield* Effect.raceFirst(Queue.take(wakes), sleep(wakeAt - ms))
+          return
+        }
+        const patrol = ms >= nextPatrol
+        if (holdUntil > ms) {
+          yield* singleFlight.withPermit(Effect.promise((signal) => maintain(true, signal)))
           return
         }
         firstDirty = undefined
         debounceUntil = 0
         holdUntil = (yield* singleFlight.withPermit(Effect.promise((signal) =>
-          evaluate(ms >= nextPatrol, progress.attempts > retryMs.length ? 0 : progress.attempts, signal)))) ?? 0
+          evaluate(patrol, progress.attempts > retryMs.length ? 0 : progress.attempts, signal)))) ?? 0
       }).pipe(Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause) : sleep(1000)))).pipe(Effect.forkScoped)
     }),

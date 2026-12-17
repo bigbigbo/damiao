@@ -84,10 +84,6 @@ export function readSnapshot(db: Connection, now: Date, authorization: {
     d.sent_at AS sentAt, m.content FROM deliveries d JOIN messages m ON m.id = d.message_id
     WHERE d.sent_at >= ? ORDER BY d.sent_at DESC`).all(new Date(now.getTime() - 7 * 86_400_000).toISOString())
   const work = activeWork(db)
-  const resume = db.prepare<[], { throughFeed: number; at: string }>(`
-    SELECT summary_json ->> '$.throughFeed' AS throughFeed, created_at AS at FROM events
-    WHERE type = 'proactive.changed' AND entity_id = 'preferences' AND summary_json ->> '$.resumed' = 1
-    ORDER BY seq DESC LIMIT 1`).get()
   const feeds = new Map<string, { subject: string; materialKey: string; rows: ProactiveFeed[] }>()
   const material = db.prepare<[string], string>('SELECT metadata_json FROM ambient_fragments WHERE id = ?').pluck()
   let before: number | undefined
@@ -125,10 +121,7 @@ export function readSnapshot(db: Connection, now: Date, authorization: {
     todos: todos.filter(({ state }) => state === 'open'), facts,
     recentMain: recentMain(db), activeWork: work, deliveries, rules: preferences.rules }
   return { watermarks, mainSeq, snapshotMaxSeq, workKey: fingerprint(work), authorization: authorization.identity, shared,
-    // The mute fence suppresses canceled candidates, not Feed visibility or trigger-independent context.
-    groups: groups.filter((item) => (!resume || (item.feed ? item.feed.seq > resume.throughFeed
-      : (item.todo ?? item.fact)!.updatedAt > resume.at))
-      && !suppressed.has(candidateKey(item)) && !known.get(item.subject, item.intentKey, item.materialKey)) }
+    groups: groups.filter((item) => !suppressed.has(candidateKey(item)) && !known.get(item.subject, item.intentKey, item.materialKey)) }
 }
 
 export type Snapshot = ReturnType<typeof readSnapshot>

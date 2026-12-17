@@ -295,7 +295,7 @@ function mainPort(model: TextModel): DecisionPort {
 
 export async function selectDecisionEngine(
   preference: ProactivePreferences['engine'],
-  options: { directory: string; main?: TextModel | undefined; fetch?: typeof globalThis.fetch },
+  options: { directory: string; main?: TextModel | (() => Promise<TextModel | undefined>) | undefined; fetch?: typeof globalThis.fetch },
 ): Promise<DecisionPort | null> {
   if (preference !== 'main') {
     const providers = preference === 'auto' ? ['gemini', 'jev'] as const : [preference]
@@ -305,5 +305,6 @@ export async function selectDecisionEngine(
     }
     if (preference !== 'auto') return null
   }
-  return options.main ? mainPort(options.main) : null
+  const main = typeof options.main === 'function' ? await options.main() : options.main
+  return main ? mainPort(main) : null
 }

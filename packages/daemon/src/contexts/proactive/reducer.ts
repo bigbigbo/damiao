@@ -20,6 +20,11 @@ export function fadeEligibleTodos(tx: WriteTransaction, now: Date) {
 
 export type Organized = { title: string; dueAt: string | null; evidenceIds: readonly string[] }
 
+export function hasOrganizedTodo(db: Connection, item: Candidate) {
+  return Boolean(db.prepare("SELECT 1 FROM todos WHERE subject = ? AND intent_key = 'todo' AND material_key = ?")
+    .get(item.subject, item.materialKey))
+}
+
 export function applyOrganized(tx: WriteTransaction, item: Candidate, action: 'add_todo' | 'upsert_fact', value: Organized, now: Date) {
   const feed = item.feed
   if (!feed || feed.expiresAt <= now.toISOString()) return false
@@ -32,14 +37,13 @@ export function applyOrganized(tx: WriteTransaction, item: Candidate, action: 'a
     return result.changed
   }
   const fade = earliestFadeAt(observed, value.dueAt)
-  if (fade <= now.getTime()) return false
+  if (fade <= now.getTime() || hasOrganizedTodo(tx.db, item)) return false
   const written = tx.db.prepare(`INSERT INTO todos (id,title,subject,intent_key,material_key,origin,state,owner,completion,
     due_at,fade_at,binding_json,evidence_json,created_at,updated_at)
-    SELECT ?,?,?,?,?,'inferred','open','user','manual',?,?,?,?,?,?
-    WHERE NOT EXISTS (SELECT 1 FROM todos WHERE subject = ? AND intent_key = ? AND material_key = ?)
-    ON CONFLICT DO NOTHING`).run(randomUUID(), value.title, item.subject, 'todo', item.materialKey, value.dueAt,
+    VALUES (?,?,?,'todo',?,'inferred','open','user','manual',?,?,?,?,?,?)
+    ON CONFLICT DO NOTHING`).run(randomUUID(), value.title, item.subject, item.materialKey, value.dueAt,
       new Date(fade).toISOString(), JSON.stringify({ sensorId: feed.sensorId, connectorId: feed.connectorId }),
-      JSON.stringify({ feedId: feed.id, observedAt: feed.occurredAt }), iso, iso, item.subject, 'todo', item.materialKey).changes
+      JSON.stringify({ feedId: feed.id, observedAt: feed.occurredAt }), iso, iso).changes
   if (written) changed(tx, 'todos')
   return written > 0
 }

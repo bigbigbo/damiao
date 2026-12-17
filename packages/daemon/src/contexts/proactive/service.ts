@@ -6,7 +6,7 @@ import type {
 import { DaemonConfig } from '../../platform/config.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { AmbientContextService } from '../connectors/domain.js'
-import { dirtyVector } from './checkpoint.js'
+import { dirtyVector, setWake } from './checkpoint.js'
 import { correctFact, dismissFact, listFacts, upsertFact } from './facts.js'
 import { readFeedPage } from './feeds.js'
 import { initializePreferences, readLegacyConfig, readPreferences, updatePreferences } from './preferences.js'
@@ -20,10 +20,9 @@ export function readState(db: Connection, now: Date): ProactiveState {
 export function changed(tx: WriteTransaction, scope: 'todos' | 'focus' | 'facts' | 'preferences', version = 1, resumed = false) {
   if (scope === 'focus') tx.db.prepare('UPDATE proactive_checkpoint SET focus_rev = focus_rev + 1 WHERE id = 1').run()
   if (scope === 'facts') tx.db.prepare('UPDATE proactive_checkpoint SET facts_rev = facts_rev + 1 WHERE id = 1').run()
-  if (resumed) tx.db.prepare('UPDATE proactive_checkpoint SET wake_at = NULL WHERE id = 1').run()
-  const throughFeed = resumed ? tx.db.prepare<[], number>('SELECT COALESCE(MAX(rowid), 0) FROM ambient_fragments').pluck().get()! : 0
+  if (scope === 'preferences') setWake(tx.db)
   tx.appendEvent({ type: 'proactive.changed', entityId: scope, version,
-    summary: { scope, ...(resumed ? { resumed, throughFeed, fence: dirtyVector(tx.db) } : {}) } })
+    summary: { scope, ...(resumed ? { resumed, fence: dirtyVector(tx.db) } : {}) } })
 }
 
 export const authorizedFeeds = (ambient: AmbientContextService['Service']) => Effect.gen(function* () {

@@ -45,7 +45,8 @@ export function gate(db: Connection, now: Date, ports: GatePorts, candidate?: Ca
   }
   const sends = db.prepare<[string], { sent: number; rings: number }>(`SELECT COUNT(*) AS sent,
     COUNT(*) FILTER (WHERE mode = 'ring') AS rings FROM deliveries WHERE sent_at >= ?`).get(day.start)!
-  if (sends.sent >= preferences.dailyMessages || mode === 'ring' && sends.rings >= 1) return { reason: 'quota', wakeAt: day.end }
+  if (sends.sent >= preferences.dailyMessages) return { reason: 'quota', wakeAt: day.end }
+  if (mode === 'ring' && sends.rings >= 1) return { reason: 'ring_quota' }
   const last = db.prepare<[], string>('SELECT MAX(sent_at) FROM deliveries').pluck().get()
   if (last && Date.parse(last) + 30 * MINUTE > ms) return { reason: 'cooldown', wakeAt: Date.parse(last) + 30 * MINUTE }
   if (candidate) {

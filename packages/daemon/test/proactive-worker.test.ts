@@ -11,6 +11,7 @@ import { postOriginReply, postUserMessage } from '../src/contexts/conversation/i
 import { readProgress } from '../src/contexts/proactive/checkpoint.js'
 import { readSnapshot, type Candidate } from '../src/contexts/proactive/context.js'
 import type { DecisionPlan, DecisionPort, TextModel } from '../src/contexts/proactive/decision.js'
+import { gate, logicalDay } from '../src/contexts/proactive/gate.js'
 import { beginRun } from '../src/contexts/proactive/ledger.js'
 import { createProactivePresence } from '../src/contexts/proactive/presence.js'
 import { authorizedFeeds, changed, ProactiveService } from '../src/contexts/proactive/service.js'
@@ -20,6 +21,7 @@ import { SqliteStore, type Connection, type WriteTransaction } from '../src/plat
 import { DaemonConfig } from '../src/platform/config.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
 
+const MINUTE = 60_000
 const DAY = 86_400_000
 const source = SourceId.make('fixture-wire')
 const quiet: DecisionPlan = { coveredIds: [], updates: [], speakCandidate: null }
@@ -40,7 +42,7 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
   process.env.DAMIAO_DIR = directory
   let ms = Date.now()
   const now = () => new Date(ms)
-  const scope = Scope.makeUnsafe()
+  let scope = Scope.makeUnsafe()
   const app = await startTestDaemon({
     port: 0, proactiveClock: now, ...(runInServer ? { proactiveWorker: { now, ...overrides } } : {}),
   }).finally(() => {
@@ -66,6 +68,7 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
   t.after(releaseStream)
   const recorded: { shared: unknown; groups: readonly Candidate[] }[] = []
   const synced: string[] = []
+  let activeTurns = 0
   let decide: DecisionPort['decide'] = async (_shared, groups) => groups[0] ? proposal(groups[0].id) : quiet
   let draft: TextModel['generate'] = async (input, _max, _signal, record) => {
     record({ input: 20, output: 20, microUsd: 1 })
@@ -73,7 +76,7 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
     return JSON.stringify({ kind: 'say', text: `${data.anchor} wrote: "${data.evidence}"`, claimIds: [data.id] })
   }
   const worker = makeProactiveWorker({
-    store, ambient, directory, project: state.project, presence, activeTurns: () => 0, hasStreams: presence.hasStreams,
+    store, ambient, directory, project: state.project, presence, activeTurns: () => activeTurns, hasStreams: presence.hasStreams,
     syncPi: async (message) => { synced.push(message.id); return true }, soul: async () => 'Fixture persona',
   }, {
     now, sleep: (duration) => Effect.sleep(Math.max(1, Math.min(8, duration))), debounceMs: 30, maxDebounceMs: 120,
@@ -98,17 +101,35 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
   const runs = () => read((db) => db.prepare<[], { status: string; reason: string | null }>(
     'SELECT status, reason FROM decision_runs ORDER BY rowid').all())
   const progress = () => read(readProgress)
+  const snapshot = async () => {
+    const auth = await operate(authorizedFeeds(ambient))
+    return read((db) => readSnapshot(db, now(), auth))
+  }
   return {
     now, advance: (delta: number) => { ms += delta }, start: () => operate(worker.start().pipe(Scope.provide(scope))),
+    stop: async () => { await Effect.runPromise(Scope.close(scope, Exit.void)); scope = Scope.makeUnsafe() },
+    setNoon: () => { ms = new Date(ms).setHours(12, 0, 0, 0) },
+    setActiveTurns: (count: number) => { activeTurns = count },
     setDecision: (value: DecisionPort['decide']) => { decide = value }, setDraft: (value: TextModel['generate']) => { draft = value },
     state, operate, addFeed, presence, read, write, runs, progress, recorded, synced, app,
     wake: async () => { await eventually(async () => (await progress()).wakeAt !== null); ms += 200 },
+    expectWake: (at: number) => eventually(async () => (await progress()).wakeAt === new Date(at).toISOString()),
+    hold: () => read((db) => gate(db, now(), { presence, activeTurns: () => activeTurns })),
+    seedDelivery: async (ago: number, mode: 'quiet' | 'ring', subject = 'other-subject') => {
+      const snap = await snapshot()
+      return write((tx) => {
+        const time = new Date(ms - ago)
+        const { message } = commitSpeech(tx, time, beginRun(tx.db, time, snap, 'main'), {
+          candidate: { id: 'previous', subject, intentKey: 'notice', materialKey: 'previous', summary: '', text: '' },
+          mode, proof: { key: 'proof', text: '', until: ms + DAY }, text: 'Previous fixture message', report: false,
+        }, () => {}, [])
+        tx.db.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(time.toISOString(), message.id)
+        return message.id
+      })
+    },
     sent: () => read((db) => db.prepare<[], { content: string; synced: string | null }>(
       'SELECT content, pi_synced_at AS synced FROM deliveries JOIN messages ON messages.id = deliveries.message_id').all()),
-    snapshot: async () => {
-      const auth = await operate(authorizedFeeds(ambient))
-      return read((db) => readSnapshot(db, now(), auth))
-    },
+    snapshot,
   }
 }
 
@@ -146,14 +167,16 @@ test('PR #2386 at +6s waits out main protection, then a different repo with the 
 })
 
 for (const trigger of ['focus', 'facts'] as const) {
-  test(`yesterday's baseline can surface on a ${trigger} change with zero new Feed`, async (t) => {
+  test(`after unmute, ${trigger} can recall yesterday's baseline with zero new Feed`, async (t) => {
     const f = await fixture(t)
+    await f.operate(f.state.updatePreferences({ muted: true }))
     await f.start()
     await f.addFeed('yesterday', 'Only green certificates are accepted', 'release', DAY, true)
     await f.addFeed('newer-baseline', 'No other news', 'release', 0, true)
     f.setDecision(async (_shared, groups) => proposal(groups.find((group) => group.text.includes('green certificates'))!.id))
     await pause(35)
     assert.equal(f.recorded.length, 0)
+    await f.operate(f.state.updatePreferences({ muted: false }))
     if (trigger === 'focus') await f.operate(f.state.setFocus({ label: 'Green release' }))
     else await f.operate(f.state.upsertFact({ factKey: 'release', summary: 'Release moved to today', impact: 'global' }))
     await f.wake()
@@ -213,7 +236,7 @@ for (const interruption of ['composing', 'mainSeq'] as const) {
   })
 }
 
-test('muting in-flight blocks even verified ring/report and resume fences the backlog through patrol', async (t) => {
+test('muting blocks verified ring/report; resume does not dispatch until a normal patrol and keeps all candidates', async (t) => {
   let verifications = 0
   const f = await fixture(t, { allowRing: true, patrolMs: 2_000,
     verify: async (item, purpose) => {
@@ -222,10 +245,12 @@ test('muting in-flight blocks even verified ring/report and resume fences the ba
       return { status: 'resolved', subject: item.subject, intentKey: item.intentKey, materialKey: item.materialKey,
         authoritative: true, proof: 'Release was signed.', validUntil: new Date(Date.now() + DAY).toISOString() }
     } })
-  const todo = await f.operate(f.state.createTodo({ title: 'Sign the release', reportRequired: true }))
+  const dueAt = new Date(f.now().getTime() + DAY).toISOString()
+  const todo = await f.operate(f.state.createTodo({ title: 'Sign the release', reportRequired: true, dueAt }))
+  const fact = await f.operate(f.state.upsertFact({ factKey: 'rollout', summary: 'Use the release signing key', impact: 'global' }))
   await f.write(({ db }) => { db.prepare("UPDATE todos SET completion = 'verified' WHERE id = ?").run(todo.id) })
   await f.addFeed('old', 'Do not replay after unmute', 'rollout')
-  f.setDecision(async (_shared, groups) => proposal(groups.at(-1)!.id, 'ring', 'current'))
+  f.setDecision(async (_shared, groups) => proposal((groups as readonly Candidate[]).find((item) => item.todo?.id === todo.id)!.id, 'ring', 'current'))
   f.setDraft(async (input) => {
     const { id } = JSON.parse(input.split('\n').at(-1)!)
     await f.operate(f.state.updatePreferences({ muted: true }))
@@ -236,11 +261,21 @@ test('muting in-flight blocks even verified ring/report and resume fences the ba
   await eventually(async () => (await f.runs()).at(-1)?.reason === 'muted')
   assert.equal(verifications, 1)
   assert.equal((await f.operate(f.state.state())).todos[0]?.state, 'open')
+  await f.addFeed('muted', 'A different notice during mute', 'signing')
+  f.setDecision(async () => quiet)
   await f.operate(f.state.updatePreferences({ muted: false }))
-  f.advance(3000)
-  await eventually(async () => (await f.runs()).at(-1)?.reason === 'empty')
+  const resume = await f.progress()
+  assert.deepEqual(resume.consumed, resume.vector)
+  f.advance(800)
+  await pause(35)
   assert.equal(f.recorded.length, 1)
   assert.deepEqual(await f.sent(), [])
+  f.advance(2000)
+  await eventually(async () => (await f.runs()).at(-1)?.reason === 'no_candidate')
+  const groups = f.recorded[1]!.groups
+  assert.deepEqual(groups.flatMap(({ feed }) => feed ? [feed.id] : []).sort(), ['muted', 'old'])
+  assert.ok(groups.some((item) => item.todo?.id === todo.id && item.todo.dueAt === dueAt && item.todo.reportRequired))
+  assert.ok(groups.some((item) => item.fact?.id === fact.id))
 })
 
 test('a report-required Todo stays open when no strong verifier exists', async (t) => {
@@ -251,33 +286,235 @@ test('a report-required Todo stays open when no strong verifier exists', async (
     const id = groups[0]!.id
     return { ...proposal(id, 'quiet', 'current'), updates: [{ id, action: 'check_done', evidenceIds: [id] }] }
   })
-
-  test('diagnostics requires authentication and exposes only engine, usage and sanitized runs', async (t) => {
-    const f = await fixture(t, { select: async () => ({ id: 'main', decide: async () => quiet }) }, true)
-    const address = f.app.server.address()
-    assert.ok(address && typeof address === 'object')
-    const url = `http://127.0.0.1:${address.port}/v1/proactive/runs`
-    assert.equal((await fetch(url)).status, 401)
-    const { token } = await f.operate(DaemonConfig)
-    await f.write(({ db }) => {
-      db.prepare(`INSERT INTO decision_runs (id,snapshot_key,day_key,engine,rubric,status,started_at,result_json)
-        VALUES ('fixture','internal-key','obsolete','main','funnel-v1','quiet',?,?)`)
-        .run(f.now().toISOString(), JSON.stringify({ evidence: 'internal evidence' }))
-    })
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-    assert.equal(response.status, 200)
-    assert.equal(response.headers.get('Cache-Control'), 'no-store')
-    const raw = await response.text()
-    assert.doesNotMatch(raw, /internal-key|internal evidence/)
-    assert.equal(JSON.parse(raw).engine, 'main')
-    assert.equal(JSON.parse(raw).runs[0]?.status, 'quiet')
-  })
   await f.start()
   await f.wake()
   await eventually(async () => (await f.runs()).at(-1)?.reason === 'unsupported')
   assert.equal((await f.operate(f.state.state())).todos[0]?.state, 'open')
   assert.deepEqual(await f.sent(), [])
 })
+
+test('diagnostics are authenticated, sanitized and do not prepare Pi on native polls', async (t) => {
+  const previous = process.env.GEMINI_API_KEY
+  process.env.GEMINI_API_KEY = 'synthetic-gemini'
+  t.after(() => {
+    if (previous === undefined) delete process.env.GEMINI_API_KEY
+    else process.env.GEMINI_API_KEY = previous
+  })
+  let prepared = 0
+  const f = await fixture(t, { prepareMain: async () => {
+    prepared++
+    return {
+      estimate: () => ({ input: 1, output: 400, microUsd: 1 }),
+      generate: async () => assert.fail('Diagnostics must not call a model'),
+    }
+  } }, true)
+  const address = f.app.server.address()
+  assert.ok(address && typeof address === 'object')
+  const url = `http://127.0.0.1:${address.port}/v1/proactive/runs`
+  assert.equal((await fetch(url)).status, 401)
+  const { token } = await f.operate(DaemonConfig)
+  await f.write(({ db }) => {
+    db.prepare(`INSERT INTO decision_runs (id,snapshot_key,day_key,engine,rubric,status,started_at,result_json)
+      VALUES ('fixture','internal-key','obsolete','main','funnel-v1','quiet',?,?)`)
+      .run(f.now().toISOString(), JSON.stringify({ evidence: 'internal evidence' }))
+  })
+  const getRuns = async () => {
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Cache-Control'), 'no-store')
+    const raw = await response.text()
+    assert.doesNotMatch(raw, /internal-key|internal evidence|synthetic-gemini/)
+    return JSON.parse(raw)
+  }
+  assert.equal((await getRuns()).engine, 'gemini')
+  assert.equal((await getRuns()).runs[0]?.status, 'quiet')
+  assert.equal(prepared, 0)
+  await f.operate(f.state.updatePreferences({ engine: 'main' }))
+  assert.equal((await getRuns()).engine, 'main')
+  assert.equal(prepared, 1)
+})
+
+for (const guard of ['active turns', 'an unanswered user message'] as const) {
+  test(`foreground gate blocks evaluation with ${guard} until work clears`, async (t) => {
+    const f = await fixture(t)
+    if (guard === 'active turns') f.setActiveTurns(1)
+    const user = guard === 'an unanswered user message'
+      ? await f.write((tx) => postUserMessage(tx, 'Please confirm the release')) : undefined
+    await f.start()
+    await f.addFeed('lead', 'Use the green release channel', 'release')
+    await f.wake()
+    await f.expectWake(f.now().getTime() + 1000)
+    assert.equal(f.recorded.length, 0)
+    assert.deepEqual(await f.sent(), [])
+    f.setActiveTurns(0)
+    if (user) {
+      await f.write((tx) => {
+        const reply = postOriginReply(tx, user, 'The planned release is on track.', [])
+        tx.db.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(f.now().toISOString(), reply.id)
+      })
+      f.advance(1000)
+      await f.expectWake(f.now().getTime() + 119_000)
+    }
+    f.advance(user ? 119_000 : 1000)
+    await eventually(async () => (await f.sent()).length === 1)
+  })
+}
+
+for (const reason of ['over_budget', 'quota'] as const) {
+  test(`${reason} holds the model but raising the limit allows an immediate recheck`, async (t) => {
+    const f = await fixture(t)
+    f.setNoon()
+    const limit = reason === 'over_budget' ? { dailyUsdCap: 0 } : { dailyMessages: 0 }
+    const raised = reason === 'over_budget' ? { dailyUsdCap: 0.25 } : { dailyMessages: 3 }
+    await f.operate(f.state.updatePreferences(limit))
+    await f.start()
+    await f.addFeed('lead', 'A useful release notice', 'release')
+    await f.wake()
+    const { end } = logicalDay(f.now())
+    await f.expectWake(end)
+    assert.deepEqual(await f.hold(), { reason, wakeAt: end })
+    assert.equal(f.recorded.length, 0)
+    await f.operate(f.state.updatePreferences(raised))
+    await eventually(async () => (await f.sent()).length === 1)
+    assert.equal((await f.progress()).wakeAt, null)
+    assert.equal(f.recorded.length, 1)
+    assert.ok(f.now().getTime() < end)
+  })
+}
+
+test('raising a limit while the worker is stopped clears the durable hold before restart', async (t) => {
+  const f = await fixture(t)
+  f.setNoon()
+  await f.operate(f.state.updatePreferences({ dailyMessages: 0 }))
+  await f.start()
+  await f.addFeed('lead', 'A useful release notice', 'release')
+  await f.wake()
+  await f.expectWake(logicalDay(f.now()).end)
+  await f.stop()
+  await f.operate(f.state.updatePreferences({ dailyMessages: 3 }))
+  assert.equal((await f.progress()).wakeAt, null)
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.sent()).length === 1)
+})
+
+test('patrol still fades Todos and retries Pi sync under an unexpired model hold', async (t) => {
+  const f = await fixture(t, { patrolMs: 2000 })
+  f.setNoon()
+  const previous = await f.seedDelivery(45 * MINUTE, 'quiet')
+  await f.operate(f.state.updatePreferences({ dailyUsdCap: 0 }))
+  const todo = await f.operate(f.state.createTodo({ title: 'Old inferred follow-up' }))
+  const fadeAt = new Date(f.now().getTime() + 1000).toISOString()
+  await f.write(({ db }) => {
+    db.prepare("UPDATE todos SET origin = 'inferred', fade_at = ? WHERE id = ?").run(fadeAt, todo.id)
+  })
+  await f.start()
+  assert.deepEqual(f.synced, [previous])
+  await f.wake()
+  const { end } = logicalDay(f.now())
+  await f.expectWake(end)
+  await f.write(({ db }) => {
+    db.prepare('UPDATE deliveries SET pi_synced_at = NULL WHERE message_id = ?').run(previous)
+  })
+  f.advance(2000)
+  await eventually(async () => (await f.progress()).lastPatrolAt === f.now().toISOString())
+  assert.equal((await f.operate(f.state.state())).todos[0]?.state, 'faded')
+  assert.deepEqual(f.synced, [previous, previous])
+  assert.ok((await f.sent())[0]?.synced)
+  assert.equal(f.recorded.length, 0)
+  await f.expectWake(end)
+})
+
+test('ring quota rejects only that candidate and leaves quiet deliveries available', async (t) => {
+  const f = await fixture(t, { allowRing: true })
+  f.setNoon()
+  await f.seedDelivery(45 * MINUTE, 'ring')
+  f.setDecision(async (_shared, groups) => proposal(groups[0]!.id, 'ring', 'current'))
+  await f.start()
+  await f.addFeed('ring', 'A candidate for another ring', 'release')
+  await f.wake()
+  await eventually(async () => (await f.runs()).at(-1)?.reason === 'ring_quota')
+  assert.equal((await f.progress()).wakeAt, null)
+  assert.equal((await f.sent()).length, 1)
+  f.setDecision(async (_shared, groups) => proposal(groups.find((group) => group.text.includes('Quiet release notice'))!.id))
+  await f.addFeed('quiet', 'Quiet release notice', 'release')
+  await f.wake()
+  await eventually(async () => (await f.sent()).length === 2)
+})
+
+test('the 30-minute global cooldown defers even a different subject to the exact boundary', async (t) => {
+  const f = await fixture(t)
+  f.setNoon()
+  await f.seedDelivery(10 * MINUTE, 'quiet')
+  const next = f.now().getTime() + 20 * MINUTE
+  await f.start()
+  await f.addFeed('lead', 'A different release notice', 'release')
+  await f.wake()
+  await f.expectWake(next)
+  assert.equal(f.recorded.length, 0)
+  f.advance(next - f.now().getTime())
+  await eventually(async () => (await f.sent()).length === 2)
+})
+
+test('six-hour subject cooldown suppresses new material without freezing other subjects', async (t) => {
+  const f = await fixture(t)
+  f.setNoon()
+  await f.addFeed('new-material', 'A revision on the original subject', 'release', 0, true)
+  const original = (await f.snapshot()).groups[0]!
+  const boundary = f.now().getTime() + MINUTE
+  await f.seedDelivery(359 * MINUTE, 'quiet', original.subject)
+  f.setDecision(async (_shared, groups) => proposal(groups[0]!.id))
+  await f.start()
+  await f.operate(f.state.setFocus({ label: 'Original subject' }))
+  await f.wake()
+  await eventually(async () => (await f.runs()).at(-1)?.reason === 'subject_cooldown')
+  assert.equal((await f.sent()).length, 1)
+  assert.equal((await f.progress()).wakeAt, null)
+  f.advance(boundary - f.now().getTime())
+  await f.operate(f.state.setFocus({ label: 'Original subject after six hours' }))
+  await f.wake()
+  await eventually(async () => (await f.sent()).length === 2)
+})
+
+for (const duplicate of ['same material', 'another open version'] as const) {
+  test(`add_todo for ${duplicate} does not swallow the same plan's speech`, async (t) => {
+    const f = await fixture(t)
+    const calls: number[] = []
+    let evidenceId: string
+    f.setDecision(async (_shared, groups) => {
+      const { id } = (groups as readonly Candidate[]).find((group) => group.feed)!
+      evidenceId = id
+      return { ...proposal(id), updates: [{ id, action: 'add_todo', evidenceIds: [id] }] }
+    })
+    f.setDraft(async (input, max) => {
+      calls.push(max)
+      if (max === 120) {
+        return JSON.stringify({ title: 'Review release updates', dueAt: null, evidenceIds: [evidenceId] })
+      }
+      const { id, anchor, evidence } = JSON.parse(input.split('\n').at(-1)!)
+      return JSON.stringify({ kind: 'say', text: `${anchor} wrote: "${evidence}"`, claimIds: [id] })
+    })
+    await f.addFeed('lead', 'A useful release notice', 'release')
+    if (duplicate === 'another open version') {
+      const item = (await f.snapshot()).groups[0]!
+      const todo = await f.operate(f.state.createTodo({ title: 'An older release Todo' }))
+      await f.write(({ db }) => {
+        db.prepare("UPDATE todos SET subject = ?, material_key = 'previous' WHERE id = ?").run(item.subject, todo.id)
+      })
+    }
+    await f.start()
+    await f.wake()
+    if (duplicate === 'same material') {
+      await eventually(async () => (await f.runs()).at(-1)?.status === 'applied')
+      assert.deepEqual(await f.sent(), [])
+      await f.wake()
+    }
+    await eventually(async () => (await f.sent()).length === 1)
+    assert.deepEqual(calls, [120, 160])
+    assert.deepEqual((await f.runs()).map(({ status }) => status), duplicate === 'same material' ? ['applied', 'sent'] : ['sent'])
+    assert.equal((await f.operate(f.state.state())).todos.length, 1)
+  })
+}
 
 test('a delivery UNIQUE conflict rolls back the ordinary message, message event and run completion', async (t) => {
   const f = await fixture(t)

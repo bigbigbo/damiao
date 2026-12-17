@@ -42,5 +42,5 @@ export function readProgress(db: Connection) {
   const vector = dirtyVector(db)
   const attempts = failed?.status === 'failed' && sameWatermarks(JSON.parse(failed.marks).seen, vector)
     ? Number(JSON.parse(failed.result ?? '{}').attempts ?? 0) : 0
-  return { ...timer, vector, consumed, resumedAt: cursor?.seq ?? 0, attempts }
+  return { ...timer, vector, consumed, attempts }
 }

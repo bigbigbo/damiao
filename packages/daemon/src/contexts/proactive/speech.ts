@@ -58,8 +58,8 @@ function anchoredQuote(text: string, proof: Proof): boolean {
   return Boolean(quote && proof.text.includes(quote))
 }
 
-export async function prepareSpeech({ candidate, proposal, verify, model, soul, now, account, recheck, signal, allowRing }: {
-  candidate: Candidate; proposal: ProposedSpeech; verify?: VerifyPort; model?: TextModel; soul: string; now: () => Date;
+export async function prepareSpeech({ candidate, proposal, verify, prepareMain, soul, now, account, recheck, signal, allowRing }: {
+  candidate: Candidate; proposal: ProposedSpeech; verify?: VerifyPort; prepareMain: () => Promise<TextModel | undefined>; soul: string; now: () => Date;
   account: Account; recheck: () => Promise<void>; signal: AbortSignal; allowRing: boolean
 }) {
   const mode = proposal.urgency
@@ -72,6 +72,7 @@ export async function prepareSpeech({ candidate, proposal, verify, model, soul, 
   if (report && candidate.todo?.completion !== 'verified') throw new HoldRun('unsupported')
   const proof = mode === 'quiet' && proposal.assertion === 'historical' && !report
     ? historicalProof(candidate) : await strongProof(verify, candidate, report ? 'report' : 'speak', now, signal)
+  const model = await prepareMain()
   await recheck()
   if (!model || proof.until <= now().getTime()) throw new HoldRun('unavailable')
   const prompt = [
