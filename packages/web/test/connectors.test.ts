@@ -2,12 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ClientRequestId,
-  defaultConnectorsConfig,
   EventSeq,
   type AgentEvent,
   type Bootstrap,
-  type ConnectorsConfig,
-  type ConnectorsStatusSnapshot,
+  type ColdIndexSnapshot,
   type CapabilitiesSnapshot,
 } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -34,16 +32,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
-test('settings tabs, single sidebar settings entry, connector probe and MCP capability contracts', async () => {
-  const connectorStatus: ConnectorsStatusSnapshot = {
-    config: defaultConnectorsConfig, totalFragments: 7,
-    countsBySource: { slack: 0, jira: 0, github: 7 },
-    latestBySource: { slack: null, jira: null, github: '2026-11-24T01:00:00.000Z' },
-    connectors: [{ connector: 'github', enabled: true, baselineEstablished: true, ingestedCount: 7,
-      lastSyncedAt: '2026-11-24T01:00:00.000Z', lastError: 'GitHub fixture failed', cursorSummary: null }],
-    probes: [{ connector: 'github', tool: 'gh', status: 'missing', detail: 'fixture missing',
-      path: null, version: null, installUrl: 'https://cli.github.com/' }],
-  }
+test('settings tabs, single sidebar settings entry, and MCP capability contracts', async () => {
   const capabilities: CapabilitiesSnapshot = {
     skills: [{ name: 'fixture-skill', path: '/fixture/skills/SKILL.md', sources: ['/fixture/skills'],
       description: 'Fixture Skill', enabled: true, defaultEnabled: false }],
@@ -56,16 +45,11 @@ test('settings tabs, single sidebar settings entry, connector probe and MCP capa
   }
   const api = createApiClient({ getToken: () => TOKEN, fetchImpl: async (input, init) => {
     const url = String(input)
-    if (url.endsWith('/v1/connectors/probe')) {
-      assert.equal(init?.method, 'POST')
-      return jsonResponse(connectorStatus)
-    }
     assert.ok(url.endsWith('/v1/capabilities'))
     if (init?.method === 'POST') assert.deepEqual(JSON.parse(String(init.body)), { action: 'skill', name: 'fixture-skill', enabled: true })
     return jsonResponse(capabilities)
   } })
   const client = new QueryClient()
-  client.setQueryData(queryKeys.connectorsStatus, await Effect.runPromise(api.probeConnectors()))
   client.setQueryData(queryKeys.capabilities, await Effect.runPromise(api.getCapabilities()))
   assert.deepEqual(await Effect.runPromise(api.updateCapabilities({ action: 'skill', name: 'fixture-skill', enabled: true })), capabilities)
   const actor = createActor(workspaceMachine).start()
@@ -110,61 +94,15 @@ test('settings tabs, single sidebar settings entry, connector probe and MCP capa
   actor.stop()
 })
 
-test('Web: connector status, config, SSE sync, and settings integrate cleanly', async () => {
-  // 1. ApiClient contracts for connector config and status
-  let savedConfig: ConnectorsConfig = {
-    ...defaultConnectorsConfig,
-    slack: {
-      enabled: true,
-      pollIntervalSec: 60,
-      endpointUrl: 'https://slack.com/api',
-      token: '********',
-      hasToken: true,
-      channelAllowlist: ['#demo-notes'],
-      mentionHandles: ['@casey'],
-    },
-    jira: {
-      enabled: true,
-      pollIntervalSec: 120,
-      baseUrl: 'https://org.jira.example.test',
-      email: 'casey@org.example.test',
-      apiToken: '********',
-      hasApiToken: true,
-      jql: defaultConnectorsConfig.jira.jql,
-      projectAllowlist: ['DEMO', 'TOOLS'],
-    },
-    updatedAt: '2026-11-24T09:00:00.000Z',
-  }
-
-  const statusSnapshot: ConnectorsStatusSnapshot = {
-    config: savedConfig,
+test('Web: cold-index capacity, SSE sync, and settings integrate cleanly', async () => {
+  const statusSnapshot: ColdIndexSnapshot = {
+    maxFragments: 5000,
     totalFragments: 7,
-    countsBySource: { slack: 4, jira: 3, github: 0 },
+    countsBySource: { slack: 4, 'user:wiki': 3 },
     latestBySource: {
       slack: '2026-11-24T09:10:00.000Z',
-      jira: '2026-11-24T08:50:00.000Z',
-      github: null,
+      'user:wiki': '2026-11-24T08:50:00.000Z',
     },
-    connectors: [
-      {
-        connector: 'slack',
-        enabled: true,
-        baselineEstablished: true,
-        lastSyncedAt: '2026-11-24T09:10:00.000Z',
-        lastError: null,
-        ingestedCount: 4,
-        cursorSummary: '1 cursor key(s)',
-      },
-      {
-        connector: 'jira',
-        enabled: true,
-        baselineEstablished: true,
-        lastSyncedAt: '2026-11-24T08:50:00.000Z',
-        lastError: null,
-        ingestedCount: 3,
-        cursorSummary: '2 cursor key(s)',
-      },
-    ],
   }
 
   const api = createApiClient({
@@ -176,24 +114,20 @@ test('Web: connector status, config, SSE sync, and settings integrate cleanly', 
       const method = init?.method ?? 'GET'
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
 
-      if (url.endsWith('/v1/connectors/status') && method === 'GET') {
+      if (url.endsWith('/v1/v2/cold-index') && method === 'GET') {
         return jsonResponse(statusSnapshot)
       }
-      if (url.endsWith('/v1/connectors/config') && method === 'PUT') {
-        savedConfig = {
-          ...savedConfig,
-          ...(body as Partial<ConnectorsConfig>),
-        }
-        return jsonResponse(savedConfig)
+      if (url.endsWith('/v1/v2/cold-index') && method === 'PATCH') {
+        return jsonResponse({ ...statusSnapshot, maxFragments: body.maxFragments })
       }
       return jsonResponse({ error: 'Not found' }, 404)
     },
   })
 
-  const fetchedStatus = await Effect.runPromise(api.getConnectorsStatus())
+  const fetchedStatus = await Effect.runPromise(api.getColdIndex())
   assert.equal(fetchedStatus.totalFragments, 7)
-  assert.equal('openJiraIssueCount' in fetchedStatus, false)
-  const updatedConfig = await Effect.runPromise(api.updateConnectorsConfig({ maxFragments: 1000 }))
+  assert.equal(fetchedStatus.countsBySource['user:wiki'], 3)
+  const updatedConfig = await Effect.runPromise(api.updateColdIndex({ maxFragments: 1000 }))
   assert.equal(updatedConfig.maxFragments, 1000)
 
   // 2. XState workspaceMachine pure UI transitions for the connectors settings tab
@@ -202,7 +136,7 @@ test('Web: connector status, config, SSE sync, and settings integrate cleanly', 
   actor.send({ type: 'OPEN_SETTINGS', tab: 'connectors' })
   assert.equal(actor.getSnapshot().matches({ overlay: 'settingsModal' }), true)
   assert.equal(actor.getSnapshot().context.settingsTab, 'connectors')
-  assert.equal('connectorsStatus' in actor.getSnapshot().context, false)
+  assert.equal('coldIndex' in actor.getSnapshot().context, false)
   actor.stop()
 
   // 3. SSE sync invalidates connector queries on connectors.synced
@@ -217,7 +151,7 @@ test('Web: connector status, config, SSE sync, and settings integrate cleanly', 
     enabledMiniApps: [],
   }
   applyBootstrapSnapshot(queryClient, bootSnapshot)
-  queryClient.setQueryData(queryKeys.connectorsStatus, statusSnapshot)
+  queryClient.setQueryData(queryKeys.coldIndex, statusSnapshot)
   const syncedEvent: AgentEvent = {
     seq: EventSeq.make(2),
     type: 'connectors.synced',
@@ -227,7 +161,7 @@ test('Web: connector status, config, SSE sync, and settings integrate cleanly', 
     createdAt: '2026-11-24T09:35:00.000Z',
   }
   await applySseEvent(queryClient, api, syncedEvent, null)
-  assert.equal(queryClient.getQueryState(queryKeys.connectorsStatus)?.isInvalidated, true)
+  assert.equal(queryClient.getQueryState(queryKeys.coldIndex)?.isInvalidated, true)
 
   queryClient.setQueryData(queryKeys.v2Connectors, { items: [connector] })
   queryClient.setQueryData(queryKeys.capabilities, v2Capabilities)
@@ -250,18 +184,10 @@ test('Web: connector status, config, SSE sync, and settings integrate cleanly', 
 
 })
 
-test('Web Regression: SettingsDialog gates /v1/connectors/status when closed and switches to connectors tab cleanly', () => {
+test('Web Regression: SettingsDialog gates cold-index requests when closed and switches to connectors tab cleanly', () => {
   let statusFetchCount = 0
-  const statusSnapshot: ConnectorsStatusSnapshot = {
-    config: {
-      ...defaultConnectorsConfig,
-      slack: {
-        ...defaultConnectorsConfig.slack,
-        enabled: true,
-        channelAllowlist: ['#demo-notes'],
-      },
-      updatedAt: '2026-11-24T10:00:00.000Z',
-    },
+  const statusSnapshot: ColdIndexSnapshot = {
+    maxFragments: 5000,
     totalFragments: 3,
     countsBySource: { slack: 2, jira: 1, github: 0 },
     latestBySource: {
@@ -269,24 +195,6 @@ test('Web Regression: SettingsDialog gates /v1/connectors/status when closed and
       jira: '2026-11-24T09:00:00.000Z',
       github: null,
     },
-    connectors: [
-      {
-        connector: 'slack',
-        enabled: true,
-        lastSyncedAt: '2026-11-24T09:40:00.000Z',
-        lastError: null,
-        ingestedCount: 2,
-        cursorSummary: '1 cursor key(s)',
-      },
-      {
-        connector: 'jira',
-        enabled: false,
-        lastSyncedAt: null,
-        lastError: null,
-        ingestedCount: 1,
-        cursorSummary: 'empty',
-      },
-    ],
   }
 
   const countingApi = createApiClient({
@@ -294,7 +202,7 @@ test('Web Regression: SettingsDialog gates /v1/connectors/status when closed and
     getToken: () => TOKEN,
     fetchImpl: async (input) => {
       const url = String(input)
-      if (url.endsWith('/v1/connectors/status')) {
+      if (url.endsWith('/v1/v2/cold-index')) {
         statusFetchCount += 1
         return jsonResponse(statusSnapshot)
       }
@@ -303,7 +211,7 @@ test('Web Regression: SettingsDialog gates /v1/connectors/status when closed and
   })
 
   const notifications = createConversationNotifications(() => {})
-  // 1. When SettingsDialog is mounted in App with open={false}, it must NOT fire background /v1/connectors/status requests!
+  // 1. A closed dialog must not load cold-index capacity.
   const closedClient = new QueryClient()
   const closedHtml = renderToStaticMarkup(
     createElement(
@@ -325,7 +233,7 @@ test('Web Regression: SettingsDialog gates /v1/connectors/status when closed and
       }),
     ),
   )
-  assert.equal(statusFetchCount, 0, 'Closed SettingsDialog must never fetch /v1/connectors/status in background')
+  assert.equal(statusFetchCount, 0, 'Closed SettingsDialog must never fetch cold-index capacity in background')
   assert.doesNotMatch(closedHtml, /connectors-settings-panel/)
 
   // 2. Direct render of parent <SettingsDialog open={true} activeTab="connectors" ... /> resolves 'connectors' tab and renders panel

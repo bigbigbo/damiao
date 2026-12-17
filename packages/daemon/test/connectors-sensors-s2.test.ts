@@ -7,11 +7,9 @@ import { fileURLToPath } from 'node:url'
 import {
   CapabilitiesSnapshot,
   ClientRequestId,
-  ConnectorsConfig,
-  ConnectorsStatusSnapshot,
+  ColdIndexSnapshot,
   ConnectorsV2ListPayload,
   ConnectorStatusSnapshot,
-  ConnectorSyncRunResult,
   NotFoundError,
   SensorRunResultPayload,
   SensorsListPayload,
@@ -34,9 +32,10 @@ import {
   collectEnabledConnectorBrainTools,
   connectorRegistryFilePath,
   connectorsConfigPath,
+  createConnectorSensorPresets,
   createMcpConnectorRegistration,
   readRawConnectorsConfig,
-  registerBuiltinConnectorsAndSensors,
+  type PresetCatalogOptions,
   searchAmbientFragments,
   syncMcpJsonToRegistry,
   validateHttpBaseUrl,
@@ -53,6 +52,14 @@ import { DaemonConfig } from '../src/platform/config.js'
 import { SqliteStore } from '../src/platform/sqlite-store.js'
 
 const MCP_FIXTURE_SCRIPT = fileURLToPath(new URL('./fixtures/mcp-stdio-fixture.mjs', import.meta.url))
+
+function registerBuiltinConnectorsAndSensors(
+  registry: ConnectorRegistry, sensorRuntime: SensorRuntime, options: PresetCatalogOptions,
+) {
+  const presets = createConnectorSensorPresets({ ...options, sensorRuntime })
+  for (const connector of presets.connectors) registry.register(connector)
+  for (const sensor of presets.sensors) sensorRuntime.register(sensor)
+}
 
 async function makeTempDir(context: TestContext, prefix = 'damiao-cs-s2-'): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
@@ -692,7 +699,7 @@ test('Slice 2 V2 HTTP APIs + Startup Legacy Migration (ignoring archived) + Brai
   assert.equal(sensorsList.maxFragments, 4321)
   assert.deepEqual(
     sensorsList.items.map((s) => s.descriptor.id).sort(),
-    ['fs-watch', 'github-prs', 'jira-assigned', 'slack-mentions'],
+    ['github-prs', 'jira-assigned', 'slack-mentions'],
   )
 
   // 5. PATCH /v1/sensors/:id updates interval and config
@@ -945,7 +952,7 @@ test('Review Regression B1: MCP env & headers secret maps are redacted in V2 API
   assert.equal(JSON.stringify(probedNotion).includes('new_val_123'), false)
 })
 
-test('Review Regression I1 + I2: V2 is Single Source of Truth (legacy PUT never clobbers V2 creds; legacy status/sync share SensorRuntime cursor with zero duplication)', async (context) => {
+test('A preset sensor uses one persisted cursor and updating another preset preserves its credentials', async (context) => {
   let issueStatus = 'In Progress'
   const mockFetch: typeof fetch = async (input) => {
     const url = String(input)
@@ -975,7 +982,7 @@ test('Review Regression I1 + I2: V2 is Single Source of Truth (legacy PUT never 
 
   // I1: Enable Jira + set apiToken via V2 PATCH
   const jiraV2Token = ['fixture', 'jira', 'v2'].join('-')
-  await app.api<ConnectorStatusSnapshot>('/v2/connectors/jira', 200, {
+  const jira = await app.api<ConnectorStatusSnapshot>('/v2/connectors/jira', 200, {
     method: 'PATCH',
     body: {
       enabled: true,
@@ -994,59 +1001,39 @@ test('Review Regression I1 + I2: V2 is Single Source of Truth (legacy PUT never 
     },
   })
 
-  // Legacy GET /v1/connectors/config reflects V2 state with redacted secret
-  const legacyCfg = Schema.decodeUnknownSync(ConnectorsConfig)(
-    await app.api('/connectors/config', 200),
-  )
-  assert.equal(legacyCfg.jira.enabled, true)
-  assert.equal(legacyCfg.jira.hasApiToken, true)
-  assert.equal(legacyCfg.jira.apiToken, REDACTED_SECRET_PLACEHOLDER)
-  assert.equal(JSON.stringify(legacyCfg).includes(jiraV2Token), false)
+  assert.equal(jira.config.enabled, true)
+  assert.equal(jira.config.hasSecrets?.apiToken, true)
+  assert.equal(jira.config.config.apiToken, REDACTED_SECRET_PLACEHOLDER)
+  assert.equal(JSON.stringify(jira).includes(jiraV2Token), false)
 
-  // Legacy PUT /v1/connectors/config touching ONLY Slack must NOT clobber V2 Jira!
-  await app.api('/connectors/config', 200, {
-    method: 'PUT',
-    body: {
-      slack: { channelAllowlist: ['#alerts'] },
-    },
+  await app.api('/sensors/slack-mentions', 200, {
+    method: 'PATCH',
+    body: { config: { channelAllowlist: ['#alerts'] } },
   })
   const rawJiraAfterSlackPut = await app.ambient.connectorRegistry.getRawConfig('jira')
   assert.equal(rawJiraAfterSlackPut.enabled, true)
   assert.equal(rawJiraAfterSlackPut.config.apiToken, jiraV2Token)
   assert.equal(rawJiraAfterSlackPut.config.baseUrl, 'http://jira.sot.test')
 
-  // I2: Run sensor via V2 POST /v1/sensors/jira-assigned/run -> legacy GET /v1/connectors/status updates immediately
-  const v2Run = Schema.decodeUnknownSync(SensorRunResultPayload)(
-    await app.api('/sensors/jira-assigned/run', 200, { method: 'POST', body: {} }),
-  )
+  const run = () => app.api<SensorRunResultPayload>('/sensors/jira-assigned/run', 200, { body: {} })
+  const v2Run = await run()
   assert.equal(v2Run.ok, true)
   assert.equal(v2Run.isBaselineRun, true)
   assert.equal(v2Run.insertedCount, 1)
 
-  const legacyStatusAfterV2 = Schema.decodeUnknownSync(ConnectorsStatusSnapshot)(
-    await app.api('/connectors/status', 200),
-  )
-  const jiraSyncStatus = legacyStatusAfterV2.connectors.find((c) => c.connector === 'jira')!
-  assert.equal(jiraSyncStatus.baselineEstablished, true)
-  assert.ok(jiraSyncStatus.lastSyncedAt)
-  assert.equal(jiraSyncStatus.ingestedCount, 1)
-  assert.equal(jiraSyncStatus.lastError, null)
+  assert.equal(v2Run.status.baselineEstablished, true)
+  assert.ok(v2Run.status.lastSuccessAt)
+  assert.equal(v2Run.status.lastError, null)
 
-  // Legacy POST /v1/connectors/sync shares the exact same SensorRuntime cursor -> 0 duplicate inserts / 0 changes
-  const legacySyncDup = await app.api<ConnectorSyncRunResult>('/connectors/sync', 200, {
-    body: { connector: 'jira' },
-  })
-  assert.equal(legacySyncDup.results[0]?.insertedCount, 0)
-  assert.equal(legacySyncDup.results[0]?.changeCount, 0)
-  assert.equal(legacySyncDup.totalFragments, 1)
+  const duplicate = await run()
+  assert.equal(duplicate.insertedCount, 0)
+  assert.equal(duplicate.changeCount, 0)
+  assert.equal((await app.api<ColdIndexSnapshot>('/v2/cold-index', 200)).totalFragments, 1)
 
-  // Mutate upstream status -> legacy POST /v1/connectors/sync advances shared SensorRuntime cursor + eventCount
   issueStatus = 'Done'
-  const legacySyncDelta = await app.api<ConnectorSyncRunResult>('/connectors/sync', 200, {
-    body: { connector: 'jira' },
-  })
-  assert.equal(legacySyncDelta.results[0]?.changeCount, 1)
-  assert.equal(legacySyncDelta.results[0]?.insertedCount, 1)
+  const delta = await run()
+  assert.equal(delta.changeCount, 1)
+  assert.equal(delta.insertedCount, 1)
 
   const v2Sensors = Schema.decodeUnknownSync(SensorsListPayload)(
     await app.api('/sensors', 200),

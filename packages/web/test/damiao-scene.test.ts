@@ -9,7 +9,6 @@ import {
   DAMIAO_SCENES,
   deriveDamiaoScene,
   extractStreamingStepLabel,
-  formatRelativePatrolAge,
 } from '../src/services/damiaoScene.js'
 import { mountDom } from './workspace-dom.js'
 
@@ -30,7 +29,6 @@ function isoSecondsAgo(secondsAgo: number): string {
 function emptyLiveActivity(overrides: Partial<LiveActivitySnapshot> = {}): LiveActivitySnapshot {
   return {
     activeWatches: [],
-    recentPatrol: null,
     runningSchedules: [],
     proactivePaused: false,
     pendingAttentionCount: 0,
@@ -70,29 +68,12 @@ test('DAMIAO_SCENES defines all 6 scenes with matching video/poster paths and ze
   }
 })
 
-test('formatRelativePatrolAge formats Chinese relative durations cleanly', () => {
-  assert.equal(formatRelativePatrolAge(isoSecondsAgo(0), NOW_MS), '刚刚')
-  assert.equal(formatRelativePatrolAge(isoSecondsAgo(59), NOW_MS), '刚刚')
-  assert.equal(formatRelativePatrolAge(isoSecondsAgo(60), NOW_MS), '1 分钟前')
-  assert.equal(formatRelativePatrolAge(isoSecondsAgo(180), NOW_MS), '3 分钟前')
-  assert.equal(formatRelativePatrolAge(isoSecondsAgo(3_600), NOW_MS), '1 小时前')
-  assert.equal(formatRelativePatrolAge(isoSecondsAgo(86_400 * 2), NOW_MS), '2 天前')
-  assert.equal(formatRelativePatrolAge('not-a-timestamp', NOW_MS), '刚刚')
-  assert.equal(formatRelativePatrolAge(new Date(NOW_MS + 10_000).toISOString(), NOW_MS), '刚刚')
-})
-
 test('priority 1: working wins over alert, patrolling, watching, and paused', () => {
   const fullBusy = emptyLiveActivity({
     pendingAttentionCount: 2,
     proactivePaused: true,
     runningSchedules: [{ id: 'sch-1', title: '日报检查', startedAt: isoSecondsAgo(5) }],
     activeWatches: [{ watchId: 'w-1', goal: '跑完测试', targets: ['codex'], updatedAt: isoSecondsAgo(10) }],
-    recentPatrol: {
-      id: 'p-1',
-      decision: 'deliver',
-      summary: 'PR #42 有新评审',
-      createdAt: isoSecondsAgo(5),
-    },
   })
 
   const withStep = deriveDamiaoScene({
@@ -128,12 +109,6 @@ test('disconnected resting mood overrides stale cached telemetry so subtitle sho
     pendingAttentionCount: 2,
     activeWatches: [{ watchId: 'w-1', goal: '跑测试', targets: ['agent-1'], updatedAt: isoSecondsAgo(10) }],
     runningSchedules: [{ id: 'sch-1', title: '晨间巡检', startedAt: isoSecondsAgo(10) }],
-    recentPatrol: {
-      id: 'p-1',
-      decision: 'deliver',
-      summary: '旧通知',
-      createdAt: isoSecondsAgo(10),
-    },
   })
 
   const disconnected = deriveDamiaoScene({
@@ -167,7 +142,7 @@ test('worker attention takes precedence over an active Watch and the subtitle co
   assert.equal(cleared.id, 'watching')
 })
 
-test('priority 2: alert triggers on pending decisions, fresh delivered patrol (<=90s), or unread messages', () => {
+test('priority 2: alert triggers on pending decisions or unread messages', () => {
   const pendingDecision = deriveDamiaoScene({
     mood: 'idle',
     liveActivity: emptyLiveActivity({
@@ -179,21 +154,6 @@ test('priority 2: alert triggers on pending decisions, fresh delivered patrol (<
   assert.equal(pendingDecision.id, 'alert')
   assert.equal(pendingDecision.subtitle, '有 2 项待你拍板')
 
-  const freshDeliver = deriveDamiaoScene({
-    mood: 'idle',
-    liveActivity: emptyLiveActivity({
-      recentPatrol: {
-        id: 'p-deliver',
-        decision: 'deliver',
-        summary: 'PR #88 合并冲突',
-        createdAt: isoSecondsAgo(85),
-      },
-    }),
-    nowMs: NOW_MS,
-  })
-  assert.equal(freshDeliver.id, 'alert')
-  assert.equal(freshDeliver.subtitle, 'PR #88 合并冲突')
-
   const unreadOnly = deriveDamiaoScene({
     mood: 'idle',
     liveActivity: emptyLiveActivity({ proactivePaused: true }),
@@ -204,7 +164,7 @@ test('priority 2: alert triggers on pending decisions, fresh delivered patrol (<
   assert.equal(unreadOnly.subtitle, '有 3 条未读消息')
 })
 
-test('priority 3: patrolling triggers on running schedules or recent patrol within 35s', () => {
+test('priority 3: patrolling triggers on running schedules', () => {
   const bySchedule = deriveDamiaoScene({
     mood: 'idle',
     liveActivity: emptyLiveActivity({
@@ -216,20 +176,6 @@ test('priority 3: patrolling triggers on running schedules or recent patrol with
   assert.equal(bySchedule.id, 'patrolling')
   assert.equal(bySchedule.subtitle, '定时任务：拉取线上告警')
 
-  const byFreshPatrol = deriveDamiaoScene({
-    mood: 'idle',
-    liveActivity: emptyLiveActivity({
-      recentPatrol: {
-        id: 'p-skip',
-        decision: 'checked',
-        summary: '巡逻扫过 3 条动态，暂无需打扰',
-        createdAt: isoSecondsAgo(20),
-      },
-    }),
-    nowMs: NOW_MS,
-  })
-  assert.equal(byFreshPatrol.id, 'patrolling')
-  assert.equal(byFreshPatrol.subtitle, '巡逻扫过 3 条动态，暂无需打扰')
 })
 
 test('priority 4: watching triggers on active watches and formats count and goal', () => {
@@ -302,48 +248,6 @@ test('priority 5: sleeping triggers on proactivePaused', () => {
   assert.equal(paused.subtitle, '静音休眠中')
 })
 
-test('priority 6: idle fallback and stale patrol aging out cleanly', () => {
-  const plainIdle = deriveDamiaoScene({
-    mood: 'idle',
-    liveActivity: null,
-    nowMs: NOW_MS,
-  })
-  assert.equal(plainIdle.id, 'idle')
-  assert.equal(plainIdle.subtitle, '桌边待命')
-
-  // Delivered patrol older than 90s ages out of alert & patrolling to idle
-  const staleDeliver = deriveDamiaoScene({
-    mood: 'idle',
-    liveActivity: emptyLiveActivity({
-      recentPatrol: {
-        id: 'p-old-deliver',
-        decision: 'deliver',
-        summary: '旧发现',
-        createdAt: isoSecondsAgo(180),
-      },
-    }),
-    nowMs: NOW_MS,
-  })
-  assert.equal(staleDeliver.id, 'idle')
-  assert.equal(staleDeliver.subtitle, '上次巡逻 3 分钟前')
-
-  // Non-deliver patrol older than 35s ages out of patrolling to idle
-  const staleSkip = deriveDamiaoScene({
-    mood: 'idle',
-    liveActivity: emptyLiveActivity({
-      recentPatrol: {
-        id: 'p-old-skip',
-        decision: 'checked',
-        summary: '无变化',
-        createdAt: isoSecondsAgo(40),
-      },
-    }),
-    nowMs: NOW_MS,
-  })
-  assert.equal(staleSkip.id, 'idle')
-  assert.equal(staleSkip.subtitle, '上次巡逻 刚刚')
-})
-
 test('extractStreamingStepLabel uses active running step, otherwise current phase (never stale finished tool)', () => {
   assert.equal(extractStreamingStepLabel([]), null)
   assert.equal(
@@ -392,7 +296,8 @@ test('extractStreamingStepLabel uses active running step, otherwise current phas
 })
 
 test('shouldInvalidateLiveActivity and applySseEvent invalidate liveActivity only for real daemon prefixes', async () => {
-  assert.equal(shouldInvalidateLiveActivity('attention.updated'), true)
+  assert.equal(shouldInvalidateLiveActivity('proactive.changed'), true)
+  assert.equal(shouldInvalidateLiveActivity('attention.updated'), false)
   assert.equal(shouldInvalidateLiveActivity('decision.created'), true)
   assert.equal(shouldInvalidateLiveActivity('schedule.updated'), true)
   assert.equal(shouldInvalidateLiveActivity('message.created'), false)
@@ -419,7 +324,7 @@ test('shouldInvalidateLiveActivity and applySseEvent invalidate liveActivity onl
   assert.ok(invalidatedKeys.some((key) => JSON.stringify(key) === JSON.stringify(queryKeys.liveActivity)))
 })
 
-test('DamiaoLiveDesk renders live telemetry, opens the ledger in both states, and retains patrol and fallback', async (context) => {
+test('DamiaoLiveDesk renders live telemetry and opens Focus in both states, with an image fallback', async (context) => {
   const dom = mountDom()
   installMatchMedia(dom.window as unknown as Window, {
     '(prefers-reduced-motion: reduce)': false,
@@ -435,7 +340,7 @@ test('DamiaoLiveDesk renders live telemetry, opens the ledger in both states, an
     dom.restore()
   })
 
-  let openedLedger = 0
+  let openedFocus = 0
 
   await act(() => {
     root.render(
@@ -445,7 +350,7 @@ test('DamiaoLiveDesk renders live telemetry, opens the ledger in both states, an
         liveActivity: emptyLiveActivity({
           activeWatches: [{ watchId: 'w-1', goal: '写测试', targets: ['agent-1'], updatedAt: isoSecondsAgo(10) }],
         }),
-        onOpenLedger: () => { openedLedger += 1 },
+        onOpenFocus: () => { openedFocus += 1 },
       }),
     )
   })
@@ -467,10 +372,10 @@ test('DamiaoLiveDesk renders live telemetry, opens the ledger in both states, an
   await act(() => {
     trigger.click()
   })
-  assert.equal(openedLedger, 1)
+  assert.equal(openedFocus, 1)
   assert.equal(trigger.textContent?.trim(), '')
-  assert.equal(trigger.getAttribute('aria-label'), '打开值班底账')
-  assert.equal(trigger.getAttribute('title'), '打开值班底账')
+  assert.equal(trigger.getAttribute('aria-label'), '打开在跟的事')
+  assert.equal(trigger.getAttribute('title'), '打开在跟的事')
 
   // Missing poster falls back cleanly to Damiao app icon without broken img
   const poster = dom.window.document.querySelector('img[src="/damiao-scenes/watching.gif"]')!
@@ -489,17 +394,17 @@ test('DamiaoLiveDesk renders live telemetry, opens the ledger in both states, an
         mood: 'idle',
         collapsed: true,
         unreadTotal: 2,
-        onOpenLedger: () => { openedLedger += 1 },
+        onOpenFocus: () => { openedFocus += 1 },
       }),
     )
   })
   assert.ok(dom.window.document.querySelector('[data-testid="damiao-live-desk"]'))
   const badge = dom.window.document.querySelector('[data-testid="damiao-collapsed-badge"]') as HTMLButtonElement
   assert.ok(badge)
-  assert.equal(badge.getAttribute('aria-label'), '打开值班底账')
+  assert.equal(badge.getAttribute('aria-label'), '打开在跟的事')
   assert.equal(badge.querySelector('[data-unread]'), null)
   await act(() => { badge.click() })
-  assert.equal(openedLedger, 2)
+  assert.equal(openedFocus, 2)
   assert.equal(dom.window.document.querySelector('[data-testid="damiao-inbound-badge"]'), null)
   await act(() => root.render(h(DamiaoLiveDesk, {
     mood: 'idle', liveActivity: emptyLiveActivity({ needsAttentionCount: 3 }),

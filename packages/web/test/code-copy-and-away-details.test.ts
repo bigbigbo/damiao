@@ -71,11 +71,11 @@ test('MarkdownContent renders a copy button on fenced code blocks (including tex
   assert.equal(copyButtons[1]!.dataset.copyStatus, 'copied')
 })
 
-test('FocusView away updates wrap cleanly without duplicating prefix headlines and expand to show full details', async (context) => {
+test('mini-app briefings disclose the full source summary', async (context) => {
   const { window, restore } = mountDom()
   const { act, createElement } = await import('react')
   const { createRoot } = await import('react-dom/client')
-  const { FocusView } = await import('../src/components/FocusView.js')
+  const { MiniAppBrief } = await import('../src/components/FocusView.js')
   const root = createRoot(window.document.getElementById('root')!)
 
   context.after(async () => {
@@ -87,19 +87,18 @@ test('FocusView away updates wrap cleanly without duplicating prefix headlines a
   const brief: BriefingItem[] = [
     {
       count: 4,
-      category: 'proactive_shelved',
+      category: 'mini_app',
       headline: `${fullSummary.slice(0, 36)}…`,
       summaryText: `${fullSummary.slice(0, 80)}…`,
       threadId: null,
-      appId: null,
+      appId: 'notes',
       latest: {
         seq: EventSeq.make(101),
-        type: 'proactive.shelved',
-        entityId: 'F-02',
+        type: 'app.briefing',
+        entityId: 'notes',
         version: 1,
         createdAt: '2026-11-30T06:20:00.000Z',
         summary: {
-          focusId: 'F-02',
           headline: fullSummary,
           summary: fullSummary,
         },
@@ -107,22 +106,10 @@ test('FocusView away updates wrap cleanly without duplicating prefix headlines a
     },
   ]
 
-  await act(() => root.render(createElement(FocusView, {
-    brief, onOpenThread: () => {},
-  })))
-
-  const briefRow = window.document.querySelector('[data-testid="focus-away-brief-101"]')!
-  assert.ok(briefRow)
-  // Full unclipped summary appears once (not duplicated alongside a clipped prefix headline)
-  assert.equal(briefRow.textContent?.split('DEMO-14 已于 14:20').length, 2)
-  assert.match(briefRow.textContent ?? '', /这里附上超长补充说明确保展开后全部完整呈现/)
-  assert.equal(window.document.querySelector('[data-testid="focus-away-detail-101"]'), null)
-
-  // Click to expand brief item details
-  const toggleBtn = window.document.querySelector<HTMLButtonElement>('[data-testid="focus-away-toggle-101"]')!
-  await act(async () => { toggleBtn.click() })
-  const detail = window.document.querySelector('[data-testid="focus-away-detail-101"]')!
-  assert.ok(detail)
-  assert.match(detail.textContent ?? '', /关联项：F-02/)
-  assert.match(detail.textContent ?? '', /合并次数：4 次/)
+  await act(() => root.render(createElement(MiniAppBrief, { brief })))
+  const detail = window.document.querySelector('details')!
+  assert.equal(detail.open, false)
+  await act(() => detail.querySelector('summary')!.click())
+  assert.equal(detail.open, true)
+  assert.equal(detail.querySelector('p')?.textContent, fullSummary)
 })

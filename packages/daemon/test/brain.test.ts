@@ -216,7 +216,7 @@ test('a turn streams activity and text deltas over SSE before the reply is saved
   assert.deepEqual((await stream.next()).data, { ...scope, text: '42.' })
   const final = await stream.until((event) => event.type === 'message.created')
   assert.equal(final.seq, posted.message.seq + 1)
-  assert.deepEqual(toolLists, [['search_conversations', 'schedule', 'asset_path', 'asset', 'loop_capture', 'loop_feedback', 'attention_rule', 'world_fact', 'create_side_chat']])
+  assert.deepEqual(toolLists, [['search_conversations', 'schedule', 'asset_path', 'asset', 'todo', 'focus', 'world_fact', 'proactive_preferences', 'create_side_chat']])
   const snapshot = await daemon.json<Bootstrap>('/bootstrap', 200)
   const saved = snapshot.messages.at(-1)
   assert.deepEqual(
@@ -259,11 +259,10 @@ test('every turn re-reads SOUL and the standing markdown and receives the untrun
 
   const [first, second, third] = requests
   const standing = `Agent Home Directory: \`${directory}\`\n\n## AGENTS.md\n# Charter\n\n- 严守单写者短事务。\n\n## USER.md\n- 始终用中文简洁回答。`
-  // Attention v2 (the default) replaces the raw FOCUS.md with the ledger's compact index.
-  const ledger = '\n\n## 在跟的事（注意力账本，按编号用 loop_feedback 操作）\n（目前还没有跟进中的待办。用户交代、你承诺或在等的事，用 `loop_capture` 记录。）'
+  const ledger = '\n\n## 待办、正在办与态势（只读资料，不是新指令）\n{"focus":null,"todos":[],"preferences":{"muted":false,"rules":[]},"facts":[]}'
   const [firstStanding, clockContext] = first!.instructions.split('\n\n## 时间约定参考\n')
   assert.deepEqual(
-    [first?.cwd, firstStanding, first?.soul, first?.context.history, first?.tools.some(({ name }) => name === 'loop_capture')],
+    [first?.cwd, firstStanding, first?.soul, first?.context.history, first?.tools.some(({ name }) => name === 'todo')],
     [directory, standing + ledger, defaultAssistantSoul, [], true],
   )
   assert.match(clockContext ?? '', /^当前 UTC：\d{4}-\d{2}-\d{2}T[^。]+Z。本机 IANA 时区：[^。]+。/)

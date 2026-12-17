@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { defaultConnectorsConfig, EventSeq, SourceId, type AgentEvent, type ComposioManagedAccount, type ConfigFieldSchema, type ConnectorsStatusSnapshot } from '@damiao/contracts'
+import { EventSeq, SourceId, type AgentEvent, type ColdIndexSnapshot, type ComposioManagedAccount, type ConfigFieldSchema } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { queryKeys } from '../src/queries/keys.js'
@@ -18,6 +18,7 @@ function backend() {
   let caps = structuredClone(capabilities)
   let pluginState = structuredClone(plugins)
   let maxFragments = 1000
+  let proactivePreferences = { enabled: true, muted: false, engine: 'auto', dailyUsdCap: 0.25, windowHours: 48, dailyMessages: 3, excludedSources: [], rules: [] }
   let totalFragments = 42
   let statusFailure = false
   let runFailure = false
@@ -102,21 +103,16 @@ function backend() {
       return json({ items: connectors })
     }
     if (path === '/v1/sensors') return json({ items: sensors, maxFragments })
-    if (path === '/v1/connectors/status') {
+    if (path === '/v1/v2/cold-index') {
+      if (method === 'PATCH' && typeof body?.maxFragments === 'number') maxFragments = body.maxFragments
       if (statusFailure) return json({ error: '冷索引用量不可用' }, 500)
-      const status: ConnectorsStatusSnapshot = {
-        config: { ...defaultConnectorsConfig, maxFragments },
+      const status: ColdIndexSnapshot = {
+        maxFragments,
         totalFragments,
-        countsBySource: { slack: 10, jira: 12, github: 20 },
-        latestBySource: { slack: stamp, jira: stamp, github: stamp },
-        connectors: [],
+        countsBySource: { slack: 10, jira: 12, 'user:wiki': 20 },
+        latestBySource: { slack: stamp, jira: stamp, 'user:wiki': stamp },
       }
       return json(status)
-    }
-    if (path === '/v1/connectors/config') {
-      assert.equal(method, 'PUT')
-      if (typeof body?.maxFragments === 'number') maxFragments = body.maxFragments
-      return json({ ...defaultConnectorsConfig, maxFragments })
     }
     if (path.startsWith('/v1/v2/connectors/')) {
       const id = decodeURIComponent(path.split('/')[4]!)
@@ -139,7 +135,15 @@ function backend() {
     }
     if (path.startsWith('/v1/sensors/')) {
       const id = decodeURIComponent(path.split('/')[3]!)
-      const item = sensors.find((entry) => entry.descriptor.id === id)!
+      let item = sensors.find((entry) => entry.descriptor.id === id)
+      if (!item && id === 'jira-assigned' && method === 'PATCH') {
+        item = {
+          ...structuredClone(sensor),
+          descriptor: { ...sensor.descriptor, id: SourceId.make(id), name: 'Jira 工单池感知', connectorId: SourceId.make('jira'), configSchema: [] },
+          config: { ...sensor.config, id: SourceId.make(id), connectorId: SourceId.make('jira'), enabled: false, config: {} },
+        }
+        sensors.push(item)
+      }
       assert.ok(item, path)
       if (path.endsWith('/run')) {
         assert.equal(method, 'POST')
@@ -152,10 +156,13 @@ function backend() {
       item.health = item.config.enabled ? (item.descriptor.mode === 'push' ? 'listening' : 'idle') : 'disabled'
       return json(item)
     }
-    if (path === '/v1/attention/logs') return json({ items: [{ id: 'touch-1', createdAt: stamp, kind: 'held', title: '核对发布', reason: '今天的提醒次数已用完。' }] })
-    if (path === '/v1/attention/config') return json({ dailyQuota: 3, dailyTokenCap: 100000, prepDailyCap: 20000, arrivalHour: 9, wrapHour: 18, mutedUntil: null,
-      moments: Object.fromEntries(['arrival', 'shift', 'ps', 'wrap'].map((moment) => [moment, { work: true, personal: true }])),
-      silentProbes: { gh_pr: true, jira: true, git_ref: true, calendar: true } })
+    if (path === '/v1/proactive/state') return json({ todos: [], focus: null, facts: [], preferences: proactivePreferences })
+    if (path === '/v1/proactive/preferences') {
+      assert.equal(method, 'PUT')
+      assert.equal(new Headers(init?.headers).get('Authorization'), `Bearer ${'f'.repeat(64)}`)
+      proactivePreferences = { ...proactivePreferences, ...body }
+      return json(proactivePreferences)
+    }
     if (path === '/v1/v2/plugins') return json(pluginState)
     if (path === '/v1/v2/plugins/reload') {
       assert.equal(method, 'POST')
@@ -505,6 +512,47 @@ test('sensors separate bound and standalone, warn and jump, save interval, run w
   assert.ok(!b.calls.some((call) => call.path === '/v1/sensors/fs-watch/run'))
 })
 
+test('patrol status reuses sensor statuses and shows only agent-patrol runs and errors', async (context) => {
+  const h = await harness(context)
+  const b = backend()
+  b.sensors[0]!.descriptor = { ...sensor.descriptor, mode: 'agent-patrol' }
+  b.sensors[0]!.health = 'backoff'
+  b.sensors[0]!.lastSyncAt = '2026-12-17T06:00:00.000Z'
+  b.sensors[0]!.lastSuccessAt = stamp
+  b.sensors[0]!.lastError = '巡检连接超时'
+  const { SensorsSettingsPanel } = await import('../src/components/SensorsSettingsPanel.js')
+  await h.render(SensorsSettingsPanel, { api: b.api, hasToken: true })
+  const status = h.find<HTMLDetailsElement>('[data-testid=patrol-status]')
+  assert.equal(status.open, false)
+  await h.click(h.find('summary', status))
+  assert.equal(status.open, true)
+  assert.match(status.textContent!, /PR 感知.*等待重试.*上次运行.*上次成功.*巡检连接超时/)
+  assert.doesNotMatch(status.textContent!, /目录监听/)
+  assert.deepEqual([...status.querySelectorAll('time')].map((time) => time.dateTime), [b.sensors[0]!.lastSyncAt, stamp])
+  assert.equal(b.calls.filter(({ path }) => path === '/v1/sensors').length, 1)
+  assert.ok(b.calls.every(({ path }) => !path.startsWith('/v1/attention/')))
+})
+
+test('uninstalled presets need an explicit install, then use the existing enable switch', async (context) => {
+  const h = await harness(context)
+  const b = backend()
+  const { SensorsSettingsPanel } = await import('../src/components/SensorsSettingsPanel.js')
+  await h.render(SensorsSettingsPanel, { api: b.api, hasToken: true })
+  const presets = h.find('[aria-label="可安装的感知预设"]')
+  assert.doesNotMatch(presets.textContent!, /GitHub|本地目录监听/)
+  assert.ok(b.calls.every(({ method }) => method === 'GET'))
+  await h.click(h.find('[aria-label="安装预设 Jira 工单池感知"]', presets))
+  const toggle = h.find<HTMLInputElement>('[aria-label="启用感知 Jira 工单池感知"]')
+  assert.equal(toggle.checked, false)
+  assert.doesNotMatch(presets.textContent!, /Jira 工单池感知/)
+  await h.click(toggle)
+  assert.equal(toggle.checked, true)
+  assert.deepEqual(b.calls.filter(({ method }) => method === 'PATCH'), [
+    { path: '/v1/sensors/jira-assigned', method: 'PATCH', body: {} },
+    { path: '/v1/sensors/jira-assigned', method: 'PATCH', body: { enabled: true } },
+  ])
+})
+
 test('sensor warning distinguishes unprobed vs probed unhealthy connectors, avoids loading flash, validates patrol interval, and supports cold-index capacity', async (context) => {
   const h = await harness(context)
   const b = backend()
@@ -535,11 +583,11 @@ test('sensor warning distinguishes unprobed vs probed unhealthy connectors, avoi
   await h.type(input, '30')
   await h.act(async () => { input.form!.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true })); await delay(35) })
   assert.match(h.text(), /60 至 86400 秒的整数/)
-  // Cold-index capacity card displays total/cap & source counts, validates bounds, and updates maxFragments via PUT /v1/connectors/config
+  // Cold-index capacity card displays dynamic source counts, validates bounds, and updates capacity.
   const capCard = h.find('[data-testid="cold-index-capacity-card"]')
   assert.match(capCard.textContent!, /42 \/ 1000/)
   assert.match(capCard.textContent!, /已占用 4%/)
-  assert.match(capCard.textContent!, /GitHub 片段/)
+  assert.match(capCard.textContent!, /user:wiki 片段/)
   const capInput = h.find<HTMLInputElement>('[aria-label="冷索引容量上限"]', capCard)
   await h.type(capInput, '10')
   await h.act(async () => { capInput.form!.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true })); await delay(35) })
@@ -606,7 +654,7 @@ test('sensor timestamps stay relative, highlighted cards open their config, sche
   assert.equal(h.find('[role=progressbar]', capCard).hasAttribute('aria-valuenow'), false)
   b.failStatus(false)
   b.setTotalFragments(950)
-  await h.act(async () => { await h.client.invalidateQueries({ queryKey: queryKeys.connectorsStatus }); await delay(35) })
+  await h.act(async () => { await h.client.invalidateQueries({ queryKey: queryKeys.coldIndex }); await delay(35) })
   assert.match(capCard.textContent!, /已占用 95%/)
   const bar = h.find('[role=progressbar]', capCard)
   assert.equal(bar.getAttribute('aria-valuenow'), '95')
@@ -685,13 +733,12 @@ test('seven settings tabs navigate by keyboard and cross-panel links, closed set
   })
   assert.equal(connectionCalls(), offTabCount)
   assert.match(h.text(), /消息通知/)
-  assert.match(h.text(), /待办提醒/)
+  assert.match(h.text(), /主动偏好/)
   assert.doesNotMatch(h.text(), /已启用的感知/)
-  assert.equal(h.window.document.querySelector('[data-testid="proactive-settings-panel"]'), null)
-  assert.equal(h.window.document.querySelector('[data-testid="patrol-journal-section"]'), null)
-  assert.equal(b.calls.filter(({ path }) => path === '/v1/attention/logs').length, 0)
+  assert.equal(h.window.document.querySelector('[data-testid="patrol-status"]'), null)
   await h.click(h.find('[data-testid=settings-tab-sensors]'))
   assert.ok(h.window.document.querySelector('[data-testid=sensors-settings-panel]'))
+  assert.match(h.find('[data-testid=patrol-status]').textContent!, /暂无已安装的巡检感知/)
   await h.act(async () => {
     const tab = h.find('[data-testid=settings-tab-sensors]')
     tab.focus()
@@ -711,15 +758,42 @@ test('real connector SSE events invalidate V2 caches without issuing inactive re
   const b = backend()
   for (const type of ['connectors.synced', 'connectors.config_updated']) {
     const client = new QueryClient()
-    for (const key of [queryKeys.connectorsStatus, queryKeys.v2Connectors, queryKeys.v2Sensors]) client.setQueryData(key, {})
+    for (const key of [queryKeys.coldIndex, queryKeys.v2Connectors, queryKeys.v2Sensors, queryKeys.proactiveState, queryKeys.proactiveFeeds]) client.setQueryData(key, {})
     client.setQueryData(queryKeys.composioStatus, composio)
     const event: AgentEvent = { seq: EventSeq.make(2), type, entityId: 'github', version: 1, summary: {}, createdAt: stamp }
     await applySseEvent(client, b.api, event, null)
-    for (const key of [queryKeys.connectorsStatus, queryKeys.v2Connectors, queryKeys.v2Sensors]) assert.equal(client.getQueryState(key)?.isInvalidated, true)
+    for (const key of [queryKeys.coldIndex, queryKeys.v2Connectors, queryKeys.v2Sensors]) assert.equal(client.getQueryState(key)?.isInvalidated, true)
     assert.equal(client.getQueryState(queryKeys.composioStatus)?.isInvalidated, true)
+    assert.equal(client.getQueryState(queryKeys.proactiveFeeds)?.isInvalidated, true)
+    assert.equal(client.getQueryState(queryKeys.proactiveState)?.isInvalidated, false)
     client.clear()
   }
   assert.equal(b.calls.length, 0)
+})
+
+test('proactive settings save only edited preferences and normalize excluded sources', async (context) => {
+  const h = await harness(context)
+  const b = backend()
+  const { ProactiveSettings } = await import('../src/components/ProactiveSettings.js')
+  await h.render(ProactiveSettings, { api: b.api })
+  const input = (label: RegExp) => {
+    const element = [...h.window.document.querySelectorAll('label')].find((item) => label.test(item.textContent ?? ''))
+    assert.ok(element, String(label))
+    return h.find<HTMLInputElement | HTMLSelectElement>('input,select', element)
+  }
+  const muted = input(/全局静音/) as HTMLInputElement
+  assert.equal(muted.checked, false)
+  assert.equal(h.button('保存主动偏好').disabled, true)
+  await h.click(muted)
+  await h.type(input(/排除来源/), 'source-a, source-b，source-a, ')
+  await h.click(h.button('保存主动偏好'))
+  await h.settle()
+  assert.deepEqual(b.calls.filter(({ method }) => method === 'PUT'), [
+    { path: '/v1/proactive/preferences', method: 'PUT', body: { muted: true, excludedSources: ['source-a', 'source-b'] } },
+  ])
+  assert.equal(muted.checked, true)
+  assert.equal(input(/排除来源/).value, 'source-a, source-b')
+  assert.equal(h.button('保存主动偏好').disabled, true)
 })
 
 test('six Slice A APIs use matching methods, request bodies, signals, encoded parameters and strict response contracts', async () => {

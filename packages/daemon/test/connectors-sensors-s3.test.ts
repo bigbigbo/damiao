@@ -882,6 +882,10 @@ test('parseAgentPatrolOutput and daemon brainLayer wiring handle NO_CHANGE senti
       infer: (req) =>
         Effect.sync(() => {
           capturedRequests.push(req)
+          if (capturedRequests.length === 3) {
+            const effective = req.tokenBudget ?? 0
+            req.onUsage?.({ input: effective, output: 0, cacheRead: 0, cacheWrite: 0, total: effective, effective })
+          }
           return mockReply
         }),
     }),
@@ -942,7 +946,6 @@ test('parseAgentPatrolOutput and daemon brainLayer wiring handle NO_CHANGE senti
     content: 'CI 流水线 main 分支在最近一次构建中失败。',
   })
 
-  await app.api('/attention/config', 200, { method: 'PUT', body: { dailyTokenCap: 0 } })
   const budgetHeld = Schema.decodeUnknownSync(SensorRunResultPayload)(
     await app.api('/sensors/daemon-patrol-test/run', 200, { method: 'POST', body: {} }),
   )
@@ -1343,14 +1346,9 @@ test('Built-in fs-watch standalone push sensor debounces real-time events, filte
 
   const app = await bootSlice3Daemon(context)
 
-  // 1. Verify fs-watch is registered as built-in standalone push sensor, disabled by default
+  // An empty home does not register filesystem watchers. Configuration opts in explicitly.
   const sensors = Schema.decodeUnknownSync(SensorsListPayload)(await app.api('/sensors', 200))
-  const fsWatch = sensors.items.find((item) => item.descriptor.id === FS_WATCH_SENSOR_ID)
-  assert.ok(fsWatch, 'fs-watch must be registered in built-in sensors')
-  assert.equal(fsWatch.descriptor.builtIn, true)
-  assert.equal(fsWatch.descriptor.mode, 'push')
-  assert.equal(fsWatch.descriptor.connectorId, null)
-  assert.equal(fsWatch.config.enabled, false)
+  assert.equal(sensors.items.some((item) => item.descriptor.id === FS_WATCH_SENSOR_ID), false)
 
   // 2. Invalid directory config fails cleanly without crashing
   const invalidUpdate = Schema.decodeUnknownSync(SensorStatusSnapshot)(
@@ -1383,6 +1381,8 @@ test('Built-in fs-watch standalone push sensor debounces real-time events, filte
     }),
   )
   assert.equal(enabledStatus.health, 'listening')
+  assert.equal(enabledStatus.descriptor.builtIn, true)
+  assert.equal(enabledStatus.descriptor.mode, 'push')
 
   // 4. Write ignored files & non-matching extension files + burst-write a matching .md file
   await writeFile(join(watchedDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8')

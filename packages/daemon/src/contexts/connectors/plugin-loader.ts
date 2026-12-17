@@ -14,6 +14,7 @@ import {
 } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
 import type { ConnectorPlugin, ConnectorRegistry } from './registry.js'
+import { bindVerification } from './verification.js'
 import type { SensorPlugin, SensorRuntime } from './sensor-runtime.js'
 import {
   createKeyedAsyncLock,
@@ -142,6 +143,10 @@ function validateConnectorPluginExport(raw: unknown): { ok: true; plugin: Connec
     readOnlyNativeMethods = validated
   }
 
+  const verification = bindVerification(raw.verification)
+  if (raw.verification !== undefined && !verification) {
+    return { ok: false, error: `Connector "${parsedId.value}" has an invalid verification capability.` }
+  }
   const probeFn = raw.probe as ConnectorPlugin['probe']
   const getToolsFn = raw.getTools as ConnectorPlugin['getTools']
   const createReadOnlyClientFn = raw.createReadOnlyClient as ConnectorPlugin['createReadOnlyClient']
@@ -154,6 +159,7 @@ function validateConnectorPluginExport(raw: unknown): { ok: true; plugin: Connec
     description: raw.description.trim(),
     builtIn: false,
     configSchema,
+    ...(verification ? { verification } : {}),
     ...(readOnlyToolAllowlist !== undefined ? { readOnlyToolAllowlist } : {}),
     ...(readOnlyNativeMethods !== undefined ? { readOnlyNativeMethods } : {}),
     probe: (ctx) => probeFn.call(raw, ctx),

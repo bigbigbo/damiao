@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import Database from 'better-sqlite3'
@@ -6,10 +7,11 @@ import {
   ConflictError, EventSeq, NotFoundError, ValidationError, type AgentEvent, type Command,
 } from '@damiao/contracts'
 import { Context, Effect, Layer, Option, PubSub, Stream } from 'effect'
-import { normalizeObjectKey } from '../contexts/attention/importer.js'
 import { migrateLegacyFocusReminders, readLegacyFocusReminders } from '../contexts/schedules/legacy.js'
 import { DaemonConfig } from './config.js'
 import { EventPubSub } from './event-pubsub.js'
+import { migrateProactive } from './migrate-proactive.js'
+import { normalizeObjectKey } from './object-key.js'
 import { safeHttpUrl } from './safe-http-url.js'
 import {
   initialSchema,
@@ -50,7 +52,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 24
+export const SCHEMA_VERSION = 25
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -147,139 +149,132 @@ function importLegacyHerdrWatches(db: Connection, watches: LegacyHerdrWatch[]) {
   }
 }
 
-function openDatabase(path: string, directory: string) {
+async function backupBeforeUpgrade(path: string, directory: string, version: number) {
+  const backups = join(directory, 'migration-backups')
+  mkdirSync(backups, { recursive: true, mode: 0o700 })
+  const info = lstatSync(backups)
+  const uid = process.getuid?.()
+  if (!info.isDirectory() || (info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid)) {
+    throw new Error('Database backup directory must be private and owned by the daemon user')
+  }
+  const target = join(backups, `damiao-v${version}-before-v25-${randomUUID()}.db`)
+  closeSync(openSync(target, 'wx', 0o600))
+  try {
+    // The writer holds BEGIN IMMEDIATE; a second connection can copy its committed snapshot including WAL frames.
+    const source = new Database(path, { readonly: true, fileMustExist: true })
+    try {
+      await source.backup(target)
+    } finally {
+      source.close()
+    }
+    // Keep recovery self-contained even when the source used WAL.
+    const snapshot = new Database(target, { fileMustExist: true })
+    try {
+      if (snapshot.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
+        throw new Error('Database backup could not be made self-contained')
+      }
+    } finally {
+      snapshot.close()
+    }
+  } catch (error) {
+    for (const suffix of ['', '-wal', '-shm', '-journal']) rmSync(target + suffix, { force: true })
+    throw error
+  }
+}
+
+function migrateToV24(db: Connection, directory: string, version: number) {
+  const legacyReminders = [0, 5, 6, 7, 8].includes(version) ? readLegacyFocusReminders(directory) : []
+  if (version === 0) {
+    db.exec(initialSchema)
+    db.exec(migrateV9ToV10Sql)
+    importLegacyHerdrWatches(db, readLegacyHerdrWatches(directory))
+    migrateLegacyFocusReminders(db, legacyReminders)
+  } else if (version <= 7) {
+    const watches = readLegacyHerdrWatches(directory)
+    if (version < 7) preserveConnectorCursorsToDisk(db, directory)
+    if (version === 5) db.exec(migrateV5ToV6Sql)
+    if (version < 7) {
+      db.exec(migrateV6ToV7Sql)
+      seedActivityDaysFromMessages(db)
+    }
+    db.exec(migrateV7ToV8Sql)
+    importLegacyHerdrWatches(db, watches)
+    db.exec(`
+      UPDATE proactive_deferred SET status = 'invalidated'
+      WHERE status = 'queued' AND EXISTS (
+        SELECT 1 FROM json_each(proactive_deferred.fact_ids_json) AS ids
+        JOIN proactive_facts AS facts ON facts.id = ids.value
+        WHERE facts.object_id LIKE 'herdr:watch:%' AND facts.source LIKE 'herdr:%'
+      );
+      UPDATE proactive_facts SET status = 'discarded'
+      WHERE object_id LIKE 'herdr:watch:%' AND source LIKE 'herdr:%'
+        AND status IN ('pending', 'coarse_held', 'waking', 'when_back', 'shelved');
+    `)
+    db.exec(migrateV8ToV9Sql)
+    db.exec(migrateV9ToV10Sql)
+    if (version === 7) db.exec(migrateV10ToV11Sql)
+    migrateLegacyFocusReminders(db, legacyReminders)
+  } else if (version <= 10) {
+    if (version === 8) {
+      db.exec(migrateV8ToV9Sql)
+      migrateLegacyFocusReminders(db, legacyReminders)
+    }
+    if (version <= 9) db.exec(migrateV9ToV10Sql)
+    db.exec(migrateV10ToV11Sql)
+  }
+  if (version <= 11) db.exec(migrateV11ToV12Sql)
+  if (version <= 12) db.exec(migrateV12ToV13Sql)
+  if (version <= 13) db.exec(migrateV13ToV14Sql)
+  if (version <= 14) db.exec(migrateV14ToV15Sql)
+  if (version <= 15) db.exec(migrateV15ToV16Sql)
+  if (version <= 16) db.exec(migrateV16ToV17Sql)
+  if (version <= 17) db.exec(migrateV17ToV18Sql)
+  if (version <= 18) db.exec(migrateV18ToV19Sql)
+  if (version <= 19) {
+    // SQLite has no ADD COLUMN IF NOT EXISTS; keep the version step retryable.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('loops') WHERE name = 'source_url'").get()) {
+      db.exec('ALTER TABLE loops ADD COLUMN source_url TEXT')
+    }
+    db.function('safe_http_url', { deterministic: true }, safeHttpUrl)
+    db.function('source_object_key', { deterministic: true }, (value: unknown) =>
+      typeof value === 'string' ? normalizeObjectKey(value) : null)
+    db.function('sensor_thread_key', { deterministic: true }, (source: string, thread: string) =>
+      `sensor:${encodeURIComponent(source).toLowerCase()}:${encodeURIComponent(thread)}`)
+    db.exec(backfillV20LoopSourceUrlsSql)
+  }
+  if (version <= 20) db.exec(migrateV20ToV21Sql)
+  if (version <= 22) db.exec(version === 22 ? migrateV22ToV23Sql : migrateV21ToV23Sql)
+  if (version < 24 && !db.prepare("SELECT 1 FROM pragma_table_info('loop_continuations') WHERE name = 'budget_waived'").get()) {
+    db.exec('ALTER TABLE loop_continuations ADD COLUMN budget_waived INTEGER NOT NULL DEFAULT 0 CHECK (budget_waived IN (0, 1))')
+  }
+}
+
+async function openDatabase(path: string, directory: string) {
   const db = new Database(path)
   try {
+    if (db.pragma('user_version', { simple: true }) !== SCHEMA_VERSION) {
+      db.pragma('foreign_keys = OFF')
+      db.exec('BEGIN IMMEDIATE')
+      const version = db.pragma('user_version', { simple: true }) as number
+      if (version !== SCHEMA_VERSION) {
+        if (version !== 0 && (version < 5 || version > SCHEMA_VERSION)) {
+          throw new Error(`Unsupported database schema version: ${version}`)
+        }
+        if (version !== 0) await backupBeforeUpgrade(path, directory, version)
+        migrateToV24(db, directory, version)
+        migrateProactive(db)
+        if ((db.pragma('foreign_key_check') as unknown[]).length > 0) {
+          throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
+        }
+        db.pragma(`user_version = ${SCHEMA_VERSION}`)
+      }
+      db.exec('COMMIT')
+    }
     db.pragma('journal_mode = WAL')
-    const version = db.pragma('user_version', { simple: true })
-    const legacyReminders = [0, 5, 6, 7, 8].includes(Number(version)) ? readLegacyFocusReminders(directory) : []
-    const finishContinuationMigration = () => {
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('loop_continuations') WHERE name = 'budget_waived'").get()) {
-        db.exec('ALTER TABLE loop_continuations ADD COLUMN budget_waived INTEGER NOT NULL DEFAULT 0 CHECK (budget_waived IN (0, 1))')
-      }
-      db.pragma(`user_version = ${SCHEMA_VERSION}`)
-    }
-    const finishSearchMigration = () => {
-      db.exec(version === 22 ? migrateV22ToV23Sql : migrateV21ToV23Sql)
-      finishContinuationMigration()
-    }
-    const finishMigration = () => {
-      if (version !== 19) db.exec(migrateV18ToV19Sql)
-      // SQLite has no ADD COLUMN IF NOT EXISTS; keep the version step retryable.
-      if (!db.prepare("SELECT 1 FROM pragma_table_info('loops') WHERE name = 'source_url'").get()) {
-        db.exec('ALTER TABLE loops ADD COLUMN source_url TEXT')
-      }
-      db.function('safe_http_url', { deterministic: true }, safeHttpUrl)
-      db.function('source_object_key', { deterministic: true }, (value: unknown) =>
-        typeof value === 'string' ? normalizeObjectKey(value) : null)
-      db.function('sensor_thread_key', { deterministic: true }, (source: string, thread: string) =>
-        `sensor:${encodeURIComponent(source).toLowerCase()}:${encodeURIComponent(thread)}`)
-      db.exec(backfillV20LoopSourceUrlsSql)
-      db.exec(migrateV20ToV21Sql)
-      const violations = db.pragma('foreign_key_check') as unknown[]
-      if (violations.length) {
-        throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
-      }
-      finishSearchMigration()
-    }
-    if (version !== SCHEMA_VERSION) db.pragma('foreign_keys = OFF')
-    if (version === 0) {
-      const watches = readLegacyHerdrWatches(directory)
-      db.transaction(() => {
-        db.exec(initialSchema)
-        db.exec(migrateV9ToV10Sql)
-        importLegacyHerdrWatches(db, watches)
-        migrateLegacyFocusReminders(db, legacyReminders)
-        db.exec(migrateV11ToV12Sql)
-        db.exec(migrateV12ToV13Sql)
-        db.exec(migrateV13ToV14Sql)
-        db.exec(migrateV14ToV15Sql)
-        db.exec(migrateV15ToV16Sql)
-        db.exec(migrateV16ToV17Sql)
-        db.exec(migrateV17ToV18Sql)
-        finishMigration()
-      }).immediate()
-    } else if (version === 5 || version === 6 || version === 7) {
-      const watches = readLegacyHerdrWatches(directory)
-      if (version < 7) preserveConnectorCursorsToDisk(db, directory)
-      db.transaction(() => {
-        if (version === 5) db.exec(migrateV5ToV6Sql)
-        if (version < 7) {
-          db.exec(migrateV6ToV7Sql)
-          seedActivityDaysFromMessages(db)
-        }
-        db.exec(migrateV7ToV8Sql)
-        importLegacyHerdrWatches(db, watches)
-        db.exec(`
-          UPDATE proactive_deferred SET status = 'invalidated'
-          WHERE status = 'queued' AND EXISTS (
-            SELECT 1 FROM json_each(proactive_deferred.fact_ids_json) AS ids
-            JOIN proactive_facts AS facts ON facts.id = ids.value
-            WHERE facts.object_id LIKE 'herdr:watch:%' AND facts.source LIKE 'herdr:%'
-          );
-          UPDATE proactive_facts SET status = 'discarded'
-          WHERE object_id LIKE 'herdr:watch:%' AND source LIKE 'herdr:%'
-            AND status IN ('pending', 'coarse_held', 'waking', 'when_back', 'shelved');
-        `)
-        db.exec(migrateV8ToV9Sql)
-        db.exec(migrateV9ToV10Sql)
-        if (version === 7) db.exec(migrateV10ToV11Sql)
-        migrateLegacyFocusReminders(db, legacyReminders)
-        db.exec(migrateV11ToV12Sql)
-        db.exec(migrateV12ToV13Sql)
-        db.exec(migrateV13ToV14Sql)
-        db.exec(migrateV14ToV15Sql)
-        db.exec(migrateV15ToV16Sql)
-        db.exec(migrateV16ToV17Sql)
-        db.exec(migrateV17ToV18Sql)
-        finishMigration()
-      }).immediate()
-    } else if (version === 8 || version === 9 || version === 10) {
-      db.transaction(() => {
-        if (version === 8) {
-          db.exec(migrateV8ToV9Sql)
-          migrateLegacyFocusReminders(db, legacyReminders)
-        }
-        if (version <= 9) {
-          db.exec(migrateV9ToV10Sql)
-        }
-        db.exec(migrateV10ToV11Sql)
-        db.exec(migrateV11ToV12Sql)
-        db.exec(migrateV12ToV13Sql)
-        db.exec(migrateV13ToV14Sql)
-        db.exec(migrateV14ToV15Sql)
-        db.exec(migrateV15ToV16Sql)
-        db.exec(migrateV16ToV17Sql)
-        db.exec(migrateV17ToV18Sql)
-        finishMigration()
-      }).immediate()
-    } else if (version === 11 || version === 12 || version === 13 || version === 14 || version === 15 || version === 16 || version === 17) {
-      db.transaction(() => {
-        if (version === 11) db.exec(migrateV11ToV12Sql)
-        if (version <= 12) db.exec(migrateV12ToV13Sql)
-        if (version <= 13) db.exec(migrateV13ToV14Sql)
-        if (version <= 14) db.exec(migrateV14ToV15Sql)
-        if (version <= 15) db.exec(migrateV15ToV16Sql)
-        if (version <= 16) db.exec(migrateV16ToV17Sql)
-        db.exec(migrateV17ToV18Sql)
-        finishMigration()
-      }).immediate()
-    } else if (version === 18 || version === 19) {
-      db.transaction(finishMigration).immediate()
-    } else if (version === 20 || version === 21 || version === 22) {
-      db.transaction(() => {
-        if (db.pragma('user_version', { simple: true }) === SCHEMA_VERSION) return
-        if (version === 20) db.exec(migrateV20ToV21Sql)
-        finishSearchMigration()
-      }).immediate()
-    } else if (version === 23) {
-      db.transaction(finishContinuationMigration).immediate()
-    } else if (version !== SCHEMA_VERSION) {
-      throw new Error(`Unsupported database schema version: ${version}`)
-    }
     db.pragma('foreign_keys = ON')
     return db
   } catch (error) {
+    if (db.inTransaction) db.exec('ROLLBACK')
     db.close()
     throw error
   }
@@ -383,7 +378,7 @@ export class SqliteStore extends Context.Service<SqliteStore, ReturnType<typeof 
     const config = yield* DaemonConfig
     const notifications = yield* EventPubSub
     const db = yield* Effect.acquireRelease(
-      Effect.sync(() => openDatabase(join(config.directory, 'damiao.db'), config.directory)),
+      Effect.promise(() => openDatabase(join(config.directory, 'damiao.db'), config.directory)),
       (connection) => Effect.sync(() => connection.close()),
     )
     return makeStore(db, notifications)

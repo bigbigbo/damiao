@@ -3,8 +3,10 @@ import {
   AmbientFragmentId,
   type AmbientConnectorSource,
   type AmbientFragment,
+  type ColdIndexSnapshot,
   type JsonValue,
 } from '@damiao/contracts'
+import { proactiveFeedWindowMs } from '../../platform/schema.js'
 import type { Connection, WriteTransaction } from '../../platform/sqlite-store.js'
 import type { AmbientSearchOptions, NewAmbientFragmentInput } from './domain.js'
 
@@ -37,17 +39,8 @@ export function computeContentHash(content: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex')
 }
 
-export function connectorSourceLabel(source: AmbientConnectorSource): string {
-  switch (source) {
-    case 'slack':
-      return 'Slack'
-    case 'jira':
-      return 'Jira'
-    case 'github':
-      return 'GitHub'
-    default:
-      return source
-  }
+export function connectorSourceLabel(source: AmbientConnectorSource, displayName?: string): string {
+  return displayName?.trim() || source
 }
 
 type FragmentRow = {
@@ -106,17 +99,25 @@ function buildSearchText(input: {
   ].filter(Boolean).join('\n')
 }
 
-export function evictOverflowFragmentsInTx(tx: WriteTransaction, maxFragments: number): number {
+export function evictOverflowFragmentsInTx(tx: WriteTransaction, maxFragments: number, now = new Date()): number {
   const safeCap = Math.max(1, Math.floor(maxFragments))
-  const deleted = tx.db.prepare<[number]>(`
+  const deleted = tx.db.prepare<[string, number]>(`
     DELETE FROM ambient_fragments
-    WHERE rowid IN (
+    WHERE (expires_at IS NULL OR expires_at <= ?)
+    AND rowid IN (
       SELECT rowid FROM ambient_fragments
       ORDER BY timestamp DESC, rowid DESC
       LIMIT -1 OFFSET ?
     )
-  `).run(safeCap)
+  `).run(now.toISOString(), safeCap)
   return deleted.changes
+}
+
+interface AmbientFeedIngest {
+  readonly sensorId: string
+  readonly connectorId: string | null
+  readonly baseline: boolean
+  readonly windowHours?: number
 }
 
 export function ingestAmbientFragmentsInTx(
@@ -124,24 +125,32 @@ export function ingestAmbientFragmentsInTx(
   inputs: readonly NewAmbientFragmentInput[],
   maxFragments = 5000,
   now = new Date(),
+  feed?: AmbientFeedIngest,
 ): {
   readonly inserted: readonly AmbientFragment[]
+  readonly claimedCount: number
   readonly deduplicatedCount: number
   readonly evictedCount: number
   readonly totalFragments: number
 } {
   const nowIso = now.toISOString()
-  const insertStmt = tx.db.prepare(`
+  const configuredHours = feed?.windowHours
+  const windowMs = configuredHours !== undefined && Number.isFinite(configuredHours)
+    ? Math.max(proactiveFeedWindowMs, Math.min(72, configuredHours) * 3_600_000) : proactiveFeedWindowMs
+  const insertStmt = tx.db.prepare<unknown[], FragmentRow>(`
     INSERT OR IGNORE INTO ambient_fragments (
       id, source, thread_id, thread_title, sender, timestamp,
-      content, content_hash, search_text, workspace_hint, metadata_json, ingested_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `)
-  const findByIdStmt = tx.db.prepare<[string], FragmentRow>(`
-    SELECT ${fragmentSelectColumns} FROM ambient_fragments WHERE id = ?
+      content, content_hash, search_text, workspace_hint, metadata_json, ingested_at, expires_at,
+      sensor_id, connector_id, baseline
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (source, thread_id, sender, timestamp, content_hash) DO UPDATE SET
+      sensor_id = excluded.sensor_id, connector_id = excluded.connector_id
+    WHERE excluded.sensor_id IS NOT NULL AND ambient_fragments.sensor_id IS NULL
+    RETURNING ${fragmentSelectColumns}
   `)
 
   const inserted: AmbientFragment[] = []
+  let claimedCount = 0
   let deduplicatedCount = 0
 
   for (const raw of inputs) {
@@ -152,6 +161,7 @@ export function ingestAmbientFragmentsInTx(
     const sender = raw.sender.trim() || 'unknown'
     const parsedTs = Date.parse(raw.timestamp)
     const timestamp = Number.isNaN(parsedTs) ? nowIso : new Date(parsedTs).toISOString()
+    const expiresAt = feed ? new Date(Math.min(Date.parse(timestamp), now.getTime()) + windowMs).toISOString() : null
     const contentHash = computeContentHash(content)
     const workspaceHint = raw.workspaceHint?.trim() || null
     const searchText = buildSearchText({
@@ -164,7 +174,7 @@ export function ingestAmbientFragmentsInTx(
     })
 
     const id = AmbientFragmentId.make(randomUUID())
-    const runResult = insertStmt.run(
+    const saved = insertStmt.get(
       id,
       raw.source,
       threadId,
@@ -177,21 +187,26 @@ export function ingestAmbientFragmentsInTx(
       workspaceHint,
       JSON.stringify(raw.metadata ?? {}),
       nowIso,
+      expiresAt,
+      feed?.sensorId ?? null,
+      feed?.connectorId ?? null,
+      feed?.baseline ? 1 : 0,
     )
 
-    if (runResult.changes > 0) {
-      const saved = decodeFragmentRow(findByIdStmt.get(id)!)
-      inserted.push(saved)
+    if (saved?.id === id) {
+      inserted.push(decodeFragmentRow(saved))
     } else {
       deduplicatedCount += 1
+      if (saved) claimedCount += 1
     }
   }
 
-  const evictedCount = inserted.length > 0 ? evictOverflowFragmentsInTx(tx, maxFragments) : 0
+  const evictedCount = inserted.length > 0 ? evictOverflowFragmentsInTx(tx, maxFragments, now) : 0
   const totalFragments = tx.db.prepare<[], number>('SELECT COUNT(*) FROM ambient_fragments').pluck().get() ?? 0
 
   return {
     inserted,
+    claimedCount,
     deduplicatedCount,
     evictedCount,
     totalFragments,
@@ -396,32 +411,7 @@ export function searchAmbientFragments(
     .map(({ fragment }) => fragment)
 }
 
-export interface LegacySourceCounts {
-  slack: number
-  jira: number
-  github: number
-  [source: string]: number
-}
-
-export interface LegacySourceLatest {
-  slack: string | null
-  jira: string | null
-  github: string | null
-  [source: string]: string | null
-}
-
-export function readColdIndexCounts(db: Connection): {
-  readonly totalFragments: number
-  readonly countsBySource: LegacySourceCounts
-  readonly latestBySource: LegacySourceLatest
-} {
-  const counts: LegacySourceCounts = { slack: 0, jira: 0, github: 0 }
-  const latest: LegacySourceLatest = {
-    slack: null,
-    jira: null,
-    github: null,
-  }
-
+export function readColdIndexCounts(db: Connection): Omit<ColdIndexSnapshot, 'maxFragments'> {
   const grouped = db.prepare<[], {
     source: AmbientConnectorSource
     cnt: number
@@ -432,16 +422,9 @@ export function readColdIndexCounts(db: Connection): {
     GROUP BY source
   `).all()
 
-  let totalFragments = 0
-  for (const row of grouped) {
-    counts[row.source] = row.cnt
-    latest[row.source] = row.maxTs
-    totalFragments += row.cnt
-  }
-
   return {
-    totalFragments,
-    countsBySource: counts,
-    latestBySource: latest,
+    totalFragments: grouped.reduce((sum, row) => sum + row.cnt, 0),
+    countsBySource: Object.fromEntries(grouped.map(({ source, cnt }) => [source, cnt])),
+    latestBySource: Object.fromEntries(grouped.map(({ source, maxTs }) => [source, maxTs])),
   }
 }

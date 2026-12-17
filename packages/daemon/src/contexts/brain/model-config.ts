@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 import {
-  BrainModelConfig, JudgeModelConfig, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
+  BrainModelConfig, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
 } from '@damiao/contracts'
 import { Schema } from 'effect'
 
@@ -42,34 +42,13 @@ export class BrainModelConfigStore {
   async setConfig(input: UpdateBrainModelConfig): Promise<BrainModelConfig> {
     const { provider, modelId, thinkingLevel = null } = decodeUpdate(input)
     const config = { provider, modelId, thinkingLevel, updatedAt: new Date().toISOString() }
-    await this.writeConfig(async () => ({ ...config, ...await this.getJudgeConfig() }))
-    return config
-  }
-
-  async getJudgeConfig(): Promise<JudgeModelConfig> {
-    const raw: Record<string, unknown> = await readFile(this.path, 'utf8').then((text) => JSON.parse(text), (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-      return {}
-    })
-    return Schema.decodeUnknownSync(JudgeModelConfig)({ judge: raw.judge ?? null, phrase: raw.phrase ?? null })
-  }
-
-  async setJudgeConfig(input: JudgeModelConfig): Promise<JudgeModelConfig> {
-    const config = Schema.decodeUnknownSync(JudgeModelConfig)(input)
-    await this.writeConfig(async () => ({ ...await this.getConfig(), ...config }))
-    return config
-  }
-
-  private writeConfig(read: () => Promise<BrainModelConfig & JudgeModelConfig>): Promise<void> {
-    const write = this.pendingWrite.then(async () => {
-      const { judge, phrase, ...config } = await read()
-      await this.writeFile({ ...config, ...(judge ? { judge } : {}), ...(phrase ? { phrase } : {}) })
-    })
+    const write = this.pendingWrite.then(() => this.writeFile(config))
     this.pendingWrite = write.catch(() => {})
-    return write
+    await write
+    return config
   }
 
-  private async writeFile(config: BrainModelConfig & Partial<JudgeModelConfig>): Promise<void> {
+  private async writeFile(config: BrainModelConfig): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 })
     const temporary = `${this.path}.${randomUUID()}.tmp`
     try {

@@ -34,7 +34,6 @@ import {
   formatShortTime,
 } from '../services/payloads.js'
 import { AssetCapsules } from './AssetCapsule.js'
-import { AttentionCardActions, AttentionPsBar, AttentionReceipt, CaptureCapsule, type AttentionMessageHandlers } from './AttentionCard.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { Badge } from './ui/badge.js'
@@ -86,7 +85,6 @@ export interface MessageItemProps {
     readonly answer?: JsonValue
   }) => Promise<void>
   readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
-  readonly attention?: AttentionMessageHandlers
 }
 
 export function MessageItem({
@@ -107,7 +105,6 @@ export function MessageItem({
   onShare,
   onAnswerDecision,
   onLoadAppPreview,
-  attention,
 }: MessageItemProps) {
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -401,7 +398,7 @@ export function MessageItem({
         </div>
       </div>
 
-      {meta.attentionPs?.options.length === 0 ? null : <div
+      <div
         className={cn(
           'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
           isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
@@ -409,7 +406,12 @@ export function MessageItem({
       >
         {quoteBlock}
         <MarkdownContent content={message.content} compact={message.threadId !== null} className="damiao-msg-enter" />
-      </div>}
+        {meta.historicalNotes.length > 0 ? (
+          <div className="mt-2 space-y-1 whitespace-pre-wrap wrap-anywhere text-xs text-[var(--damiao-text-secondary)]">
+            {meta.historicalNotes.map((note) => <p key={note}>{note}</p>)}
+          </div>
+        ) : null}
+      </div>
 
       <div className="w-full min-w-0 max-w-[92%] sm:max-w-[88%]">
         {assets && assets.length > 0 && onOpenAsset ? (
@@ -425,17 +427,6 @@ export function MessageItem({
               onOpenAnchorThread={openThread}
               onLoadAppPreview={onLoadAppPreview}
             />
-          </div>
-        ) : null}
-
-        {meta.attentionReceipt ? <AttentionReceipt receipt={meta.attentionReceipt} handlers={attention} /> : null}
-        {meta.attentionCard && attention ? <AttentionCardActions card={meta.attentionCard} handlers={attention} /> : null}
-        {meta.attentionPs && (attention || meta.attentionPs.options.length === 0) ? <AttentionPsBar ps={meta.attentionPs} handlers={attention} /> : null}
-        {meta.captures.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            {meta.captures.map((capture) => (
-              <CaptureCapsule key={capture.loopId} capture={capture} onDrop={attention?.dropLoop} />
-            ))}
           </div>
         ) : null}
       </div>

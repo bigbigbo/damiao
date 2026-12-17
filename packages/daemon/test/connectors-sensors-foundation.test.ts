@@ -324,10 +324,8 @@ test('SQLite v10 -> v11 migration losslessly removes hardcoded source CHECK cons
       /CHECK constraint failed/,
     )
 
-    // Verify connectorSourceLabel keeps known labels and gracefully falls back for unknown sources
-    assert.equal(connectorSourceLabel('slack'), 'Slack')
-    assert.equal(connectorSourceLabel('jira'), 'Jira')
-    assert.equal(connectorSourceLabel('github'), 'GitHub')
+    assert.equal(connectorSourceLabel('custom:webhook', '  Webhook  '), 'Webhook')
+    assert.equal(connectorSourceLabel('github'), 'github')
     assert.equal(connectorSourceLabel('mcp:linear'), 'mcp:linear')
     assert.equal(connectorSourceLabel('os-notifications'), 'os-notifications')
 

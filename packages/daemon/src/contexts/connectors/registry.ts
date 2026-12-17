@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   type ConfigFieldSchema,
   type ConnectorDescriptor,
@@ -14,6 +16,8 @@ import {
 } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
 import type { McpClientPool } from './mcp-pool.js'
+import { decodeLocator, decodeVerificationResult, decodeVerifyTool, type ConnectorVerification,
+  type VerifiedObservation, type VerifyTarget } from './verification.js'
 import {
   REDACTED_SECRET_PLACEHOLDER,
   atomicWriteJsonFile,
@@ -69,6 +73,7 @@ export interface ConnectorPlugin {
    * side-effect-free and never return mutable or write-capable client handles.
    */
   readonly readOnlyNativeMethods?: readonly string[]
+  readonly verification?: ConnectorVerification
   probe(ctx: ConnectorRuntimeCtx): Promise<Omit<ConnectorHealth, 'checkedAt'> | ConnectorHealth>
   getTools?(ctx: ConnectorRuntimeCtx): readonly ConnectorTool[] | Promise<readonly ConnectorTool[]>
   createReadOnlyClient?(ctx: ConnectorRuntimeCtx): Readonly<Record<string, unknown>>
@@ -99,11 +104,12 @@ export type RegisteredConnector = ConnectorPlugin | McpConnectorRegistration
 
 export interface ConnectorReadOnlyClient {
   readonly connectorId: SourceId
+  readonly bindingId?: string
   readonly kind: ConnectorKind
   readonly readOnlyToolNames: readonly string[]
   listTools(): Promise<readonly ConnectorToolDescriptor[]>
-  callTool(toolName: string, args?: Readonly<Record<string, JsonValue>>): Promise<unknown>
-  callReadOnly(toolName: string, args?: Readonly<Record<string, JsonValue>>): Promise<unknown>
+  callTool(toolName: string, args?: Readonly<Record<string, JsonValue>>, signal?: AbortSignal): Promise<unknown>
+  callReadOnly(toolName: string, args?: Readonly<Record<string, JsonValue>>, signal?: AbortSignal): Promise<unknown>
   readonly native?: Readonly<Record<string, unknown>>
 }
 
@@ -382,6 +388,7 @@ export class ConnectorRegistry {
   private readonly now: () => Date
   private readonly mcpPool: McpClientPool | undefined
   private readonly plugins = new Map<SourceId, RegisteredConnector>()
+  private readonly revisions = new Map<SourceId, number>()
   private readonly healthCache = new Map<SourceId, ConnectorHealth>()
   private readonly mcpDiscovery = new Map<SourceId, McpDiscovery>()
   private mcpDiscoveryClosed = false
@@ -400,6 +407,7 @@ export class ConnectorRegistry {
     }
     this.clearMcpDiscovery(parsedId.value)
     this.plugins.set(parsedId.value, connector)
+    this.revisions.set(parsedId.value, (this.revisions.get(parsedId.value) ?? 0) + 1)
   }
 
   unregister(connectorId: SourceId): boolean {
@@ -690,10 +698,24 @@ export class ConnectorRegistry {
       }
 
       const nowIso = this.now().toISOString()
+      if (effectiveKind === 'mcp' && baseConfig.verifyTool != null) {
+        const mapping = decodeVerifyTool(baseConfig.verifyTool)
+        const declared = Array.isArray(baseConfig.readOnlyTools) ? baseConfig.readOnlyTools : []
+        if (!mapping || (!declared.includes(mapping.toolName) && !plugin?.readOnlyToolAllowlist?.includes(mapping.toolName))) {
+          throw new ValidationError({ message: 'verifyTool must map locator arguments to an explicitly allowlisted read-only tool.' })
+        }
+      }
+      const identityConfig = (config: Readonly<Record<string, JsonValue>> | undefined) => {
+        const { verifyTool: _verifyTool, readOnlyTools: _readOnlyTools, ...rest } = config ?? {}
+        return rest
+      }
+      const bindingId = existing && isDeepStrictEqual(identityConfig(existing.config), identityConfig(baseConfig))
+        ? existing.bindingId ?? connectorId : randomUUID()
       const nextRaw: ConnectorInstanceConfig = {
         id: parsedId.value,
         kind: effectiveKind,
         enabled: patch.enabled ?? existing?.enabled ?? false,
+        bindingId,
         config: baseConfig,
         ...(secretKeys.length > 0 ? { secretKeys } : {}),
         updatedAt: nowIso,
@@ -711,6 +733,7 @@ export class ConnectorRegistry {
       })
       this.healthCache.delete(parsedId.value)
       this.clearMcpDiscovery(parsedId.value)
+      this.revisions.set(parsedId.value, (this.revisions.get(parsedId.value) ?? 0) + 1)
       if (this.mcpPool && nextRaw.kind === 'mcp') {
         await this.mcpPool.disconnect(parsedId.value).catch(() => {})
       }
@@ -994,7 +1017,64 @@ export class ConnectorRegistry {
    * Any invocation of a non-read-only tool or disallowed native method/property throws
    * SensorReadOnlyViolationError.
    */
-  async getReadOnlyClient(connectorId: SourceId, timeoutMs?: number): Promise<ConnectorReadOnlyClient> {
+  revision(connectorId: SourceId) {
+    return this.plugins.has(connectorId) ? this.revisions.get(connectorId) : undefined
+  }
+
+  async verify(target: VerifyTarget, signal: AbortSignal): Promise<VerifiedObservation> {
+    const { connectorId } = target
+    const plugin = this.plugins.get(connectorId)
+    const revision = this.revision(connectorId)
+    const unavailable = { status: 'unknown', reason: 'unsupported' } as const
+    const stale = { status: 'unknown', reason: 'stale' } as const
+    if (!plugin) return unavailable
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(4000)])
+    try {
+      return await runWithTimeout<VerifiedObservation>(async (bounded) => {
+        const config = await this.getRawConfig(connectorId)
+        if (!config.enabled || (config.bindingId ?? connectorId) !== target.bindingId || this.revision(connectorId) !== revision) return stale
+        let result: unknown
+        let canProveCompletion = false
+        if (plugin.kind === 'local-plugin') {
+          const capability = plugin.verification
+          if (!capability || !capability.locatorKinds.includes(target.locator.kind)) return unavailable
+          canProveCompletion = capability.canProveCompletion
+          if (target.purpose !== 'speak' && !canProveCompletion) return unavailable
+          const locator = decodeLocator(capability.parseLocator(target.locator))
+          if (!locator || locator.kind !== target.locator.kind || locator.version !== target.locator.version) return unavailable
+          const client = await this.getReadOnlyClient(connectorId, 4000, bounded)
+          bounded.throwIfAborted()
+          result = await capability.verify({ ...target, locator }, client, bounded)
+        } else {
+          const mapping = decodeVerifyTool(config.config.verifyTool)
+          const allowlist = config.config.readOnlyTools
+          if (!mapping || target.purpose !== 'speak' || target.locator.kind !== 'mcp' || target.locator.version !== 1
+            || !(Array.isArray(allowlist) && allowlist.includes(mapping.toolName))
+              && !plugin.readOnlyToolAllowlist?.includes(mapping.toolName)) return unavailable
+          const args = Object.fromEntries(mapping.mappings.flatMap(([param, field]) =>
+            Object.hasOwn(target.locator.args, field) ? [[param, target.locator.args[field]!]] : []))
+          if (Object.keys(args).length !== mapping.mappings.length) return unavailable
+          const client = await this.getReadOnlyClient(connectorId, 4000, bounded)
+          if (!client.readOnlyToolNames.includes(mapping.toolName)) return unavailable
+          bounded.throwIfAborted()
+          const response = await client.callReadOnly(mapping.toolName, args, bounded)
+          if (isPlainObject(response) && response.isError !== true && isPlainObject(response.structuredContent)
+            && response.structuredContent.objectKey === target.objectKey) result = response.structuredContent
+        }
+        bounded.throwIfAborted()
+        if (this.revision(connectorId) !== revision) return stale
+        const verified = decodeVerificationResult(result)
+        if (!verified || verified.status === 'confirmed' && target.purpose !== 'reopen' && verified.revision !== target.revision) {
+          return { status: 'unknown', reason: 'unverified' }
+        }
+        return { ...verified, target, canProveCompletion, validUntil: new Date(this.now().getTime() + 30_000).toISOString() }
+      }, 4000, 'Connector verification', deadline)
+    } catch {
+      return { status: 'unknown', reason: deadline.aborted ? 'timeout' : 'unverified' }
+    }
+  }
+
+  async getReadOnlyClient(connectorId: SourceId, timeoutMs?: number, signal?: AbortSignal): Promise<ConnectorReadOnlyClient> {
     const plugin = this.plugins.get(connectorId)
     if (!plugin) {
       throw new NotFoundError({ message: `Connector "${connectorId}" is not registered.` })
@@ -1055,6 +1135,8 @@ export class ConnectorRegistry {
       connectorId,
       config: raw.config,
       enabled: raw.enabled,
+      ...(signal ? { signal } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
       ...(capturedGeneration !== undefined ? { expectedGeneration: capturedGeneration } : {}),
     }
 
@@ -1075,6 +1157,7 @@ export class ConnectorRegistry {
       const callReadOnlyTool = async (
         toolName: string,
         args: Readonly<Record<string, JsonValue>> = {},
+        callSignal?: AbortSignal,
       ): Promise<unknown> => {
         await assertHandleStillValid()
         const tool = allowedByName.get(toolName)
@@ -1090,11 +1173,14 @@ export class ConnectorRegistry {
             message: `Read-only tool "${toolName}" on connector "${connectorId}" has no execute handler.`,
           })
         }
-        return await tool.execute(args)
+        const requestSignal = signal && callSignal ? AbortSignal.any([signal, callSignal]) : callSignal ?? signal
+        requestSignal?.throwIfAborted()
+        return await tool.execute(args, requestSignal)
       }
 
       return Object.freeze({
         connectorId,
+        bindingId: raw.bindingId ?? connectorId,
         kind: plugin.kind,
         readOnlyToolNames,
         listTools: async () => {
@@ -1107,7 +1193,7 @@ export class ConnectorRegistry {
       })
     }
 
-    const tools = await this.resolveMcpTools(plugin, raw, effectiveTimeoutMs, capturedGeneration)
+    const tools = await this.resolveMcpTools(plugin, raw, effectiveTimeoutMs, capturedGeneration, signal)
     const allowedNames = new Set<string>()
     for (const tool of tools) {
       if (isToolAllowedReadOnly(connectorId, tool, plugin.readOnlyToolAllowlist)) {
@@ -1120,14 +1206,18 @@ export class ConnectorRegistry {
         ? this.mcpPool.createReadOnlyProxy(connectorId, raw.config, {
             timeoutMs: effectiveTimeoutMs,
             readOnlyToolAllowlist: plugin.readOnlyToolAllowlist,
+            signal,
           })
         : null
 
     const callMcpReadOnly = async (
       toolName: string,
       args: Readonly<Record<string, JsonValue>> = {},
+      callSignal?: AbortSignal,
     ): Promise<unknown> => {
       await assertHandleStillValid()
+      const requestSignal = signal && callSignal ? AbortSignal.any([signal, callSignal]) : callSignal ?? signal
+      requestSignal?.throwIfAborted()
       if (!allowedNames.has(toolName)) {
         throw new SensorReadOnlyViolationError({
           connectorId,
@@ -1136,18 +1226,19 @@ export class ConnectorRegistry {
         })
       }
       if (mcpProxy) {
-        return await mcpProxy.callReadOnly(toolName, args)
+        return await mcpProxy.callReadOnly(toolName, args, { signal: requestSignal })
       }
       if (!plugin.callTool) {
         throw new ValidationError({
           message: `MCP connector "${connectorId}" has no callTool runtime handler.`,
         })
       }
-      return await plugin.callTool(toolName, args, ctx)
+      return await plugin.callTool(toolName, args, { ...ctx, signal: requestSignal })
     }
 
     return Object.freeze({
       connectorId,
+      bindingId: raw.bindingId ?? connectorId,
       kind: plugin.kind,
       readOnlyToolNames,
       listTools: async () => {

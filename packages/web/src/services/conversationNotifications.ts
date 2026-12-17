@@ -194,8 +194,8 @@ export function createConversationNotifications(openConversation: (threadId: Thr
     receive(event: AgentEvent, assistantName: string, getThreadTitle: (id: ThreadId) => string | null | undefined) {
       if (event.type !== 'message.created' || event.seq <= cursor) return
       cursor = event.seq
-      const { threadId, role, silent, quiet, preview, threadTitle } = parseEventSummary(event)
-      if (!role || role === 'user' || silent || quiet || seen.has(event.entityId)) return
+      const { threadId, role, silent, quiet, preview, threadTitle, notifyVia } = parseEventSummary(event)
+      if (!role || role === 'user' || silent || quiet || notifyVia === 'daemon' || seen.has(event.entityId)) return
       if (seen.size >= seenLimit) {
         const oldest = seen.values().next().value
         if (oldest !== undefined) seen.delete(oldest)
@@ -205,7 +205,7 @@ export function createConversationNotifications(openConversation: (threadId: Thr
       const key = threadId ? threadConversation(threadId) : 'main'
       if (closed.has(key)) return
       const foreground = isConversationForeground()
-      if (foreground && (key === selected || !preferences.inAppEnabled)) return
+      if (foreground && (key === selected && notifyVia !== 'web' || !preferences.inAppEnabled)) return
       const NotificationApi = foreground || !preferences.desktopEnabled ? undefined : siteNotificationApi()
       if (!foreground && NotificationApi?.permission !== 'granted') return
 

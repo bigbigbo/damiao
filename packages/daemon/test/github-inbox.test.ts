@@ -21,9 +21,9 @@ import {
 } from '../src/contexts/mini-app/index.js'
 import {
   connectorsConfigLockPendingCount,
-  readRawConnectorsConfig,
   withConnectorsConfigLock,
 } from '../src/contexts/connectors/config.js'
+import { readSensorConfigFile } from '../src/contexts/connectors/sensor-runtime.js'
 import { Conversation } from '../src/contexts/conversation/domain.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { CommandError, CommandRunner, type CommandRequest } from '../src/platform/command-runner.js'
@@ -290,7 +290,7 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
     },
   }, 'POST', 403)
 
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   const { decisionId } = await api<{ decisionId: string }>('/apps/install/github-inbox', {}, 'POST', 201)
   await api(app + '/ui', undefined, 'GET', 404)
   // Preview NEVER receives trustedBuiltinPopups
@@ -372,7 +372,7 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   assert.equal(partialFail.counts.unread, 1)
 
   // B2 case 2: repo removed from config (acme/mobile removed) -> must NOT mark acme/mobile#9 closed or prune it!
-  await api('/connectors/config', { github: { repositories: ['acme/web'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web'] } }, 'PATCH')
   const afterRepoRemoved = await sync()
   assert.deepEqual(afterRepoRemoved.watchedClosed, ['acme/web#4'])
   // B2 case 3: pruneClosed removes ONLY confirmed closed PR (acme/web#4), keeping acme/mobile#9 intact
@@ -381,7 +381,7 @@ test('installed inbox handles unread, watchlist persistence, mark-read race, par
   assert.equal(pruned.counts.watched, 1)
 
   // Re-adding acme/mobile restores acme/mobile#9 as watched!
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   outputs.set('acme/mobile', [page([{ ...pr(9, { author: 'bob' }), url: 'https://github.com/acme/mobile/pull/9' }])])
   const reAdded = await sync()
   assert.equal(reAdded.counts.watched, 2)
@@ -546,7 +546,7 @@ test('R2.1, R2.2 & R4.1: upgrades from Round 3 v2.1 preserving watch/read data, 
   assert.equal(upgradedUi.previousVersion, 'v2.1')
   assert.equal(upgradedUi.trustedBuiltinPopups, true)
 
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   outputs.set('acme/web', [page([pr(1, { replies: [comment('old', 'alice', 5)] })])])
   outputs.set('acme/mobile', [page([])])
   const synced = await api(app + '/api/sync', {})
@@ -555,13 +555,13 @@ test('R2.1, R2.2 & R4.1: upgrades from Round 3 v2.1 preserving watch/read data, 
   assert.deepEqual(synced.watchedClosed, ['acme/web#4']) // acme/web#4 closed in confirmed acme/web
 
   // R2.2 case A: remove acme/web from config WITHOUT calling /sync -> /inbox & pruneClosed MUST NOT delete acme/web#4!
-  await api('/connectors/config', { github: { repositories: ['acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/mobile'] } }, 'PATCH')
   const inboxBeforeSync = await api(app + '/api/inbox')
   assert.deepEqual(inboxBeforeSync.watchedClosed, [])
   await api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true })
 
   // Re-add acme/web with #4 open -> #4 is STILL watched!
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   outputs.set('acme/web', [page([pr(1, { replies: [comment('old', 'alice', 5)] }), pr(4)])])
   const restored = await api(app + '/api/sync', {})
   assert.equal(restored.prs.find((item) => item.key === 'acme/web#4')?.watched, true)
@@ -591,14 +591,14 @@ test('R2.1, R2.2 & R4.1: upgrades from Round 3 v2.1 preserving watch/read data, 
   const inFlightSync = api(app + '/api/sync', {})
   await entered
   // Remove acme/web while /sync is mid-flight!
-  await api('/connectors/config', { github: { repositories: ['acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/mobile'] } }, 'PATCH')
   releaseConcurrentSync()
   const afterConcurrentSync = await inFlightSync
   assert.deepEqual(afterConcurrentSync.watchedClosed, [])
   await api(app + '/api/watch', { viewerLogin: 'damiao', pruneClosed: true })
 
   // Re-add acme/web with #4 open -> #4 is STILL watched!
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   outputs.set('acme/web', [page([pr(1), pr(4)])])
   const afterReadd2 = await api(app + '/api/sync', {})
   assert.equal(afterReadd2.prs.find((item) => item.key === 'acme/web#4')?.watched, true)
@@ -721,7 +721,7 @@ test('R3.1: pruneClosed shares commit lock with connectors config write and skip
   }
 
   const app = `/apps/${GITHUB_INBOX_APP_ID}`
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   const { decisionId } = await api<{ decisionId: string }>('/apps/install/github-inbox', {}, 'POST', 201)
   const { version } = await api<{ version: number }>(`/decisions/${decisionId}`)
   await api(`/decisions/${decisionId}/answer`, { clientRequestId: randomUUID(), expectedVersion: version, status: 'approved' })
@@ -768,7 +768,7 @@ test('R3.1: pruneClosed shares commit lock with connectors config write and skip
   assert.deepEqual(afterPrune.watchedClosed, [])
 
   // Re-add acme/web with #4 open -> #4 MUST still be watched!
-  await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
   outputs.set('acme/web', [page([pr(4)])])
   const afterRestore = await api(app + '/api/sync', {})
   assert.equal(afterRestore.prs.find((item) => item.key === 'acme/web#4')?.watched, true)
@@ -879,7 +879,7 @@ test('R4.2 & R4.3: pruneClosed survives idle worker reap while awaiting config l
   }
 
   const app = `/apps/${GITHUB_INBOX_APP_ID}`
-  await api('/connectors/config', { github: { repositories: ['acme/web'] } }, 'PUT')
+  await api('/sensors/github-prs', { config: { repositories: ['acme/web'] } }, 'PATCH')
   const { decisionId } = await api<{ decisionId: string }>('/apps/install/github-inbox', {}, 'POST', 201)
   const { version } = await api<{ version: number }>(`/decisions/${decisionId}`)
   await api(`/decisions/${decisionId}/answer`, { clientRequestId: randomUUID(), expectedVersion: version, status: 'approved' })
@@ -996,7 +996,7 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
 
   try {
     const app = `/apps/${GITHUB_INBOX_APP_ID}`
-    await api('/connectors/config', { github: { repositories: ['acme/web', 'acme/mobile'] } }, 'PUT')
+    await api('/sensors/github-prs', { config: { repositories: ['acme/web', 'acme/mobile'] } }, 'PATCH')
     const { decisionId } = await api<{ decisionId: string }>('/apps/install/github-inbox', {}, 'POST', 201)
     const { version } = await api<{ version: number }>(`/decisions/${decisionId}`)
     await api(`/decisions/${decisionId}/answer`, { clientRequestId: randomUUID(), expectedVersion: version, status: 'approved' })
@@ -1028,7 +1028,7 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
     assert.ok(deferredHostResult.flush, 'expected configOnly host_result to be paused')
 
     // Concurrent config update removing acme/web MUST wait for the backpressured prune to finish
-    const configUpdatePromise = api('/connectors/config', { github: { repositories: ['acme/mobile'] } }, 'PUT').then((result) => {
+    const configUpdatePromise = api('/sensors/github-prs', { config: { repositories: ['acme/mobile'] } }, 'PATCH').then((result) => {
       completionOrder.push('config')
       return result
     })
@@ -1036,8 +1036,8 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
     assert.deepEqual(completionOrder, [], 'neither prune nor config update may finish while backpressured prune is still in flight')
 
     // Directly verify on-disk connectors config & KV store remain untouched while config lock is held
-    const diskConfigDuringHold = await readRawConnectorsConfig(directory)
-    assert.deepEqual(diskConfigDuringHold.github?.repositories, ['acme/web', 'acme/mobile'])
+    const diskConfigDuringHold = await readSensorConfigFile(directory)
+    assert.deepEqual(diskConfigDuringHold.sensors['github-prs']?.config.repositories, ['acme/web', 'acme/mobile'])
     const kvPath = join(directory, 'apps', GITHUB_INBOX_APP_ID, 'data', 'kv-store.json')
     const kvDuringHold = JSON.parse(await readFile(kvPath, 'utf8')) as Record<string, Record<string, string>>
     assert.ok(kvDuringHold['watch:damiao']?.['acme/web#4'], 'star must remain on disk until backpressured prune completes')
@@ -1046,8 +1046,8 @@ test('R5.1: IPC send backpressure (returning false with successful callback) wai
     const [pruned] = await Promise.all([prunePromise, configUpdatePromise])
     assert.deepEqual(completionOrder, ['prune', 'config'])
     assert.deepEqual(pruned.watchedClosed, [])
-    const diskConfigAfter = await readRawConnectorsConfig(directory)
-    assert.deepEqual(diskConfigAfter.github?.repositories, ['acme/mobile'])
+    const diskConfigAfter = await readSensorConfigFile(directory)
+    assert.deepEqual(diskConfigAfter.sensors['github-prs']?.config.repositories, ['acme/mobile'])
     const kvAfter = JSON.parse(await readFile(kvPath, 'utf8')) as Record<string, Record<string, string>>
     assert.equal(kvAfter['watch:damiao']?.['acme/web#4'], undefined)
     assert.deepEqual(uncaught, [])
@@ -1164,7 +1164,7 @@ test('R5.2: late github.read host_result after worker timeout returns 504 withou
 
   try {
     const app = `/apps/${GITHUB_INBOX_APP_ID}`
-    await api('/connectors/config', { github: { repositories: ['acme/web'] } }, 'PUT')
+    await api('/sensors/github-prs', { config: { repositories: ['acme/web'] } }, 'PATCH')
     const { decisionId } = await api<{ decisionId: string }>('/apps/install/github-inbox', {}, 'POST', 201)
     const { version } = await api<{ version: number }>(`/decisions/${decisionId}`)
     await api(`/decisions/${decisionId}/answer`, { clientRequestId: randomUUID(), expectedVersion: version, status: 'approved' })

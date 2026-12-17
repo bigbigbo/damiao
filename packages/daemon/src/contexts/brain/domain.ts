@@ -153,11 +153,8 @@ export type PrepareConversationSearch =
   (cwd: string, signal: AbortSignal) => Effect.Effect<ConversationSearchCompletion | undefined, InferenceError>
 
 export class BrainInference extends Context.Service<BrainInference, {
-  readonly completeAttention?: (role: 'judge' | 'phrase' | 'fallback') => import('../attention/render.js').PhraseLine
   readonly prepareConversationSearch?: PrepareConversationSearch
   infer(request: InferenceRequest): Effect.Effect<string, InferenceError>
-  /** Whether the model `infer` runs on enforces `maxOutputTokens` on the provider side; absent means it cannot. */
-  capsOutput?(): Effect.Effect<boolean>
 }>()('@damiao/daemon/BrainInference') {}
 
 export class BrainService extends Context.Service<BrainService, {
@@ -166,6 +163,7 @@ export class BrainService extends Context.Service<BrainService, {
   generateOrchestrationDraft(input: GenerateOrchestrationDraftInput): Effect.Effect<GenerateOrchestrationDraftResult, InferenceError>
   deltas: PubSub.PubSub<BrainDelta>
   activeTurns(): number
+  syncProactiveMessage?(message: Pick<Message, 'id' | 'content' | 'createdAt'>, signal: AbortSignal): Promise<boolean>
   activeMessages(): readonly MessageId[]
   abortTurn(input?: {
     readonly threadId?: ThreadId | null

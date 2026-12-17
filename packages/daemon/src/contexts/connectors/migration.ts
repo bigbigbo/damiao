@@ -2,14 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { access, link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
-  ConnectorsConfig,
   type ConnectorInstanceConfig,
-  defaultGithubConnectorConfig,
   type SensorInstanceConfig,
   type SourceId,
 } from '@damiao/contracts'
-import { Option, Schema } from 'effect'
-import { connectorsConfigPath } from './config.js'
+import { Option } from 'effect'
+import { connectorsConfigPath, decodeLegacyConnectorsConfig } from './config.js'
 import {
   connectorRegistryFilePath,
   readConnectorRegistryFile,
@@ -23,8 +21,6 @@ import {
   writeSensorConfigFile,
 } from './sensor-runtime.js'
 import { atomicWriteJsonFile } from './store-utils.js'
-
-const decodeLegacyConfig = Schema.decodeUnknownOption(ConnectorsConfig)
 
 export const LEGACY_MIGRATED_SENSOR_IDS = {
   github: 'github-prs' as SourceId,
@@ -101,12 +97,7 @@ async function writeBackupAtomic(rawContent: string, backupPath: string, allowOv
  *   existing user-edited entries (preserving `invalidRaw*`, `extraTopLevel`, and existing `maxFragments`).
  * - Preserves `maxFragments` alongside `github`, `jira`, and `slack` credentials, endpoints, JQL,
  *   repositories, and allowlists; records the names of unsupported legacy entries.
- * - Leaves legacy `connectors/config.json` untouched so Slice 1 routes keep running cleanly.
- *
- * Slice 2 bootstrap boundary note (I8):
- * Calling `migrateLegacyConnectorsConfig()` during daemon startup is intentionally deferred to
- * Slice 2 when built-in Connector/Sensor plugins replace legacy `/v1/connectors/*` routes, so
- * Slice 1 avoids split-brain edits between legacy `config.json` and v2 config files.
+ * - Leaves legacy `connectors/config.json` untouched.
  */
 export async function migrateLegacyConnectorsConfig(
   directory: string,
@@ -174,7 +165,7 @@ export async function migrateLegacyConnectorsConfig(
         }
       }
 
-      const decoded = decodeLegacyConfig(parsed)
+      const decoded = decodeLegacyConnectorsConfig(parsed)
       if (Option.isNone(decoded)) {
         return {
           migrated: false,
@@ -190,7 +181,7 @@ export async function migrateLegacyConnectorsConfig(
       }
 
       const legacy = decoded.value
-      const github = legacy.github ?? defaultGithubConnectorConfig
+      const github = legacy.github
       const jira = legacy.jira
       const slack = legacy.slack
       const nowIso = now.toISOString()
@@ -199,13 +190,13 @@ export async function migrateLegacyConnectorsConfig(
       await writeBackupAtomic(rawText, backupPath, !hasRegistry && !hasSensors)
 
       const legacyConnectors: Record<SourceId, ConnectorInstanceConfig> = {
-        github: {
+        ...(github ? { github: {
           id: 'github',
           kind: 'local-plugin',
           enabled: github.enabled,
           config: {},
           updatedAt: nowIso,
-        },
+        } satisfies ConnectorInstanceConfig } : {}),
         jira: {
           id: 'jira',
           kind: 'local-plugin',
@@ -262,7 +253,7 @@ export async function migrateLegacyConnectorsConfig(
       }
 
       const legacySensors: Record<SourceId, SensorInstanceConfig> = {
-        [LEGACY_MIGRATED_SENSOR_IDS.github]: {
+        ...(github ? { [LEGACY_MIGRATED_SENSOR_IDS.github]: {
           id: LEGACY_MIGRATED_SENSOR_IDS.github,
           enabled: github.enabled,
           connectorId: 'github',
@@ -272,7 +263,7 @@ export async function migrateLegacyConnectorsConfig(
           },
           secretKeys: [],
           updatedAt: nowIso,
-        },
+        } satisfies SensorInstanceConfig } : {}),
         [LEGACY_MIGRATED_SENSOR_IDS.jira]: {
           id: LEGACY_MIGRATED_SENSOR_IDS.jira,
           enabled: jira.enabled,

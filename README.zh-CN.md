@@ -42,6 +42,12 @@ https://github.com/user-attachments/assets/f2b8cbd7-2993-4dc8-bf96-c5f9470570b8
 
 把只读连接器和持续感知接进大喵（再配合 Herdr 协调后台多个 Coding Agent）之后，盯变化、过滤噪声、先核查事实这些脏活累活交给它，只把真正值得拍板的事情带到我面前——人不再被困在循环里，而是站在循环之上掌舵。
 
+全新 Agent Home 默认不安装任何感知器。要启用预设，可用 `PATCH /v1/v2/connectors/:id` 和 `PATCH /v1/sensors/:id` 分别配置并启用连接器与感知器，例如 `github` / `github-prs`、`jira` / `jira-assigned`。已有显式配置会保留；启用 GitHub 小应用不会替你开启 Proactive 感知。
+
+自定义连接器可实现 `ConnectorVerification`。MCP 连接器也可在 `config` 中声明 `readOnlyTools: ["read_ticket"]` 和 `verifyTool: { "toolName": "read_ticket", "argMap": { "ticket": "id" } }`。宿主仅从感知器提供的 `mcp` v1 locator 取参数；工具须在 `structuredContent` 中返回与目标相符的 `objectKey`、`revision`、`status` 和 `proof`。没有核实能力的来源只能在静默消息里按原始来源与时间引用历史线索，不能响铃或自动结案。
+
+要让连接器自动核实待办结案，可在创建待办时提供 `completionFeedId` 与 `completionCondition`，明确授权以该对象的连接器结案状态为准。自动结案可在待办历史中撤销，期限为 7 天。
+
 ### 4. 我需要它越用越顺手——可读、可改的 Memory
 
 一个每天陪你干活的助手，不该每次打开都像初次见面，也不该把对你的理解藏进看不见、改不了的黑盒。

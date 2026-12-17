@@ -257,7 +257,7 @@ test('Neither sidebar layout offers an incident shortcut when a worker is blocke
       collapsed, layoutState: 'mainOnly', activeMiniAppId: null, miniApps: [], connectionTone: 'active', connectionLabel: '已连接',
       onSelectMain() {}, onSelectMiniApp() {}, onOpenSettings() {},
       liveActivity: {
-        activeWatches: [], pendingAttentionCount: 0, recentPatrol: null, runningSchedules: [], proactivePaused: false, generatedAt: timestamp,
+        activeWatches: [], pendingAttentionCount: 0, runningSchedules: [], proactivePaused: false, generatedAt: timestamp,
       },
     })))
     assert.doesNotMatch(window.document.body.innerHTML, /Herdr 工位故障/)

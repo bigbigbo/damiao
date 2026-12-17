@@ -18,7 +18,7 @@ import {
   type UpdateComposioConfigInput,
 } from '@damiao/contracts'
 import { Schema } from 'effect'
-import { validateHttpBaseUrl } from './builtin/shared.js'
+import { validateHttpBaseUrl } from './connector-utils.js'
 import {
   GMAIL_FETCH_EMAILS,
   GMAIL_FETCH_MESSAGE,

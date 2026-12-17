@@ -30,7 +30,7 @@ export interface DamiaoLiveDeskProps {
   readonly unreadTotal?: number
   readonly collapsed?: boolean
   readonly mobile?: boolean
-  readonly onOpenLedger?: () => void
+  readonly onOpenFocus?: () => void
 }
 
 export function DamiaoLiveDesk({
@@ -41,9 +41,8 @@ export function DamiaoLiveDesk({
   unreadTotal = 0,
   collapsed = false,
   mobile = false,
-  onOpenLedger,
+  onOpenFocus,
 }: DamiaoLiveDeskProps) {
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const [reducedMotion, setReducedMotion] = useState(() =>
     readMediaMatch('(prefers-reduced-motion: reduce)', false),
   )
@@ -54,12 +53,6 @@ export function DamiaoLiveDesk({
   const [videoState, setVideoState] = useState<Partial<Record<DamiaoSceneId, MediaLoadState>>>({})
   const [departingVisual, setDepartingVisual] = useState<VisualLayer | null>(null)
   const crossfadeTimerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000)
-    return () => window.clearInterval(timer)
-  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
@@ -90,10 +83,9 @@ export function DamiaoLiveDesk({
       mood,
       streamingStepLabel,
       liveActivity,
-      nowMs,
       unreadTotal,
     }),
-    [mood, streamingStepLabel, liveActivity, nowMs, unreadTotal],
+    [mood, streamingStepLabel, liveActivity, unreadTotal],
   )
 
   const activeSceneId = scene.id
@@ -184,10 +176,9 @@ export function DamiaoLiveDesk({
         <button
           type="button"
           data-testid="damiao-collapsed-badge"
-          title="打开值班底账"
-          aria-label="打开值班底账"
-          onClick={onOpenLedger}
-          aria-haspopup="dialog"
+          title="打开在跟的事"
+          aria-label="打开在跟的事"
+          onClick={onOpenFocus}
           className="relative flex size-9 cursor-pointer items-center justify-center rounded-full border border-[var(--damiao-border-default)] bg-transparent transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)]"
         >
           {currentPosterState !== 'failed' ? (
@@ -341,10 +332,9 @@ export function DamiaoLiveDesk({
           <button
             type="button"
             data-testid="damiao-canvas-trigger"
-            title="打开值班底账"
-            aria-label="打开值班底账"
-            aria-haspopup="dialog"
-            onClick={onOpenLedger}
+            title="打开在跟的事"
+            aria-label="打开在跟的事"
+            onClick={onOpenFocus}
             className="absolute inset-0 z-10 cursor-pointer rounded-2xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)]"
           />
         </div>

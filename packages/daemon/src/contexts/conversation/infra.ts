@@ -276,7 +276,7 @@ function persistMessage(
   { db, appendEvent }: WriteTransaction,
   input: Pick<CreateMessage, 'content' | 'role' | 'refs'>,
   thread: Thread | null,
-  { replyTo, silent, quiet }: { replyTo?: MessageId; silent?: true; quiet?: true } = {},
+  { replyTo, silent, quiet, notifyVia }: { replyTo?: MessageId; silent?: true; quiet?: true; notifyVia?: 'web' | 'daemon' } = {},
 ) {
   const id = MessageId.make(randomUUID())
   const role = input.role ?? 'user'
@@ -290,8 +290,9 @@ function persistMessage(
       ...(autoTitle ? { threadTitle: autoTitle } : {}),
       ...(replyTo === undefined ? {} : { replyToMessageId: replyTo }),
       ...(silent ? { silent } : {}),
-      // Counts as unread but never raises a desktop notification (a calm attention card).
+      // Counts as unread without raising a desktop notification.
       ...(quiet ? { quiet } : {}),
+      ...(notifyVia ? { notifyVia } : {}),
     },
   })
   db.prepare(`
@@ -371,12 +372,13 @@ function renameSideChat({ db, appendEvent }: WriteTransaction, id: ThreadId, tit
 /** Posts an assistant message into the main conversation, linking the side chat it concerns when there is one. */
 export function postAssistantMessage(
   tx: WriteTransaction, threadId: ThreadId | null, content: string, refs: readonly JsonValue[] = [],
-  options: { readonly quiet?: boolean; readonly silent?: boolean } = {},
+  options: { readonly quiet?: boolean; readonly silent?: boolean; readonly notifyVia?: 'web' | 'daemon' | undefined } = {},
 ) {
   return persistMessage(tx, {
     role: 'assistant', content,
     refs: threadId === null ? refs : [{ kind: 'thread', threadId }, ...refs],
-  }, null, options.silent ? { silent: true } : options.quiet ? { quiet: true } : {}).message
+  }, null, options.silent ? { silent: true } : options.quiet ? { quiet: true }
+    : options.notifyVia ? { notifyVia: options.notifyVia } : {}).message
 }
 
 /** Posts a message as the user's own words in the main conversation; the Brain answers it like any user message. */

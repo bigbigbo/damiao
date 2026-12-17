@@ -1,12 +1,9 @@
 import type {
-  AmbientConnectorKind,
   AmbientConnectorSource,
   AmbientFragment,
+  ColdIndexSnapshot,
   ComposioStatusSnapshot,
   ConnectorStatusSnapshot,
-  ConnectorsConfig,
-  ConnectorsStatusSnapshot,
-  ConnectorSyncRunResult,
   DeleteComposioAccountResult,
   DomainError,
   JsonValue,
@@ -19,7 +16,7 @@ import type {
   StartComposioAuthInput,
   StartComposioAuthResult,
   UpdateComposioConfigInput,
-  UpdateConnectorsConfig,
+  UpdateColdIndexCapacity,
   UpdateConnectorV2Input,
   UpdateSensorV2Input,
   UserPluginsReloadResult,
@@ -32,6 +29,7 @@ import type { McpClientPool } from './mcp-pool.js'
 import type { UserPluginLoader } from './plugin-loader.js'
 import type { ConnectorRegistry, SensorReadOnlyViolationError } from './registry.js'
 import type { SensorRuntime } from './sensor-runtime.js'
+import type { VerifiedObservation, VerifyTarget } from './verification.js'
 
 export type ConnectorServiceError = DomainError | SensorReadOnlyViolationError | AmbientConnectorError
 
@@ -98,12 +96,10 @@ export interface AmbientContextServiceShape {
   readonly sensorRuntime: SensorRuntime
   readonly mcpPool: McpClientPool
   readonly userPluginLoader: UserPluginLoader
-  getConfig(): Effect.Effect<ConnectorsConfig, DomainError>
-  updateConfig(input: UpdateConnectorsConfig): Effect.Effect<ConnectorsConfig, DomainError>
-  getStatus(): Effect.Effect<ConnectorsStatusSnapshot, DomainError>
-  probe(): Effect.Effect<ConnectorsStatusSnapshot, DomainError>
+  getColdIndex(): Effect.Effect<ColdIndexSnapshot, DomainError>
+  updateColdIndex(input: UpdateColdIndexCapacity): Effect.Effect<ColdIndexSnapshot, DomainError>
+  verify(target: VerifyTarget, signal: AbortSignal): Promise<VerifiedObservation>
   search(options: AmbientSearchOptions): Effect.Effect<readonly AmbientFragment[], DomainError>
-  syncConnectors(connector?: AmbientConnectorKind): Effect.Effect<ConnectorSyncRunResult, DomainError>
   listConnectorsV2(): Effect.Effect<readonly ConnectorStatusSnapshot[], ConnectorServiceError>
   updateConnectorV2(id: SourceId, patch: UpdateConnectorV2Input): Effect.Effect<ConnectorStatusSnapshot, ConnectorServiceError>
   probeConnectorV2(id: SourceId): Effect.Effect<ConnectorStatusSnapshot, ConnectorServiceError>

@@ -4,6 +4,7 @@ import { Effect } from 'effect'
 import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ComposerAttachment } from '../machines/composerMachine.js'
+import type { ComposerPresence } from '../hooks/useProactivePresence.js'
 import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
 import type { ApiClient } from '../services/api.js'
@@ -25,8 +26,7 @@ export interface ComposerProps {
   readonly testId?: string
   readonly assistantName?: string
   readonly session?: ComposerSession
-  readonly prefill?: { readonly text: string; readonly key: number }
-  readonly onPrefillHandled?: () => void
+  readonly presence?: ComposerPresence
   readonly quote?: QuoteRef | null
   readonly onClearQuote?: (quote: QuoteRef) => void
   readonly uploadImage?: ApiClient['uploadImage']
@@ -43,8 +43,7 @@ export function Composer({
   testId,
   assistantName = defaultAssistantName,
   session,
-  prefill,
-  onPrefillHandled,
+  presence,
   quote: externalQuote,
   onClearQuote,
   uploadImage,
@@ -57,6 +56,7 @@ export function Composer({
   const [burst, setBurst] = useState(false)
   const burstTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const composing = useRef(false)
 
   const { draft, error, attachments, uploading, uploadError } = snapshot.context
   const quote = externalQuote === undefined ? snapshot.context.quote : externalQuote
@@ -66,21 +66,13 @@ export function Composer({
     : placeholder
 
   const previousQuote = useRef(quote)
-  const prefilledKey = useRef<number | null>(null)
-  useEffect(() => {
-    if (!prefill || prefilledKey.current === prefill.key || disabled || actor.getSnapshot().matches('submitting')) return
-    prefilledKey.current = prefill.key
-    const draft = actor.getSnapshot().context.draft
-    actor.send({ type: 'CHANGE_DRAFT', value: `${draft}${draft ? '\n' : ''}${prefill.text}` })
-    textareaRef.current?.focus()
-    onPrefillHandled?.()
-  }, [prefill, actor, disabled, isSubmitting, onPrefillHandled])
   useEffect(() => {
     if (quote && quote !== previousQuote.current && !disabled && !isSubmitting) textareaRef.current?.focus()
     previousQuote.current = quote
   }, [quote, disabled, isSubmitting])
 
   useEffect(() => () => clearTimeout(burstTimer.current), [])
+  useEffect(() => () => presence?.stop(), [presence])
   useLayoutEffect(() => {
     const input = textareaRef.current
     if (!input) return
@@ -114,7 +106,8 @@ export function Composer({
     const { draft, attachments, uploading } = current.context
     const quote = externalQuote === undefined ? current.context.quote : externalQuote
     const content = [draft.trim(), ...attachments.map(({ path }) => path)].filter(Boolean).join('\n')
-    if (!content || uploading > 0 || current.matches('submitting') || disabled || uploadSignal.aborted) return
+    if (composing.current || !content || uploading > 0 || current.matches('submitting') || disabled || uploadSignal.aborted) return
+    presence?.stop()
     clearTimeout(burstTimer.current)
     setBurst(true)
     burstTimer.current = setTimeout(() => setBurst(false), 600)
@@ -131,7 +124,7 @@ export function Composer({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !composing.current && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
       void triggerSubmit()
     }
@@ -140,7 +133,7 @@ export function Composer({
   return (
     <div className="damiao-composer-shell min-w-0" data-testid={testId}
       data-running={isRunning} data-burst={burst} onKeyDown={(event) => {
-      if (event.key !== 'Escape' || event.nativeEvent.isComposing || !quote || disabled || isSubmitting) return
+      if (event.key !== 'Escape' || composing.current || event.nativeEvent.isComposing || !quote || disabled || isSubmitting) return
       event.preventDefault()
       event.stopPropagation()
       clearQuote()
@@ -177,6 +170,21 @@ export function Composer({
           value={draft}
           onChange={(event) => {
             send({ type: 'CHANGE_DRAFT', value: event.target.value })
+            presence?.input()
+          }}
+          onCompositionStart={() => {
+            composing.current = true
+            presence?.startComposition()
+          }}
+          onCompositionUpdate={() => presence?.input()}
+          onCompositionEnd={() => {
+            if (!composing.current) return
+            composing.current = false
+            presence?.endComposition()
+          }}
+          onBlur={() => {
+            composing.current = false
+            presence?.stop()
           }}
           onKeyDown={handleKeyDown}
           onPaste={(event) => {

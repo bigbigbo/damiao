@@ -131,8 +131,8 @@ export function createComposioGmailSensorPlugin(
         const self = asText(config.selfEmail)?.toLowerCase()
         const recipients = asText(message.to) ?? messageHeader(message, 'to') ?? ''
         const directed = !!self && recipients.toLowerCase().split(/[,\s<>]+/).includes(self)
-        fragments.push({ source: connectorId, threadId, threadTitle: title, sender, timestamp: observedAt, content: observation, metadata,
-          directed, facts: [{ object: threadId, state: 'progressed', firsthand: false, summary: title, actor: sender }] })
+        fragments.push({ source: connectorId, threadId, threadTitle: title, sender, timestamp: observedAt, content: observation,
+          metadata: { ...metadata, directed } })
       }
 
       return {

@@ -11,7 +11,7 @@ import { nextThemeMode, THEME_MODE_LABELS, useTheme } from '../services/theme.js
 import { damiaoMoodLabel, type DamiaoMood } from '../services/assistantMood.js'
 import { cn } from './ui/cn.js'
 import { StatusDot, type StatusDotTone } from './ui/status-dot.js'
-import { DamiaoLiveDesk, type DamiaoLiveDeskProps } from './DamiaoLiveDesk.js'
+import { DamiaoLiveDesk } from './DamiaoLiveDesk.js'
 
 const selectedEntry = 'bg-[var(--damiao-surface-active-pill)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-pill)] ring-1 ring-[var(--damiao-border-hairline)]'
 const idleEntry = 'text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]'
@@ -128,7 +128,7 @@ function SideChatEntry({
 }
 
 export interface SidebarProps {
-  readonly damiao?: Pick<DamiaoLiveDeskProps, 'streamingStepLabel' | 'onOpenLedger'>
+  readonly streamingStepLabel?: string | null
   readonly assistantName?: string
   readonly assistantMood?: DamiaoMood
   readonly liveActivity?: LiveActivitySnapshot | null
@@ -139,7 +139,6 @@ export interface SidebarProps {
   readonly layoutState: WorkspaceLayoutState
   readonly activeThreadId?: ThreadId | null
   readonly activeMiniAppId: string | null
-  readonly focusCount?: number
   readonly unreadCounts?: UnreadCounts
   readonly threads?: ReadonlyArray<Thread>
   readonly archivedThreads?: ReadonlyArray<Thread>
@@ -160,7 +159,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar({
-  damiao,
+  streamingStepLabel,
   assistantName = defaultAssistantName,
   assistantMood = 'idle',
   liveActivity = null,
@@ -171,7 +170,6 @@ export function Sidebar({
   layoutState,
   activeThreadId = null,
   activeMiniAppId,
-  focusCount = 0,
   unreadCounts = {},
   threads = [],
   archivedThreads = [],
@@ -299,12 +297,6 @@ export function Sidebar({
                 <ListTodo className="h-4 w-4 shrink-0" strokeWidth={1.5} />
                 <span className={collapsed ? 'sr-only' : 'truncate'}>在跟的事</span>
               </span>
-              {focusCount > 0 ? (
-                <span className={cn('shrink-0 rounded-full bg-[var(--damiao-surface-chip)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--damiao-text-secondary)] tabular-nums',
-                  collapsed && 'absolute right-0.5 top-0 px-1 py-0 text-[9px] leading-3')} aria-label={`${focusCount} 件`}>
-                  {collapsed && focusCount > 99 ? '99+' : focusCount}
-                </span>
-              ) : null}
             </button>
           ) : null}
 
@@ -508,7 +500,7 @@ export function Sidebar({
         </div>
       </nav>
 
-      <DamiaoLiveDesk {...damiao} assistantName={assistantName} mood={assistantMood} liveActivity={liveActivity}
+      <DamiaoLiveDesk streamingStepLabel={streamingStepLabel} onOpenFocus={onSelectFocus} assistantName={assistantName} mood={assistantMood} liveActivity={liveActivity}
         unreadTotal={Object.values(unreadCounts).reduce<number>((total, count) => total + (count ?? 0), 0)}
         collapsed={collapsed} mobile={mobile} />
       <div className={cn('flex shrink-0 items-center gap-0.5 border-t border-[var(--damiao-border-hairline)] px-2.5 py-1', collapsed && 'flex-col px-2')}>

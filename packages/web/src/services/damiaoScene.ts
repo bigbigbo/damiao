@@ -80,13 +80,10 @@ export const DAMIAO_SCENES: Readonly<Record<DamiaoSceneId, DamiaoSceneDefinition
   },
 }
 
-export const ALERT_PATROL_WINDOW_MS = 90_000
-export const PATROLLING_WINDOW_MS = 35_000
 export interface DeriveDamiaoSceneInput {
   readonly mood: DamiaoMood
   readonly streamingStepLabel?: string | null
   readonly liveActivity?: LiveActivitySnapshot | null
-  readonly nowMs: number
   readonly unreadTotal?: number
 }
 
@@ -94,29 +91,11 @@ export interface DerivedDamiaoScene extends DamiaoSceneDefinition {
   readonly subtitle: string
 }
 
-function parsePatrolAgeMs(createdAt: string, nowMs: number): number | null {
-  const parsed = Date.parse(createdAt)
-  if (Number.isNaN(parsed)) return null
-  return Math.max(0, nowMs - parsed)
-}
-
-export function formatRelativePatrolAge(createdAt: string, nowMs: number): string {
-  const ageMs = parsePatrolAgeMs(createdAt, nowMs)
-  if (ageMs === null || ageMs < 60_000) return '刚刚'
-  if (ageMs < 3_600_000) {
-    return `${Math.floor(ageMs / 60_000)} 分钟前`
-  }
-  if (ageMs < 86_400_000) {
-    return `${Math.floor(ageMs / 3_600_000)} 小时前`
-  }
-  return `${Math.floor(ageMs / 86_400_000)} 天前`
-}
-
 function deriveLiveScene(input: DeriveDamiaoSceneInput): {
   readonly id: DamiaoSceneId
   readonly subtitle: string
 } {
-  const { mood, streamingStepLabel, liveActivity, nowMs } = input
+  const { mood, streamingStepLabel, liveActivity } = input
   const unreadTotal = Math.max(0, Math.floor(input.unreadTotal ?? 0))
 
   // 1. working: actively thinking or replying
@@ -145,36 +124,15 @@ function deriveLiveScene(input: DeriveDamiaoSceneInput): {
     return { id: 'alert', subtitle: `有 ${needsAttentionCount} 个后台 Worker 需要处理` }
   }
 
-  const recentPatrol = liveActivity?.recentPatrol ?? null
-  const patrolAgeMs = recentPatrol ? parsePatrolAgeMs(recentPatrol.createdAt, nowMs) : null
-  const recentPatrolDelivered =
-    recentPatrol !== null
-    && recentPatrol.decision === 'deliver'
-    && patrolAgeMs !== null
-    && patrolAgeMs <= ALERT_PATROL_WINDOW_MS
-
-  if (recentPatrolDelivered) {
-    return { id: 'alert', subtitle: recentPatrol.summary.trim() || '刚发现新动态' }
-  }
   if (unreadTotal > 0) return { id: 'alert', subtitle: `有 ${unreadTotal} 条未读消息` }
 
-  const runningSchedules = liveActivity?.runningSchedules ?? []
-  const recentPatrolActive =
-    recentPatrol !== null
-    && patrolAgeMs !== null
-    && patrolAgeMs <= PATROLLING_WINDOW_MS
-
-  // 3. patrolling: running schedule or very recent patrol (<= 35s)
-  if (runningSchedules.length > 0 || recentPatrolActive) {
-    if (runningSchedules.length > 0) {
-      const firstTitle = runningSchedules[0]!.title.trim()
-      return {
-        id: 'patrolling',
-        subtitle: firstTitle ? `定时任务：${firstTitle}` : '正在执行定时任务…',
-      }
+  const runningSchedule = liveActivity?.runningSchedules[0]
+  if (runningSchedule) {
+    const title = runningSchedule.title.trim()
+    return {
+      id: 'patrolling',
+      subtitle: title ? `定时任务：${title}` : '正在执行定时任务…',
     }
-    const summary = recentPatrol?.summary.trim()
-    return { id: 'patrolling', subtitle: summary || '正在巡逻检查…' }
   }
 
   const activeWatches = (liveActivity?.activeWatches ?? []).filter(
@@ -205,13 +163,6 @@ function deriveLiveScene(input: DeriveDamiaoSceneInput): {
     }
   }
 
-  // 6. idle: fallback
-  if (recentPatrol) {
-    return {
-      id: 'idle',
-      subtitle: `上次巡逻 ${formatRelativePatrolAge(recentPatrol.createdAt, nowMs)}`,
-    }
-  }
   return { id: 'idle', subtitle: '桌边待命' }
 }
 

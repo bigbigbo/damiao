@@ -1,0 +1,122 @@
+import { randomUUID } from 'node:crypto'
+import {
+  ConflictError, NotFoundError, ValidationError, type CreateProactiveTodo, type ProactiveFocus,
+  type ProactiveTodo, type SetProactiveFocus, type UpdateProactiveTodo,
+} from '@damiao/contracts'
+import type { Connection } from '../../platform/sqlite-store.js'
+import { evidenceBinding, feedEvidenceReader } from './evidence.js'
+import { readFeedPage, type FeedSource } from './feeds.js'
+
+export const DAY_MS = 86_400_000
+export const asIso = (value: string | null) => value === null ? null : new Date(value).toISOString()
+export const earliestFadeAt = (progressAt: number, dueAt: string | null) =>
+  Math.max(progressAt + 3 * DAY_MS, dueAt ? Date.parse(dueAt) + DAY_MS : 0)
+const todoColumns = `id, legacy_ref AS legacyRef, title, subject, intent_key AS intentKey, material_key AS materialKey,
+  origin, state, owner, completion, report_required AS reportRequired, due_at AS dueAt, snoozed_until AS snoozedUntil,
+  fade_at AS fadeAt, closed_at AS closedAt, close_reason AS closeReason, undo_until AS undoUntil, version, created_at AS createdAt, updated_at AS updatedAt,
+  json_extract(evidence_json, '$.continuation.needsReconfirmation') AS needsReconfirmation`
+type TodoRow = Omit<ProactiveTodo, 'reportRequired' | 'needsReconfirmation'> & { reportRequired: number; needsReconfirmation: number | null }
+const decodeTodo = ({ reportRequired, needsReconfirmation, ...row }: TodoRow): ProactiveTodo => ({
+  ...row, reportRequired: reportRequired === 1, ...(needsReconfirmation === 1 && row.state === 'open' ? { needsReconfirmation: true } : {}),
+})
+
+export function listTodos(db: Connection, now: Date) {
+  return db.prepare<[string], TodoRow>(`SELECT ${todoColumns} FROM todos WHERE state = 'open' OR closed_at >= ?
+    ORDER BY state <> 'open', COALESCE(closed_at, updated_at) DESC, id`).all(new Date(now.getTime() - 30 * DAY_MS).toISOString()).map(decodeTodo)
+}
+
+function todoRowById(db: Connection, id: string): TodoRow {
+  const row = db.prepare<[string, string, string], TodoRow>(`SELECT ${todoColumns} FROM todos
+    WHERE id = ? OR legacy_ref = ? ORDER BY id <> ? LIMIT 1`).get(id, id, id)
+  if (!row) throw new NotFoundError({ message: '待办不存在。' })
+  return row
+}
+const todoById = (db: Connection, id: string) => decodeTodo(todoRowById(db, id))
+
+export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Type, now: Date, sourceRef: string | null,
+  sources: readonly FeedSource[] = []) {
+  const id = randomUUID()
+  const feedId = input.completionFeedId
+  const feed = feedId ? readFeedPage(db, now, sources, { limit: 1 }, undefined, feedId).feeds[0] : undefined
+  const binding = feed && evidenceBinding(feed, feedEvidenceReader(db)(feed.id))
+  if (feedId && (!binding || !input.completionCondition?.trim()
+    || !sources.some((pair) => pair.sensorId === binding.sensorId && pair.bindingId === binding.bindingId))) {
+    throw new ValidationError({ message: '可核实结案需要可用的原始动态和明确的完成条件。' })
+  }
+  db.prepare(`INSERT INTO todos
+    (id, title, subject, intent_key, material_key, origin, state, owner, completion, report_required, due_at,
+      binding_json, evidence_json, created_at, updated_at)
+    VALUES (?, ?, ?, 'todo', 'initial', 'explicit', 'open', ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(id, input.title.trim(), `manual:${id}`, input.owner ?? 'user', binding ? 'verified' : 'manual', Number(input.reportRequired ?? false),
+      asIso(input.dueAt ?? null), JSON.stringify(binding ?? {}), JSON.stringify({ sourceRef, completionCondition: input.completionCondition?.trim() }),
+      now.toISOString(), now.toISOString())
+  return todoById(db, id)
+}
+
+export function updateTodo(db: Connection, id: string, input: typeof UpdateProactiveTodo.Type, now: Date) {
+  const row = todoRowById(db, id)
+  const todo = decodeTodo(row)
+  if (todo.version !== input.version) throw new ConflictError({ message: '待办已更新，请刷新后重试。' })
+  if (input.undoVerified && (todo.state !== 'done' || todo.closeReason !== 'verified' ||
+    !todo.undoUntil || todo.undoUntil <= now.toISOString())) {
+    throw new ValidationError({ message: '该自动结案已无法撤销。' })
+  }
+  const state = input.undoVerified ? 'open' : input.state ?? todo.state
+  const origin = input.claim ? 'explicit' : todo.origin
+  if (state === 'faded' && origin === 'explicit') {
+    throw new ValidationError({ message: '认领已淡出的待办时，必须同时重新打开。' })
+  }
+  if (state === 'open' && todo.state !== 'open' && db.prepare(`SELECT 1 FROM todos
+    WHERE id <> ? AND subject = ? AND intent_key = ? AND state = 'open'`).get(todo.id, todo.subject, todo.intentKey)) {
+    throw new ConflictError({ message: '同一对象已有打开的待办。' })
+  }
+  const iso = now.toISOString()
+  const title = input.title?.trim() ?? todo.title
+  const owner = input.owner ?? todo.owner
+  const dueAt = input.dueAt === undefined ? todo.dueAt : asIso(input.dueAt)
+  const fadeAt = origin === 'explicit' || todo.fadeAt === null ? null
+    : new Date(Math.max(Date.parse(todo.fadeAt), dueAt ? Date.parse(dueAt) + DAY_MS : 0)).toISOString()
+  const snoozedUntil = input.snoozedUntil === undefined ? todo.snoozedUntil : asIso(input.snoozedUntil)
+  const confirms = row.needsReconfirmation === 1 && (input.claim === true || input.title !== undefined || input.owner !== undefined
+    || input.state !== undefined || input.dueAt !== undefined || input.snoozedUntil !== undefined)
+  if (!confirms && title === todo.title && owner === todo.owner && dueAt === todo.dueAt && snoozedUntil === todo.snoozedUntil
+    && origin === todo.origin && state === todo.state) return todo
+  db.prepare(`UPDATE todos SET title = ?, owner = ?, due_at = ?, snoozed_until = ?, origin = ?, state = ?,
+    closed_at = ?, close_reason = ?, fade_at = ?, undo_until = CASE WHEN ? = 'open' THEN NULL ELSE undo_until END,
+    evidence_json = json_remove(evidence_json, '$.continuation.needsReconfirmation'),
+    version = version + 1, updated_at = ? WHERE id = ?`)
+    .run(title, owner, dueAt, snoozedUntil, origin, state, state === 'open' ? null : todo.closedAt ?? iso,
+      state === 'open' ? null : state === todo.state ? todo.closeReason : 'manual',
+      fadeAt, state, iso, todo.id)
+  if (state !== 'open') endFocus(db, iso, todo.id)
+  return todoById(db, todo.id)
+}
+
+export function currentFocus(db: Connection) {
+  return db.prepare<[], ProactiveFocus>(`SELECT id, todo_id AS todoId, subject, label, started_at AS startedAt,
+    ended_at AS endedAt, version FROM focus WHERE ended_at IS NULL`).get() ?? null
+}
+
+function endFocus(db: Connection, at: string, todoId?: string) {
+  return todoId === undefined
+    ? db.prepare('UPDATE focus SET ended_at = ?, version = version + 1 WHERE ended_at IS NULL').run(at).changes
+    : db.prepare('UPDATE focus SET ended_at = ?, version = version + 1 WHERE ended_at IS NULL AND todo_id = ?').run(at, todoId).changes
+}
+
+export function setFocus(db: Connection, input: typeof SetProactiveFocus.Type, now: Date, sourceRef: string) {
+  const current = currentFocus(db)
+  const iso = now.toISOString()
+  const todo = input.todoId ? todoById(db, input.todoId) : null
+  if (todo && todo.state !== 'open') throw new ValidationError({ message: '只能专注于打开的待办。' })
+  const label = input.label?.trim() ?? todo?.title
+  if (label === undefined) {
+    endFocus(db, iso)
+    return null
+  }
+  if (current?.label === label && current.todoId === (todo?.id ?? null)) return current
+  endFocus(db, iso)
+  const id = randomUUID()
+  db.prepare(`INSERT INTO focus (id, todo_id, subject, label, source_ref, started_at) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(id, todo?.id ?? null, todo?.subject ?? `manual:${id}`, label, sourceRef, iso)
+  return currentFocus(db)
+}

@@ -143,10 +143,10 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
     { ...schedule, id: 's-5', title: '已取消的约定', status: 'cancelled', nextFireAt: null },
   ]
   const legacy = [{ focusKey: 'F-15', title: '旧提醒', remindAt: when, status: 'needs_review', reason: '需要核实' }]
-  let patrolReads = 0
   const api = {
     listSchedules: () => Effect.sync(() => { reads++; return { items: [schedule, task, failed, ...history], legacy } }),
-    getAttentionLogs: () => Effect.sync(() => { patrolReads++; return { items: [] } }),
+    getProactiveState: () => Effect.succeed({ todos: [], focus: null, facts: [], preferences: { windowHours: 48 } }),
+    getProactiveFeeds: () => Effect.succeed({ feeds: [], nextBefore: null }),
     changeSchedule: (id: string, action: ScheduleAction, version: number) => Effect.sync(() => {
       assert.equal(id, schedule.id)
       assert.equal(version, schedule.version)
@@ -227,19 +227,9 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
   assert.doesNotMatch(byId('focus-schedule-s-1').textContent ?? '', /下次触发/)
   assert.deepEqual(actions, ['pause', 'resume', 'cancel'])
 
-  assert.equal(patrolReads, 0)
-  await act(() => byId('focus-tab-records').click())
-  const journalToggle = byId('patrol-journal-toggle')
-  assert.equal(byId('focus-tab-records').getAttribute('aria-selected'), 'true')
-  assert.equal(journalToggle.closest('[hidden]'), null)
-  assert.equal(journalToggle.getAttribute('aria-expanded'), 'false')
-  await act(() => journalToggle.click())
-  await waitFor(/最近没有巡逻记录/)
-  assert.equal(patrolReads, 1)
-  await act(() => journalToggle.click())
-  await act(() => byId('focus-tab-todo').click())
+  await act(() => byId('focus-tab-overview').click())
   await render()
-  assert.equal(byId('focus-tab-todo').getAttribute('aria-selected'), 'true')
+  assert.equal(byId('focus-tab-overview').getAttribute('aria-selected'), 'true')
 
   async function setSchedules(items: Schedule[]) {
     await act(async () => {

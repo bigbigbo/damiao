@@ -62,7 +62,6 @@ test('GET /v1/live-activity requires auth and returns a valid LiveActivitySnapsh
   assert.equal(emptyResp.status, 200)
   const emptySnapshot = Schema.decodeUnknownSync(LiveActivitySnapshot)(await emptyResp.json())
   assert.deepEqual(emptySnapshot.activeWatches, [])
-  assert.equal(emptySnapshot.recentPatrol, null)
   assert.deepEqual(emptySnapshot.runningSchedules, [])
   assert.equal(emptySnapshot.proactivePaused, false)
   assert.equal(emptySnapshot.pendingAttentionCount, 0)
@@ -109,12 +108,6 @@ test('GET /v1/live-activity requires auth and returns a valid LiveActivitySnapsh
     worker.run('attention-b', message.id, 'session-attention', 'second', 'live', 'needs_input', 'session-question', t1, t1)
     worker.run('completed-session', message.id, 'session-done', 'other', 'live', 'needs_input', 'q', t1, t1)
 
-    db.exec("INSERT INTO loops (id, title, court, close_by, created_at, updated_at) VALUES ('loop-live', '版本验收', 'you', 'you', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
-    const touch = db.prepare(`INSERT INTO touches (id, at, loop_id, lane, posture, shadow, meta_json) VALUES (?, ?, ?, 'work', ?, 0, ?)`)
-    touch.run('log-older', t1, 'loop-live', 'tray', '{}')
-    touch.run('log-newer', t2, 'loop-live', 'card', '{}')
-    touch.run('touch_triage_state', t3, null, 'quiet', '{"triage":{}}')
-
     // Schedule with one running run and one completed run
     db.prepare(`
       INSERT INTO schedules (
@@ -144,10 +137,10 @@ test('GET /v1/live-activity requires auth and returns a valid LiveActivitySnapsh
   }))
 
   // Pause proactive notifications via API
-  const pauseResp = await fetch(`${url}/attention/config`, {
+  const pauseResp = await fetch(`${url}/proactive/preferences`, {
     method: 'PUT',
     headers: { ...headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutedUntil: '2099-01-01T00:00:00Z' }),
+    body: JSON.stringify({ muted: true }),
     signal: AbortSignal.timeout(5_000),
   })
   assert.equal(pauseResp.status, 200)
@@ -160,12 +153,6 @@ test('GET /v1/live-activity requires auth and returns a valid LiveActivitySnapsh
     new Set(['session-active', 'session-attention', 'session-history', 'session-quiet']))
   assert.deepEqual(snapshot.activeWatches.find(({ watchId }) => watchId === 'session-active'), {
     watchId: 'session-active', goal: '盯紧 PR 审查代理', targets: ['reviewer', 'second-reviewer', 'starting'], updatedAt: t2,
-  })
-  assert.deepEqual(snapshot.recentPatrol, {
-    id: 'log-newer',
-    decision: 'deliver',
-    summary: '版本验收：这件事有进展，已发出提醒。',
-    createdAt: t2,
   })
   assert.deepEqual(snapshot.runningSchedules, [
     {
