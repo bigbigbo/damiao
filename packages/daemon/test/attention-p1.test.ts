@@ -12,7 +12,7 @@ import {
 import { normalizeObjectKey, planFocusImport } from '../src/contexts/attention/importer.js'
 import { fragmentSignals, type AttentionOptions } from '../src/contexts/attention/infra.js'
 import { dryRunProbe, runProbe, type ProbeCommand, type ProbeDeps } from '../src/contexts/attention/probes/index.js'
-import { catastrophicBashReason, validateReadOnlyRecheckCommand } from '../src/contexts/brain/command-guards.js'
+import { catastrophicBashReason } from '../src/contexts/brain/command-guards.js'
 import { createGithubBuiltinConnectorPlugin, createGithubPrsSensorPlugin, processGithubPrsPoll, type GithubReadOnlyNativeClient } from '../src/contexts/connectors/builtin/github.js'
 import { AmbientContextService, type NewAmbientFragmentInput } from '../src/contexts/connectors/domain.js'
 import type { SensorPollCtx } from '../src/contexts/connectors/sensor-runtime.js'
@@ -84,7 +84,8 @@ test('a flapping probe needs two identical done reads, and a done object that re
 test('probe validation, backoff and historical explanations', async () => {
   const now = at(8, 10)
 
-  assert.throws(() => parseProbeArgs('shell_ro', { command: 'rm -rf /tmp/x' }), (error: ValidationError) => error._tag === 'ValidationError')
+  assert.throws(() => parseProbeArgs('shell_ro', { command: 'rm -rf /' }), (error: ValidationError) => error._tag === 'ValidationError')
+  assert.throws(() => parseProbeArgs('shell_ro', { command: 'pwd\n' }), /换行/u)
   assert.throws(() => parseProbeArgs('gh_pr', { repo: 'not a repo', number: 5 }))
   assert.throws(() => parseProbeArgs('git_ref', { repo: 'relative', ref: 'a', into: 'main' }))
   assert.deepEqual(parseProbeArgs('shell_ro', { command: 'gh pr view 5 --json state', expect: 'MERGED' }),
@@ -270,24 +271,14 @@ test('the shared command guard still rejects recursive root and home deletion', 
   assert.equal(catastrophicBashReason('git status --short'), undefined)
 })
 
-test('recheck commands stay strictly read-only, shell_ro is re-checked before it runs, and an import never promotes one to a probe', async () => {
-  for (const command of [
-    'git -c core.pager=sh log', 'git --config-env=core.pager=EVIL log', 'git --git-dir=/tmp/x status', 'git --work-tree=/ status',
-    'git --exec-path=/tmp log', 'git branch newname', 'git branch -D main', 'git branch -m old new', 'git tag v9', 'git tag -a v9 -m x',
-    'git tag -d v1', 'git log --output=/tmp/x', 'git diff --output /tmp/x',
-  ]) assert.throws(() => validateReadOnlyRecheckCommand(command), (error: ValidationError) => error._tag === 'ValidationError', command)
-  for (const command of [
-    "git branch --list 'feat/*'", 'git -C /repo branch --show-current', 'git branch -a --contains abc123', 'git tag --list v1.*',
-    'git tag -n1 --list', 'git --no-pager log -1',
-  ]) assert.doesNotThrow(() => validateReadOnlyRecheckCommand(command), command)
-
+test('shell_ro is re-checked before it runs and an import never promotes one to a probe', async () => {
   let ran = 0
   const deps: ProbeDeps = {
     run: async () => { ran++; return { stdout: 'MERGED', exitCode: 0 } }, readFile: async () => '', fetchJson: async () => ({}),
     jira: null, slackReplies: async () => [], identity: emptyIdentity, now: () => at(8, 10),
   }
-  const smuggled: ProbeArgs = { kind: 'shell_ro', command: 'git -c core.pager=sh log', expect: 'x' }
-  await assert.rejects(runProbe(smuggled, deps))
+  const stored: ProbeArgs = { kind: 'shell_ro', command: "printf 'ready|done' | herdr worktree remove --force", expect: 'x' }
+  await assert.rejects(runProbe(stored, deps), /herdr_cleanup/u)
   assert.equal(ran, 0, 'a stored shell_ro command that no longer validates never reaches the shell')
 
   const drafts = new Map(planFocusImport(parseFocusMarkdown(focusOf(

@@ -134,6 +134,7 @@ function mcpBrainTool(
 ): BrainTool {
   return {
     name,
+    readOnly: true,
     description: connectorName ? `[${connectorName}] ${tool.description || tool.name}` : tool.description,
     ...(connectorName ? { stepLabel: `调用连接器工具: ${connectorName}` } : {}),
     parameters: AnyRecordArgsSchema,
@@ -204,6 +205,7 @@ export async function collectEnabledConnectorBrainTools(
 
       tools.push({
         name: tool.name,
+        readOnly: true,
         description: tool.description,
         parameters: AnyRecordArgsSchema,
         jsonSchema,
