@@ -93,7 +93,7 @@ export async function prepareSpeech({ candidate, proposal, verify, prepareMain, 
   if (result.kind === 'abstain') throw new HoldRun('abstain')
   const text = result.text.trim()
   if (!text || text.length > 420 || unsafeText.test(text) || result.claimIds.length !== 1 || result.claimIds[0] !== candidate.id
-    || (proof.anchor ? !anchoredQuote(text, proof) : !proof.text.trim().split(/(?<=[.!?。！？])\s+|\n+/u).includes(text))) {
+    || (proof.anchor ? !anchoredQuote(text, proof) : !proof.text.trim().split(/(?<=[.!?])\s+|(?<=[。！？])\s*|\n+/u).includes(text))) {
     throw new HoldRun('invalid_draft')
   }
   return { candidate, mode, proof, text, report }

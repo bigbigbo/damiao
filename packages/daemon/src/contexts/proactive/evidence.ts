@@ -2,7 +2,7 @@ import type { ProactiveFeed } from '@damiao/contracts'
 import type { Connection } from '../../platform/sqlite-store.js'
 import { decodeObservation, type Observation, type VerifyTarget } from '../connectors/verification.js'
 import { object } from './decision-validation.js'
-import { excludedAttribution, type FeedSource } from './feeds.js'
+import { excludedAttribution, readBoundFeedDelta, type FeedSource } from './feeds.js'
 
 export function jsonRecord(raw: string | undefined) {
   try {
@@ -48,6 +48,20 @@ export function boundTarget(binding: EvidenceBinding | undefined, sources: reado
     && pair.bindingId === binding.bindingId)?.generation
   if (!generation) return
   return { ...binding.observation, sensorId: binding.sensorId, connectorId: binding.connectorId, bindingId: binding.bindingId, generation, purpose }
+}
+
+export function updatedObjectKeys(db: Connection, now: Date, sources: readonly FeedSource[], after: number, through: number) {
+  const keys = new Map<string, { sensorId: string; connectorId: string; bindingId: string; objectKey: string }>()
+  for (const { sensorId, connectorId, metadata } of readBoundFeedDelta(db, now, sources, after, through)) {
+    const raw = jsonRecord(metadata)
+    const observation = decodeObservation(raw.observation)
+    const bindingId = raw.bindingId
+    if (!observation?.locator || typeof bindingId !== 'string'
+      || !sources.some((source) => source.sensorId === sensorId && source.connectorId === connectorId && source.bindingId === bindingId)) continue
+    const { objectKey } = observation
+    keys.set(JSON.stringify([sensorId, connectorId, bindingId, objectKey]), { sensorId, connectorId, bindingId, objectKey })
+  }
+  return [...keys.values()]
 }
 
 export function todoEvidence(db: Connection, id: string): EvidenceBinding | undefined {

@@ -559,7 +559,8 @@ export class SensorRuntime {
       if (!this.plugins.has(sensorId) || !registry.getPlugin(connectorId)) return false
       const [sensor, connector] = await Promise.all([this.getRawConfig(sensorId), registry.getRawConfig(connectorId)])
       const current = JSON.stringify([this.bindingGeneration(sensorId, connectorId), sensor.updatedAt, connector.updatedAt])
-      return sensor.enabled && connector.enabled && sensor.connectorId === connectorId && generation === current
+      const boundId = sensor.connectorId === undefined ? this.plugins.get(sensorId)?.connectorId ?? null : sensor.connectorId
+      return sensor.enabled && connector.enabled && boundId === connectorId && generation === current
         && (connector.bindingId ?? connectorId) === target.bindingId
     }
     const stale = { status: 'unknown', reason: 'stale' } as const

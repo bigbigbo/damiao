@@ -13,7 +13,7 @@ import { readPreferences } from './preferences.js'
 import { applyOrganized, closeVerifiedTodo, fadeEligibleTodos, hasOrganizedTodo, reopenVerifiedTodo, type Organized } from './reducer.js'
 import { authorizedFeeds, type ProactiveService } from './service.js'
 import { commitSpeech, notifySpeech, pendingPiSync, prepareSpeech, strongProof, type VerifyPort } from './speech.js'
-import { boundTarget, todoEvidence } from './evidence.js'
+import { boundTarget, todoEvidence, updatedObjectKeys } from './evidence.js'
 import { readFeedPage } from './feeds.js'
 
 const PATROL = 2 * 60 * 60_000
@@ -167,17 +167,16 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       }
       const closed = await read((db) => {
         const { feedSeq } = readProgress(db).consumed
-        const updatedObjects = snapshot.groups.flatMap(({ feed, binding }) =>
-          feed && !feed.baseline && feed.seq > feedSeq && binding
-            ? [{ sensor: binding.sensorId, connector: binding.connectorId, object: binding.observation.objectKey }] : [])
+        const updatedObjects = updatedObjectKeys(db, now(), auth.sources, feedSeq, snapshot.snapshotMaxSeq)
         if (!patrol && !updatedObjects.length) return []
         return db.prepare<[string | null, string], { id: string; version: number }>(`SELECT id, version FROM todos
           WHERE state = 'done' AND close_reason = 'verified'
             AND json_extract(evidence_json, '$.completionRevision') IS NOT NULL
             AND (undo_until > ? OR EXISTS (SELECT 1 FROM json_each(?) x
-              WHERE x.value ->> '$.sensor' = binding_json ->> '$.sensorId'
-                AND x.value ->> '$.connector' = binding_json ->> '$.connectorId'
-                AND x.value ->> '$.object' = binding_json ->> '$.observation.objectKey'))
+              WHERE x.value ->> '$.sensorId' = binding_json ->> '$.sensorId'
+                AND x.value ->> '$.connectorId' = binding_json ->> '$.connectorId'
+                AND x.value ->> '$.bindingId' = binding_json ->> '$.bindingId'
+                AND x.value ->> '$.objectKey' = binding_json ->> '$.observation.objectKey'))
           ORDER BY closed_at DESC LIMIT 3`)
           .all(patrol ? now().toISOString() : null, JSON.stringify(updatedObjects))
           .map((todo) => ({ ...todo, target: boundTarget(todoEvidence(db, todo.id), auth.sources, exclusions, 'reopen') }))

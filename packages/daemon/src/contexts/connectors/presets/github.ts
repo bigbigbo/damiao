@@ -29,6 +29,7 @@ import type { ConnectorPlugin, ConnectorTool } from '../registry.js'
 import type { SensorPlugin } from '../sensor-runtime.js'
 import type { ConnectorVerification } from '../verification.js'
 import { asString, asStringList, findExecutable } from '../connector-utils.js'
+import { sanitizeProofSegment } from './proof-segment.js'
 
 const ALLOWED_GH_PR_READ_SUBCOMMANDS = new Set(['list', 'view', 'checks', 'diff', 'status'])
 const FORBIDDEN_GH_API_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -254,22 +255,27 @@ const githubVerification: ConnectorVerification = {
     const { pr, open, viewerLogin } = await native.readVerificationState(repo, number, signal)
     signal.throwIfAborted()
     if (pr.number !== number || typeof pr.title !== 'string' || typeof pr.updatedAt !== 'string') return { status: 'unknown' }
-    const url = `https://github.com/${repo}/pull/${number}`
+    const title = sanitizeProofSegment(pr.title, 140)
+    const subject = `${repo}#${number}${title ? `「${title}」` : ''}`
     if (open) {
       const { ci, reviewers, activity } = githubPrActivity(open)
       const current = openPrObservation(repo, { ...open, ci, reviewers, activity, author: open.author?.login, viewerLogin })
       if (!current.locator) return { status: 'unknown' }
       const status = target.purpose === 'reopen' || current.materialKey === target.materialKey && current.revision === target.revision
         ? 'confirmed' : 'changed'
-      const requested = reviewers.length ? `待评审人：${reviewers.slice(0, 5).join('、').slice(0, 240)}。` : ''
-      const proof = `${repo}#${number}「${pr.title.slice(0, 300)}」仍开放${open.isDraft ? '（草稿）' : ''}，CI: ${ci}，评审: ${open.reviewDecision ?? '待评审'}。${requested}${url}`
+      const requested = reviewers.slice(0, 5).map((name) => sanitizeProofSegment(name, 40)).filter(Boolean)
+      const review = sanitizeProofSegment(open.reviewDecision ?? '', 32) || '待评审'
+      const proof = [
+        `${subject}仍开放${open.isDraft ? '（草稿）' : ''}，CI: ${ci}，评审: ${review}。`,
+        ...(requested.length ? [`${repo}#${number} 待评审人：${requested.join('、')}。`] : []),
+      ].join('\n')
       return { status, revision: current.revision, proof }
     }
     if (pr.state !== 'MERGED' && pr.state !== 'CLOSED') return { status: 'unknown' }
     const current = prObservation(repo, number, pr.state, pr.updatedAt, pr.title)
     if (!current.locator) return { status: 'unknown' }
     return { status: pr.state === 'MERGED' ? 'resolved' : 'withdrawn', revision: current.revision,
-      proof: `${repo}#${number}「${pr.title.slice(0, 300)}」${pr.state === 'MERGED' ? '已合并' : '已关闭（未合并）'}。${url}` }
+      proof: `${subject}${pr.state === 'MERGED' ? '已合并' : '已关闭（未合并）'}。` }
   },
 }
 

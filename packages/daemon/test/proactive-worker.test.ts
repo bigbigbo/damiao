@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
 import { SourceId } from '@damiao/contracts'
-import { Effect, Exit, Scope } from 'effect'
+import { Effect, Exit, Layer, Scope } from 'effect'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
+import { createMcpConnectorRegistration } from '../src/contexts/connectors/mcp-pool.js'
+import { readSensorConfigFile, writeSensorConfigFile } from '../src/contexts/connectors/sensor-runtime.js'
 import { postOriginReply, postUserMessage } from '../src/contexts/conversation/infra.js'
 import { readProgress } from '../src/contexts/proactive/checkpoint.js'
 import { readSnapshot, type Candidate } from '../src/contexts/proactive/context.js'
@@ -18,6 +20,7 @@ import { authorizedFeeds, changed, ProactiveService } from '../src/contexts/proa
 import { commitSpeech } from '../src/contexts/proactive/speech.js'
 import { makeProactiveWorker, type ProactiveWorkerOptions } from '../src/contexts/proactive/worker.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../src/platform/sqlite-store.js'
+import { CommandRunner } from '../src/platform/command-runner.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
 
@@ -36,7 +39,8 @@ async function eventually(predicate: () => boolean | Promise<boolean>) {
   assert.fail('Timed out waiting for proactive worker')
 }
 
-async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions> = {}, runInServer = false) {
+async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions> = {}, runInServer = false,
+  daemonOptions: Pick<NonNullable<Parameters<typeof startTestDaemon>[0]>, 'connectors' | 'commandRunner'> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'damiao-proactive-replay-'))
   const previous = process.env.DAMIAO_DIR
   process.env.DAMIAO_DIR = directory
@@ -44,7 +48,7 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
   const now = () => new Date(ms)
   let scope = Scope.makeUnsafe()
   const app = await startTestDaemon({
-    port: 0, proactiveClock: now, ...(runInServer ? { proactiveWorker: { now, ...overrides } } : {}),
+    port: 0, proactiveClock: now, ...(runInServer ? { proactiveWorker: { now, ...overrides } } : {}), ...daemonOptions,
   }).finally(() => {
     if (previous === undefined) delete process.env.DAMIAO_DIR
     else process.env.DAMIAO_DIR = previous
@@ -340,16 +344,21 @@ async function ticketFixture(f: Replay, { mcp = false, historical = false } = {}
       }
     `)
   }
+  const observationPath = join(f.directory, 'sensors', 'fixture-observation.json')
+  const setObservation = (revision: string, materialKey = 'pending') => writeFile(observationPath, JSON.stringify(historical ? {} : {
+    observation: { objectKey: 'AC-7', materialKey, revision, locator: { kind: mcp ? 'mcp' : 'ticket', version: 1, args: { id: 'AC-7' } } },
+  }))
+  await setObservation('r1')
   await writeFile(join(f.directory, 'sensors', 'acme.mjs'), `
+    import { readFile } from 'node:fs/promises'
     export default {
       id: 'acme-ticket-pull', connectorId: ${JSON.stringify(connectorId)}, name: 'Acme tickets',
       description: 'Ticket sensor', mode: 'pull', configSchema: [],
-      async poll({ now }) {
+      async poll({ now, signal }) {
         return { baselineEstablished: true, nextCursor: {}, events: [], fragments: [{
           source: 'acme-tickets', threadId: 'AC-7', sender: 'Acme', timestamp: now.toISOString(),
-          content: ${JSON.stringify(ticketNotice)}, metadata: ${JSON.stringify(historical ? {} : { observation: {
-            objectKey: 'AC-7', materialKey: 'pending', revision: 'r1', locator: { kind: mcp ? 'mcp' : 'ticket', version: 1, args: { id: 'AC-7' } },
-          } })},
+          content: ${JSON.stringify(ticketNotice)},
+          metadata: JSON.parse(await readFile(new URL('./fixture-observation.json', import.meta.url), { signal, encoding: 'utf8' })),
         }] }
       }
     }
@@ -362,7 +371,119 @@ async function ticketFixture(f: Replay, { mcp = false, historical = false } = {}
   assert.equal((await f.operate(f.ambient.runSensor(ticketSensor))).insertedCount, 1)
   f.advance(1000)
   const feedId = (await f.operate(f.state.feeds({ limit: 1 }))).feeds[0]!.id
-  return { setProof, feedId, connectorId, toolCalls, delayTool: (promise: Promise<void>) => { toolDelay = promise } }
+  return { setProof, setObservation, feedId, connectorId, toolCalls, delayTool: (promise: Promise<void>) => { toolDelay = promise } }
+}
+
+test('verified speech accepts a standalone Chinese claim without whitespace between sentences', async (t) => {
+  const f = await fixture(t)
+  const { setProof } = await ticketFixture(f)
+  await setProof('confirmed', 'r1', 'AC-7 正在部署。AC-7 仍在等待复核。')
+  f.setDraft(async (prompt) => {
+    const { id } = JSON.parse(prompt.split('\n').at(-1)!)
+    return JSON.stringify({ kind: 'say', text: 'AC-7 仍在等待复核。', claimIds: [id] })
+  })
+  await f.operate(f.state.setFocus({ label: 'Check deployment' }))
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.sent())[0]?.content === 'AC-7 仍在等待复核。')
+})
+
+for (const scenario of ['github-open', 'github-report', 'jira-open'] as const) {
+  test(`real preset ${scenario} sends a safe verified claim through the worker`, async (t) => {
+    const timestamp = new Date(Date.now() - 1000).toISOString()
+    const title = '升级<Dialog>\u0000 https://fixture.example/secret 标签 ]( [文档](https://fixture.example/docs) 。' + '摘要'.repeat(250)
+    let prState = 'OPEN'
+    let githubReads = 0
+    let jiraReads = 0
+    const pr = () => ({
+      number: 5, title, url: 'https://github.com/owner/allowed/pull/5', updatedAt: timestamp, state: prState,
+      isDraft: false, reviewDecision: 'REVIEW_REQUIRED', reviewRequests: {
+        nodes: [{ requestedReviewer: { login: 'reviewer-one' } }],
+      },
+      commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+    })
+    const issue = {
+      key: 'ABC-7', fields: { summary: title, updated: timestamp, status: { name: '进行中', statusCategory: { key: 'indeterminate' } },
+        priority: { name: 'High' }, assignee: { displayName: '维护者 <Team> https://fixture.example/team' }, duedate: '2027-01-03' },
+    }
+    const f = await fixture(t, {}, false, {
+      commandRunner: Layer.succeed(CommandRunner, { run: ({ command, args }) => Effect.sync(() => {
+        assert.equal(command, 'gh')
+        let payload: unknown
+        if (args[0] === 'pr' && args.includes('merged')) payload = []
+        else if (args.includes('number=5')) {
+          githubReads++
+          payload = { data: { repository: { pullRequest: pr() } } }
+        } else if (args.some((arg) => arg.includes('refs(refPrefix'))) {
+          payload = { data: { repository: { refs: { nodes: [] } } } }
+        } else {
+          assert.ok(args.some((arg) => arg.includes('pullRequests(')))
+          payload = [{ data: { repository: { pullRequests: { nodes: [pr()] } } } }]
+        }
+        return { stdout: JSON.stringify(payload), stderr: '' }
+      }) }),
+      connectors: { autoPoll: false, findGhExecutable: () => '/fixture/gh', fetchImpl: async (input) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/rest/api/3/issue/ABC-7') {
+          jiraReads++
+          return Response.json(issue)
+        }
+        assert.equal(path, '/rest/api/3/search/jql')
+        return Response.json({ issues: [issue], isLast: true })
+      } },
+    })
+    const jira = scenario === 'jira-open'
+    const sensor = jira ? 'jira-assigned' : 'github-prs'
+    if (jira) {
+      await f.operate(f.ambient.updateConnectorV2('jira', { enabled: true, config: { baseUrl: 'https://jira.example.test' } }))
+      await f.operate(f.ambient.updateSensor(sensor, { enabled: true }))
+    } else {
+      await f.operate(f.ambient.updateConnectorV2('github', { enabled: true }))
+      await f.operate(f.ambient.updateSensor(sensor, { enabled: true, config: { repositories: ['owner/allowed'] } }))
+    }
+    const pulled = await f.operate(f.ambient.runSensor(sensor))
+    assert.equal(pulled.error, null)
+    assert.equal(pulled.insertedCount, 1)
+    f.advance(1000)
+    const feed = (await f.operate(f.state.feeds({ limit: 1 }))).feeds[0]!
+    const todo = scenario === 'github-report' ? await f.operate(f.state.createTodo({
+      title: 'Report PR #5 merge', completionCondition: 'PR is merged', completionFeedId: feed.id, reportRequired: true,
+    })) : undefined
+    if (todo) prState = 'MERGED'
+    f.setDecision(async (_shared, groups) => {
+      const item = (groups as readonly Candidate[]).find((candidate) => todo ? candidate.todo?.id === todo.id : candidate.feed?.id === feed.id)
+      return proposal(item!.id, 'quiet', 'current')
+    })
+    let proof = ''
+    f.setDraft(async (prompt) => {
+      const { id, evidence, anchor } = JSON.parse(prompt.split('\n').at(-1)!)
+      assert.equal(anchor, undefined)
+      proof = evidence
+      return JSON.stringify({ kind: 'say', text: proof.split('\n')[0], claimIds: [id] })
+    })
+    await f.operate(f.state.setFocus({ label: 'Check delivery status' }))
+    await f.start()
+    await f.wake()
+    await eventually(async () => (await f.runs()).some(({ status }) => status !== 'running'))
+    assert.equal((await f.runs()).at(-1)?.status, 'sent', JSON.stringify(await f.runs()))
+    assert.equal(jira ? jiraReads : githubReads, 1)
+    assert.doesNotMatch(proof, /[<>\u0000]|https?:\/\/|\]\s*(?:\(|\[)/i)
+    const content = (await f.sent())[0]!.content
+    assert.ok(content.length <= 420)
+    assert.match(content, /升级Dialog 标签 文档/)
+    if (jira) {
+      assert.match(content, /^ABC-7.*当前状态：进行中/)
+      assert.match(proof, /\nABC-7 截止：2027-01-03。$/)
+    } else if (!todo) {
+      assert.match(content, /^owner\/allowed#5.*仍开放/)
+      assert.match(proof, /\nowner\/allowed#5 待评审人：reviewer-one。$/)
+    } else {
+      assert.match(content, /^owner\/allowed#5.*已合并。$/)
+      assert.deepEqual(await f.read((db) => db.prepare(`SELECT t.state, t.undo_until AS undoUntil, m.content, d.verified_at AS verifiedAt
+        FROM todos t JOIN deliveries d ON d.todo_id = t.id JOIN messages m ON m.id = d.message_id WHERE t.id = ?`).get(todo.id)),
+      { state: 'done', undoUntil: new Date(f.now().getTime() + 7 * DAY).toISOString(), content, verifiedAt: f.now().toISOString() })
+    }
+  })
 }
 
 for (const status of ['confirmed', 'changed', 'withdrawn', 'unknown', 'resolved', 'stale-revision'] as const) {
@@ -444,6 +565,54 @@ test('a report closes only with an atomic verified delivery from the bound ticke
   await assert.rejects(f.operate(f.state.updateTodo(todo.id, { version: todo.version + 1, undoVerified: true })), /无法撤销/)
 })
 
+test('a new revision of a delivered material reopens the verified Todo without patrol', async (t) => {
+  const f = await fixture(t)
+  const { setProof, setObservation, feedId } = await ticketFixture(f)
+  f.setDraft(async (prompt) => {
+    const { id, evidence } = JSON.parse(prompt.split('\n').at(-1)!)
+    return JSON.stringify({ kind: 'say', text: evidence, claimIds: [id] })
+  })
+  await f.operate(f.state.setFocus({ label: 'Check deployment' }))
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.sent()).length === 1)
+  assert.equal((await f.snapshot()).groups.length, 0)
+  await f.stop()
+  await f.write(({ db }) => {
+    // Keep the worker clock aligned with the real connector's proof TTL.
+    const sentAt = new Date(f.now().getTime() - 31 * MINUTE).toISOString()
+    db.prepare('UPDATE deliveries SET sent_at = ?').run(sentAt)
+    db.prepare('UPDATE messages SET created_at = ? WHERE id IN (SELECT message_id FROM deliveries)').run(sentAt)
+  })
+  const todo = await f.operate(f.state.createTodo({
+    title: 'Deploy AC-7', completionCondition: 'Connector confirms deployment', completionFeedId: feedId,
+  }))
+  const current = async () => (await f.operate(f.state.state())).todos.find(({ id }) => id === todo.id)!
+  f.setDecision(async (_shared, groups) => {
+    const item = (groups as readonly Candidate[]).find(({ todo: entry }) => entry?.id === todo.id)
+    return item ? { ...quiet, updates: [{ id: item.id, action: 'check_done', evidenceIds: [item.id] }] } : quiet
+  })
+  await setProof('resolved', 'r2')
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.runs()).slice(1).some(({ status }) => status !== 'running'))
+  assert.equal((await current()).state, 'done', JSON.stringify(await f.runs()))
+  const patrol = (await f.progress()).lastPatrolAt
+  f.setDecision(async () => quiet)
+  await setProof('confirmed', 'r3')
+  await setObservation('r3')
+  assert.equal((await f.operate(f.ambient.runSensor(ticketSensor))).insertedCount, 1)
+  f.advance(1000)
+  assert.deepEqual((await f.snapshot()).groups, [], 'The original delivery still suppresses both revisions from decision groups')
+  await eventually(async () => {
+    f.advance(50)
+    return (await f.runs()).some(({ reason }) => reason === 'counterevidence')
+  })
+  assert.equal((await current()).state, 'open')
+  assert.equal((await f.progress()).lastPatrolAt, patrol)
+  assert.equal((await f.sent()).length, 1)
+})
+
 for (const mode of ['historical', 'current', 'ring'] as const) {
   test(`MCP without a verifier: ${mode} ${mode === 'historical' ? 'may quote a lead quietly' : 'must not send'}`, async (t) => {
     const f = await fixture(t, { allowRing: true })
@@ -489,6 +658,54 @@ test('declared MCP verification forwards only explicit mapped read-only argument
   assert.deepEqual(await inFlight, { status: 'unknown', reason: 'stale' })
   assert.deepEqual(await f.ambient.verify(target, signal), { status: 'unknown', reason: 'stale' })
   assert.deepEqual(toolCalls, Array.from({ length: 2 }, () => ({ name: 'read_ticket', args: { ticket: 'AC-7' } })))
+})
+
+test('declared MCP verification propagates its hard deadline to the tool transport', async (t) => {
+  const f = await fixture(t)
+  const { connectorId } = await ticketFixture(f, { mcp: true })
+  const { mcpPool, connectorRegistry } = f.ambient
+  const tool = { name: 'read_ticket', description: 'Read one ticket', readOnly: true }
+  t.mock.method(mcpPool, 'listTools', async () => [tool])
+  let transportSignal: AbortSignal | undefined
+  t.mock.method(mcpPool, 'callTool', async (...args: Parameters<typeof mcpPool.callTool>) => {
+    transportSignal = args[3]?.signal
+    await pause(10_000, undefined, { signal: transportSignal })
+    assert.fail('Timed-out verification must cancel the underlying request')
+  })
+  connectorRegistry.register(createMcpConnectorRegistration({ id: connectorId, name: 'Acme', description: 'MCP tickets', mcpPool }))
+  await connectorRegistry.updateConfig(connectorId, {
+    config: { verifyTool: { toolName: tool.name, argMap: { ticket: 'id' } }, readOnlyTools: [tool.name] },
+  })
+  const { sources } = await f.operate(authorizedFeeds(f.ambient))
+  const active = sources.find((pair) => pair.sensorId === ticketSensor)!
+  assert.deepEqual(await f.ambient.verify({
+    sensorId: ticketSensor, connectorId, bindingId: active.bindingId!, generation: active.generation,
+    purpose: 'speak', objectKey: 'AC-7', materialKey: 'pending', revision: 'r1',
+    locator: { kind: 'mcp', version: 1, args: { id: 'AC-7' } },
+  }, new AbortController().signal), { status: 'unknown', reason: 'timeout' })
+  assert.equal(transportSignal?.aborted, true)
+})
+
+test('verification uses the installed Sensor binding when omitted, but not when explicitly null', async (t) => {
+  const f = await fixture(t)
+  const { connectorId } = await ticketFixture(f)
+  const file = await readSensorConfigFile(f.directory)
+  const { connectorId: _stored, ...stored } = file.sensors[ticketSensor]!
+  const writeBinding = (binding: typeof stored & { connectorId?: null }) =>
+    writeSensorConfigFile(f.directory, { ...file, sensors: { ...file.sensors, [ticketSensor]: binding } })
+  await writeBinding(stored)
+  assert.equal((await f.ambient.sensorRuntime.getRawConfig(ticketSensor)).connectorId, undefined)
+  const { sources } = await f.operate(authorizedFeeds(f.ambient))
+  const active = sources.find((pair) => pair.sensorId === ticketSensor)!
+  const target = {
+    sensorId: ticketSensor, connectorId, bindingId: active.bindingId!, generation: active.generation,
+    purpose: 'speak' as const, objectKey: 'AC-7', materialKey: 'pending', revision: 'r1',
+    locator: { kind: 'ticket', version: 1, args: { id: 'AC-7' } },
+  }
+  const signal = new AbortController().signal
+  assert.equal((await f.ambient.verify(target, signal)).status, 'confirmed')
+  await writeBinding({ ...stored, connectorId: null })
+  assert.deepEqual(await f.ambient.verify(target, signal), { status: 'unknown', reason: 'stale' })
 })
 
 test('excluding an installed source hides its facts and prevents even an attributed historical send', async (t) => {

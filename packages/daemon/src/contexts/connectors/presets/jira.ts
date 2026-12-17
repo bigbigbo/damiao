@@ -18,6 +18,7 @@ import { LEGACY_MIGRATED_SENSOR_IDS } from '../migration.js'
 import type { ConnectorPlugin, ConnectorTool } from '../registry.js'
 import type { SensorPlugin } from '../sensor-runtime.js'
 import type { ConnectorVerification } from '../verification.js'
+import { sanitizeProofSegment } from './proof-segment.js'
 import { asString, asStringList, validateHttpBaseUrl } from '../connector-utils.js'
 
 export interface JiraReadOnlyNativeClient {
@@ -89,7 +90,18 @@ const jiraVerification: ConnectorVerification = {
     signal.throwIfAborted()
     if (!current || current.observation.objectKey !== target.objectKey) return { status: 'unknown' }
     const { status, category, priority, assignee, dueAt, summary, observation, resolution } = current
-    const proof = `${key}「${summary.slice(0, 300)}」当前状态：${status.slice(0, 100)}；优先级：${priority.slice(0, 100)}；负责人：${assignee?.slice(0, 100) ?? '未分配'}。${resolution ? `解决结果：${resolution.slice(0, 100)}。` : ''}${dueAt ? `截止：${dueAt.slice(0, 32)}。` : ''}`
+    const title = sanitizeProofSegment(summary, 140)
+    const state = sanitizeProofSegment(status, 40)
+    if (!state) return { status: 'unknown' }
+    const assigned = assignee === null ? '未分配' : sanitizeProofSegment(assignee, 40)
+    const rank = sanitizeProofSegment(priority, 30)
+    const outcome = sanitizeProofSegment(resolution ?? '', 90)
+    const deadline = sanitizeProofSegment(dueAt ?? '', 32)
+    const proof = [
+      `${key}${title ? `「${title}」` : ''}当前状态：${state}${rank ? `；优先级：${rank}` : ''}${assigned ? `；负责人：${assigned}` : ''}。`,
+      ...(outcome ? [`${key} 解决结果：${outcome}。`] : []),
+      ...(deadline ? [`${key} 截止：${deadline}。`] : []),
+    ].join('\n')
     const done = category?.toLowerCase() === 'done'
     if (done && resolution && /^(?:fixed|done|resolved|completed?|已修复|已完成|已解决)$/i.test(resolution)) {
       return { status: 'resolved', revision: observation.revision, proof }

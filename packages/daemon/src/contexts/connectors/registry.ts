@@ -108,8 +108,8 @@ export interface ConnectorReadOnlyClient {
   readonly kind: ConnectorKind
   readonly readOnlyToolNames: readonly string[]
   listTools(): Promise<readonly ConnectorToolDescriptor[]>
-  callTool(toolName: string, args?: Readonly<Record<string, JsonValue>>): Promise<unknown>
-  callReadOnly(toolName: string, args?: Readonly<Record<string, JsonValue>>): Promise<unknown>
+  callTool(toolName: string, args?: Readonly<Record<string, JsonValue>>, signal?: AbortSignal): Promise<unknown>
+  callReadOnly(toolName: string, args?: Readonly<Record<string, JsonValue>>, signal?: AbortSignal): Promise<unknown>
   readonly native?: Readonly<Record<string, unknown>>
 }
 
@@ -1057,7 +1057,7 @@ export class ConnectorRegistry {
           const client = await this.getReadOnlyClient(connectorId, 4000, bounded)
           if (!client.readOnlyToolNames.includes(mapping.toolName)) return unavailable
           bounded.throwIfAborted()
-          const response = await client.callReadOnly(mapping.toolName, args)
+          const response = await client.callReadOnly(mapping.toolName, args, bounded)
           if (isPlainObject(response) && response.isError !== true && isPlainObject(response.structuredContent)
             && response.structuredContent.objectKey === target.objectKey) result = response.structuredContent
         }
@@ -1157,6 +1157,7 @@ export class ConnectorRegistry {
       const callReadOnlyTool = async (
         toolName: string,
         args: Readonly<Record<string, JsonValue>> = {},
+        callSignal?: AbortSignal,
       ): Promise<unknown> => {
         await assertHandleStillValid()
         const tool = allowedByName.get(toolName)
@@ -1172,8 +1173,9 @@ export class ConnectorRegistry {
             message: `Read-only tool "${toolName}" on connector "${connectorId}" has no execute handler.`,
           })
         }
-        signal?.throwIfAborted()
-        return await tool.execute(args, signal)
+        const requestSignal = signal && callSignal ? AbortSignal.any([signal, callSignal]) : callSignal ?? signal
+        requestSignal?.throwIfAborted()
+        return await tool.execute(args, requestSignal)
       }
 
       return Object.freeze({
@@ -1211,9 +1213,11 @@ export class ConnectorRegistry {
     const callMcpReadOnly = async (
       toolName: string,
       args: Readonly<Record<string, JsonValue>> = {},
+      callSignal?: AbortSignal,
     ): Promise<unknown> => {
       await assertHandleStillValid()
-      signal?.throwIfAborted()
+      const requestSignal = signal && callSignal ? AbortSignal.any([signal, callSignal]) : callSignal ?? signal
+      requestSignal?.throwIfAborted()
       if (!allowedNames.has(toolName)) {
         throw new SensorReadOnlyViolationError({
           connectorId,
@@ -1222,14 +1226,14 @@ export class ConnectorRegistry {
         })
       }
       if (mcpProxy) {
-        return await mcpProxy.callReadOnly(toolName, args)
+        return await mcpProxy.callReadOnly(toolName, args, { signal: requestSignal })
       }
       if (!plugin.callTool) {
         throw new ValidationError({
           message: `MCP connector "${connectorId}" has no callTool runtime handler.`,
         })
       }
-      return await plugin.callTool(toolName, args, ctx)
+      return await plugin.callTool(toolName, args, { ...ctx, signal: requestSignal })
     }
 
     return Object.freeze({

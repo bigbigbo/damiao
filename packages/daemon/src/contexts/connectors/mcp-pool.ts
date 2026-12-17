@@ -77,7 +77,7 @@ export interface McpReadOnlyProxy {
   callReadOnly(
     toolName: string,
     args?: Readonly<Record<string, JsonValue>>,
-    opts?: { readonly timeoutMs?: number },
+    opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
   ): Promise<unknown>
 }
 
@@ -632,6 +632,7 @@ export class McpClientPool {
         opts?.readOnlyToolAllowlist,
         this.defaultConnectTimeoutMs,
         opts?.expectedGeneration,
+        opts?.signal,
       ),
     )
     const secrets = collectMcpSecrets(entry.config)
@@ -677,11 +678,12 @@ export class McpClientPool {
       callReadOnly: async (
         toolName: string,
         args: Readonly<Record<string, JsonValue>> = {},
-        callOpts?: { readonly timeoutMs?: number },
+        callOpts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
       ) => {
+        const signal = opts?.signal && callOpts?.signal ? AbortSignal.any([opts.signal, callOpts.signal]) : callOpts?.signal ?? opts?.signal
         const tools = await this.listTools(connectorId, rawConfig, {
           timeoutMs: opts?.timeoutMs,
-          signal: opts?.signal,
+          signal,
           readOnlyToolAllowlist: opts?.readOnlyToolAllowlist,
           expectedGeneration: capturedGeneration,
         })
@@ -696,7 +698,7 @@ export class McpClientPool {
         return await this.callTool(connectorId, toolName, args, {
           config: rawConfig,
           timeoutMs: callOpts?.timeoutMs ?? opts?.timeoutMs,
-          signal: opts?.signal,
+          signal,
           readOnlyToolAllowlist: opts?.readOnlyToolAllowlist,
           expectedGeneration: capturedGeneration,
         })
