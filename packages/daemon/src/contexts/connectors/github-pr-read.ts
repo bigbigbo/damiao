@@ -1,4 +1,5 @@
-import { Schema } from 'effect'
+import { Effect, Schema } from 'effect'
+import type { CommandRunner } from '../../platform/command-runner.js'
 import { isGithubBot, type GithubReplyActivity } from './github-pr-role.js'
 
 export const GITHUB_PR_FIELDS = `
@@ -76,6 +77,54 @@ export const GithubPullRequest = Schema.Struct({
   })) }),
 })
 
+export const GITHUB_REPO_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i
+export const GITHUB_READ_TIMEOUT_MS = 12_000
+
+const OPEN_PULL_REQUESTS = `
+query($owner: String!, $repo: String!, $endCursor: String) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    pullRequests(first: 20, after: $endCursor, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ${GITHUB_PR_FIELDS} }
+    }
+  }
+}`
+
+const decodePages = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Struct({
+  data: Schema.Struct({
+    viewer: Schema.optionalKey(Schema.NullOr(GithubActor)),
+    repository: Schema.Struct({ pullRequests: Schema.Struct({ nodes: githubNodes(GithubPullRequest) }) }),
+  }),
+  errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+}))))
+
+export function readGithubOpenPullRequests(runner: CommandRunner['Service'], repo: string) {
+  return Effect.gen(function* () {
+    if (!GITHUB_REPO_PATTERN.test(repo)) throw new Error('Expected a GitHub repository in owner/repo format')
+    const [owner, name] = repo.split('/')
+    const { stdout } = yield* runner.run({
+      command: 'gh',
+      args: [
+        'api', 'graphql', '--hostname', 'github.com', '--paginate', '--slurp',
+        '-f', `query=${OPEN_PULL_REQUESTS}`, '-f', `owner=${owner}`, '-f', `repo=${name}`,
+      ],
+      timeoutMs: GITHUB_READ_TIMEOUT_MS,
+      env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+    })
+    const pages = decodePages(stdout)
+    const viewerLogin = pages[0]?.data.viewer?.login ?? null
+    const prs = new Map<number, typeof GithubPullRequest.Type>()
+    for (const page of pages) {
+      if (page.errors?.length) throw new Error('GitHub returned an incomplete PR page')
+      for (const pr of page.data.repository.pullRequests.nodes) {
+        if (pr && !prs.has(pr.number)) prs.set(pr.number, pr)
+      }
+    }
+    return { viewerLogin, prs: [...prs.values()] }
+  })
+}
+
 function ciStatus(rollup: { state: string } | null | undefined) {
   if (rollup === null) return 'none'
   switch (rollup?.state) {
@@ -138,7 +187,8 @@ export function parseGithubPullRequest(stdout: string) {
   const result = JSON.parse(stdout) as {
     errors?: unknown[]
     data?: { viewer?: { login?: string }; repository?: { pullRequest?: {
-      state?: string; url?: string; mergedBy?: { login?: string } | null; mergedAt?: string | null; mergeCommit?: { oid?: string } | null
+      number?: number; title?: string; updatedAt?: string; state?: string; url?: string
+      mergedBy?: { login?: string } | null; mergedAt?: string | null; mergeCommit?: { oid?: string } | null
     } } }
   }
   const pr = result.data?.repository?.pullRequest

@@ -72,7 +72,7 @@ export const queryKeys = {
   proactiveState: ['proactive', 'state'] as const,
   proactiveFeeds: ['proactive', 'feeds'] as const,
   proactiveRuns: ['proactive', 'runs'] as const,
-  connectorsStatus: ['connectorsStatus'] as const,
+  coldIndex: ['coldIndex'] as const,
   v2Connectors: ['v2Connectors'] as const,
   v2Sensors: ['v2Sensors'] as const,
   v2Plugins: ['v2Plugins'] as const,

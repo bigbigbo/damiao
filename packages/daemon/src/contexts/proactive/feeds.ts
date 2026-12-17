@@ -3,7 +3,8 @@ import type { Connection } from '../../platform/sqlite-store.js'
 import { readPreferences } from './preferences.js'
 
 type FeedRow = Omit<ProactiveFeed, 'baseline'> & { baseline: number; ingestedAt: string }
-type FeedSource = { sensorId: string; connectorId: string | null }
+export type FeedSource = { sensorId: string; connectorId: string | null; generation?: string; bindingId?: string }
+type Attribution = Pick<ProactiveFeed, 'source' | 'sensorId' | 'connectorId' | 'channelId' | 'sender'>
 
 function feedExclusion(key: string) {
   const legacy = /^(?:sensor:([^:]+)|sender:([^:]+):([^:]+))$/.exec(key)
@@ -15,13 +16,21 @@ function feedExclusion(key: string) {
   return { key }
 }
 
+export function excludedAttribution(feed: Attribution, exclusions: readonly string[]) {
+  return exclusions.some((entry) => {
+    const { key, source, sender } = feedExclusion(entry)
+    return [feed.source, feed.sensorId, feed.connectorId, feed.channelId, `${feed.source}:${feed.channelId}`].includes(key)
+      || source?.toLowerCase() === feed.source.toLowerCase() && (sender === null || sender?.toLowerCase() === feed.sender.toLowerCase())
+  })
+}
+
 /** The upper bound freezes a snapshot; a trigger watermark is never a lower visibility bound. */
 export function readFeedPage(db: Connection, now: Date, sources: readonly FeedSource[], query: typeof ProactiveFeedQuery.Type,
-  snapshotMaxSeq = Number.MAX_SAFE_INTEGER): ProactiveFeedPage {
+  snapshotMaxSeq = Number.MAX_SAFE_INTEGER, feedId?: string): ProactiveFeedPage {
   if (!sources.length) return { feeds: [], nextBefore: null }
   const { windowHours, excludedSources } = readPreferences(db, now)
   const limit = query.limit ?? 30
-  const rows = db.prepare<[string, string, string, number, number, string, string, number], FeedRow>(`
+  const rows = db.prepare<[string, string, string, number, number, string, string, string | null, string | null, number], FeedRow>(`
     SELECT rowid AS seq, id, source, sensor_id AS sensorId, connector_id AS connectorId, thread_id AS channelId,
       sender, timestamp AS occurredAt, content, expires_at AS expiresAt, ingested_at AS ingestedAt, baseline
     FROM ambient_fragments AS f
@@ -33,10 +42,11 @@ export function readFeedPage(db: Connection, now: Date, sources: readonly FeedSo
         WHERE (x.value ->> '$.key') IN (f.source, f.sensor_id, f.connector_id, f.thread_id, f.source || ':' || f.thread_id)
           OR (lower(f.source) = lower(x.value ->> '$.source')
             AND ((x.value ->> '$.sender') IS NULL OR lower(f.sender) = lower(x.value ->> '$.sender'))))
+      AND (? IS NULL OR f.id = ?)
     ORDER BY rowid DESC LIMIT ?
   `.trim()).all(now.toISOString(), new Date(now.getTime() - windowHours * 3_600_000).toISOString(),
     now.toISOString(), snapshotMaxSeq, query.before ?? Number.MAX_SAFE_INTEGER, JSON.stringify(sources),
-    JSON.stringify(excludedSources.map(feedExclusion)), limit + 1)
+    JSON.stringify(excludedSources.map(feedExclusion)), feedId ?? null, feedId ?? null, limit + 1)
   const feeds = rows.slice(0, limit).map(({ baseline, ingestedAt, ...row }) => ({
     ...row,
     expiresAt: new Date(Math.min(Date.parse(row.expiresAt), Math.min(Date.parse(row.occurredAt), Date.parse(ingestedAt)) + windowHours * 3_600_000)).toISOString(),

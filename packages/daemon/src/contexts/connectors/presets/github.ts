@@ -1,20 +1,22 @@
+import { createHash } from 'node:crypto'
 import {
   ValidationError,
   type JsonValue,
   type SensorEvent,
-  type SensorFact,
   type SensorFragmentInput,
   type SensorPollResult,
 } from '@damiao/contracts'
 import { Effect } from 'effect'
 import { safeHttpUrl } from '../../../platform/safe-http-url.js'
 import type { CommandRunner } from '../../../platform/command-runner.js'
-import type { Connection } from '../../../platform/sqlite-store.js'
 import {
   GITHUB_READ_TIMEOUT_MS,
   GITHUB_REPO_PATTERN,
-  readGithubPullRequests,
-} from '../../mini-app/github-plugin.js'
+  githubPrActivity,
+  githubPullRequestArgs,
+  parseGithubPullRequest,
+  readGithubOpenPullRequests,
+} from '../github-pr-read.js'
 import {
   AmbientReadOnlyViolationError,
   type ConnectorChange,
@@ -22,10 +24,11 @@ import {
   type NewAmbientFragmentInput,
 } from '../domain.js'
 import { LEGACY_MIGRATED_SENSOR_IDS } from '../migration.js'
-import { githubPrRole, latestGithubReview, pendingGithubComment, type GithubReplyActivity } from '../github-pr-role.js'
+import { latestGithubReview, pendingGithubComment, type GithubReplyActivity } from '../github-pr-role.js'
 import type { ConnectorPlugin, ConnectorTool } from '../registry.js'
 import type { SensorPlugin } from '../sensor-runtime.js'
-import { asString, asStringList, findExecutable } from './shared.js'
+import type { ConnectorVerification } from '../verification.js'
+import { asString, asStringList, findExecutable } from '../connector-utils.js'
 
 const ALLOWED_GH_PR_READ_SUBCOMMANDS = new Set(['list', 'view', 'checks', 'diff', 'status'])
 const FORBIDDEN_GH_API_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -197,6 +200,7 @@ export interface GithubReadOnlyNativeClient {
   readonly listMergedPullRequests?: (repo: string, signal?: AbortSignal) => Promise<readonly GithubMergedPrSummaryItem[]>
   readonly getPullRequestDetails: (repo: string, prNumber: number) => Promise<Record<string, JsonValue>>
   readonly readPullRequestState?: (repo: string, number: number, signal: AbortSignal) => Promise<Record<string, JsonValue>>
+  readonly readVerificationState?: (repo: string, number: number, signal: AbortSignal) => Promise<ReturnType<typeof parseGithubPullRequest>>
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -207,12 +211,66 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 /** Merged listings and branch heads only feed the cold index; they run alongside the open-PR feed and get this long from the poll's start. */
 const GITHUB_MERGED_LIST_BUDGET_MS = 5_000
 const MERGED_BODY_EXCERPT = 500
-const REVERTS_LINE = /^\s*reverts?\s+(\S+)\s*$/gim
-const prProbe = (repo: string, number: number) => ({ kind: 'gh_pr' as const, args: { repo: repo.toLowerCase(), number } })
+const prLocator = (repo: string, number: number) => ({ kind: 'gh_pr', version: 1, args: { repo: repo.toLowerCase(), number } })
 
-/** What GitHub's own revert body lines (`Reverts org/app#232`) name. */
-export function githubRevertsLines(text: string): string[] {
-  return [...text.matchAll(REVERTS_LINE)].map((line) => line[1]!)
+function prObservation(repo: string, number: number, state: string, updatedAt: string | null, material: JsonValue) {
+  const date = Date.parse(updatedAt ?? '')
+  const materialKey = createHash('sha256').update(JSON.stringify([state, material])).digest('hex')
+  return {
+    objectKey: `gh:pr:${repo.toLowerCase()}#${number}`,
+    materialKey,
+    revision: Number.isFinite(date) ? `${new Date(date).toISOString()}:${materialKey}` : materialKey,
+    ...(Number.isFinite(date) ? { locator: prLocator(repo, number) } : {}),
+  }
+}
+
+function openPrObservation(repo: string, pr: GithubPrSummaryItem) {
+  return prObservation(repo, pr.number, 'OPEN', pr.updatedAt, [
+    pr.title, pr.isDraft, pr.reviewDecision, pr.ci, pr.author?.toLowerCase() ?? null, pr.viewerLogin?.toLowerCase() ?? null,
+    [...new Set(pr.reviewers.map((name) => name.toLowerCase()))].sort(),
+    (pr.activity ?? []).map(({ kind, at, author, isBot, resolved, hasBody, state }) =>
+      [kind, at, author?.toLowerCase() ?? null, isBot === true, resolved ?? null, hasBody === true, state ?? null]),
+  ])
+}
+
+const githubVerification: ConnectorVerification = {
+  locatorKinds: ['gh_pr'],
+  canProveCompletion: true,
+  parseLocator(locator) {
+    const repo = asString(locator.args.repo)?.toLowerCase()
+    const { number } = locator.args
+    return locator.kind === 'gh_pr' && locator.version === 1 && repo && GITHUB_REPO_PATTERN.test(repo)
+      && typeof number === 'number' && Number.isSafeInteger(number) && number > 0 && number <= 2_147_483_647
+      ? prLocator(repo, number) : null
+  },
+  async verify(target, client, signal) {
+    const locator = this.parseLocator(target.locator)
+    if (!locator) return { status: 'unknown', reason: 'invalid locator' }
+    const { repo, number } = locator.args as { repo: string; number: number }
+    if (target.objectKey !== `gh:pr:${repo}#${number}`) return { status: 'unknown', reason: 'invalid object identity' }
+    const native = client.native as Partial<GithubReadOnlyNativeClient> | undefined
+    if (!native?.readVerificationState) return { status: 'unknown', reason: 'verification read unavailable' }
+    signal.throwIfAborted()
+    const { pr, open, viewerLogin } = await native.readVerificationState(repo, number, signal)
+    signal.throwIfAborted()
+    if (pr.number !== number || typeof pr.title !== 'string' || typeof pr.updatedAt !== 'string') return { status: 'unknown' }
+    const url = `https://github.com/${repo}/pull/${number}`
+    if (open) {
+      const { ci, reviewers, activity } = githubPrActivity(open)
+      const current = openPrObservation(repo, { ...open, ci, reviewers, activity, author: open.author?.login, viewerLogin })
+      if (!current.locator) return { status: 'unknown' }
+      const status = target.purpose === 'reopen' || current.materialKey === target.materialKey && current.revision === target.revision
+        ? 'confirmed' : 'changed'
+      const requested = reviewers.length ? `待评审人：${reviewers.slice(0, 5).join('、').slice(0, 240)}。` : ''
+      const proof = `${repo}#${number}「${pr.title.slice(0, 300)}」仍开放${open.isDraft ? '（草稿）' : ''}，CI: ${ci}，评审: ${open.reviewDecision ?? '待评审'}。${requested}${url}`
+      return { status, revision: current.revision, proof }
+    }
+    if (pr.state !== 'MERGED' && pr.state !== 'CLOSED') return { status: 'unknown' }
+    const current = prObservation(repo, number, pr.state, pr.updatedAt, pr.title)
+    if (!current.locator) return { status: 'unknown' }
+    return { status: pr.state === 'MERGED' ? 'resolved' : 'withdrawn', revision: current.revision,
+      proof: `${repo}#${number}「${pr.title.slice(0, 300)}」${pr.state === 'MERGED' ? '已合并' : '已关闭（未合并）'}。${url}` }
+  },
 }
 
 /** Whole lines of the body up to the excerpt size, so a cut never leaves a shortened PR number behind. */
@@ -300,6 +358,7 @@ export function processGithubPrsPoll(options: {
       }))
       const pending = login && pr.author && isSelf(pr.author) ? pendingGithubComment(activity, isSelf) : undefined
       const selfReview = latestGithubReview(activity, isSelf)
+      const current = openPrObservation(repo, pr)
       const metadata: Record<string, JsonValue> = {
         number: pr.number,
         title: pr.title,
@@ -310,7 +369,6 @@ export function processGithubPrsPoll(options: {
         latestReplyIsFromViewer: pr.latestReply?.isFromViewer ?? false,
         pendingCommentBy: pending?.author ?? null,
         selfReview: selfReview ?? null,
-        probe: prProbe(repo, pr.number),
         updatedAt: pr.updatedAt,
         isDraft: pr.isDraft,
         state: 'OPEN',
@@ -318,6 +376,7 @@ export function processGithubPrsPoll(options: {
         reviewDecision: pr.reviewDecision,
         ci: pr.ci,
         reviewers: [...pr.reviewers],
+        observation: current,
       }
       const prKey = `${repo}#${pr.number}`
       const prevRec = asRecord(prevPrsObj?.[prKey])
@@ -336,9 +395,10 @@ export function processGithubPrsPoll(options: {
         reviewDecision: pr.reviewDecision,
         updatedAt: pr.updatedAt,
         url: pr.url,
+        revision: current.revision,
       }
 
-      if (prevSig === currSig) continue
+      if (prevSig === currSig && prevRec?.revision === current.revision) continue
 
       fragments.push({
         source: 'github',
@@ -399,6 +459,7 @@ export function processGithubPrsPoll(options: {
       delete nextPrs[prKey]
       nextMerged[prKey] = pr.mergedAt
       if (prevMerged[prKey] === pr.mergedAt) continue
+      const current = prObservation(repo, pr.number, 'MERGED', pr.updatedAt, pr.title)
       fragments.push({
         source: 'github',
         threadId: `github:${prKey}`,
@@ -409,8 +470,7 @@ export function processGithubPrsPoll(options: {
         workspaceHint: repo,
         metadata: {
           number: pr.number, title: pr.title, url: pr.url, updatedAt: pr.updatedAt, mergedAt: pr.mergedAt,
-          isDraft: false, state: 'MERGED', merged: true, probe: prProbe(repo, pr.number),
-          ...(typeof pr.body === 'string' ? { reverts: githubRevertsLines(pr.body) } : {}),
+          isDraft: false, state: 'MERGED', merged: true, observation: current,
         },
       })
     }
@@ -426,11 +486,12 @@ export function processGithubPrsPoll(options: {
     const title = asString(details.title) ?? asString(previous.title) ?? `PR #${number}`
     const url = safeHttpUrl(details.url) ?? safeHttpUrl(previous.url)
     const updatedAt = asString(details.updatedAt)
+    const current = prObservation(repo, number, state, updatedAt, title)
     fragments.push({
       source: 'github', threadId: `github:${key}`, threadTitle: `${repo} #${number}`, sender: 'GitHub',
       timestamp: updatedAt && Number.isFinite(Date.parse(updatedAt)) ? updatedAt : now.toISOString(),
       content: `${title}\n${state === 'CLOSED' ? '已关闭（未合并）' : '已合入'}${url ? ` · ${url}` : ''}`, workspaceHint: repo,
-      metadata: { number, title, url, state, merged: state === 'MERGED', probe: prProbe(repo, number) },
+      metadata: { number, title, url, state, merged: state === 'MERGED', observation: current },
     })
   }
 
@@ -455,7 +516,9 @@ export function processGithubPrsPoll(options: {
         timestamp: now.toISOString(),
         content: `推送到 ${repo} ${branch}（${head.oid.slice(0, 7)}）`,
         workspaceHint: repo,
-        metadata: { event: 'push', repo, ref: head.ref, headOid: head.oid, ...(head.committedAt ? { committedAt: head.committedAt } : {}) },
+        metadata: { event: 'push', repo, ref: head.ref, headOid: head.oid, ...(head.committedAt ? { committedAt: head.committedAt } : {}),
+          observation: { objectKey: `gh:ref:${repo.toLowerCase()}:${createHash('sha256').update(head.ref).digest('hex')}`,
+            materialKey: head.oid, revision: `${now.toISOString()}:${head.oid}` } },
       })
     }
   }
@@ -488,7 +551,8 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
     if (!GITHUB_REPO_PATTERN.test(cleanRepo)) {
       throw new ValidationError({ message: `Invalid GitHub repository "${repo}". Expected owner/repo.` })
     }
-    return await runRead(readGithubPullRequests(guardedRunner, cleanRepo), signal)
+    const { prs, viewerLogin } = await runRead(readGithubOpenPullRequests(guardedRunner, cleanRepo), signal)
+    return prs.map((pr) => ({ ...pr, ...githubPrActivity(pr), author: pr.author?.login ?? null, viewerLogin }))
   }
 
   const listMergedPullRequests = async (repo: string, signal?: AbortSignal): Promise<readonly GithubMergedPrSummaryItem[]> => {
@@ -529,7 +593,7 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
     return parseBranchHeads(stdout)
   }
 
-  const getPullRequestDetails = async (repo: string, prNumber: number): Promise<Record<string, JsonValue>> => {
+  const getPullRequestDetails = async (repo: string, prNumber: number, signal?: AbortSignal): Promise<Record<string, JsonValue>> => {
     const cleanRepo = repo.trim().toLowerCase()
     if (!GITHUB_REPO_PATTERN.test(cleanRepo)) {
       throw new ValidationError({ message: `Invalid GitHub repository "${repo}". Expected owner/repo.` })
@@ -537,7 +601,7 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
     if (!Number.isInteger(prNumber) || prNumber < 1) {
       throw new ValidationError({ message: 'PR number must be a positive integer.' })
     }
-    const { stdout } = await Effect.runPromise(
+    const { stdout } = await runRead(
       guardedRunner.run({
         command: 'gh',
         args: [
@@ -550,7 +614,7 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
           'number,title,state,isDraft,url,author,body,headRefName,baseRefName,reviewDecision,reviews,comments,statusCheckRollup,updatedAt',
         ],
         timeoutMs: GITHUB_READ_TIMEOUT_MS,
-      }),
+      }), signal,
     )
     const parsed = JSON.parse(stdout) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -566,6 +630,16 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
       timeoutMs: GITHUB_MERGED_LIST_BUDGET_MS,
     }), signal)
     return JSON.parse(stdout) as Record<string, JsonValue>
+  }
+
+  const readVerificationState: NonNullable<GithubReadOnlyNativeClient['readVerificationState']> = async (repo, number, signal) => {
+    if (!GITHUB_REPO_PATTERN.test(repo) || !Number.isSafeInteger(number) || number < 1 || number > 2_147_483_647) {
+      throw new Error('Invalid PR reference')
+    }
+    const { stdout } = await runRead(guardedRunner.run({
+      command: 'gh', args: githubPullRequestArgs(repo, number), timeoutMs: GITHUB_MERGED_LIST_BUDGET_MS,
+    }), signal)
+    return parseGithubPullRequest(stdout)
   }
 
   return {
@@ -584,7 +658,8 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
         description: '默认使用 github.com，对应本机 gh auth status 登录态。',
       },
     ],
-    readOnlyNativeMethods: ['listOpenPullRequests', 'listMergedPullRequests', 'listBranchHeads', 'getPullRequestDetails', 'readPullRequestState'],
+    readOnlyNativeMethods: ['listOpenPullRequests', 'listMergedPullRequests', 'listBranchHeads', 'getPullRequestDetails', 'readPullRequestState', 'readVerificationState'],
+    verification: githubVerification,
 
     async probe(ctx) {
       const ghPath = (options.findGhExecutable ?? (() => findExecutable('gh')))()
@@ -629,6 +704,7 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
         listBranchHeads,
         getPullRequestDetails,
         readPullRequestState,
+        readVerificationState,
       }
       return client as unknown as Readonly<Record<string, unknown>>
     },
@@ -656,7 +732,7 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
               },
             },
           },
-          async execute(args) {
+          async execute(args, signal) {
             const explicitRepo = asString(args.repo)
             const explicitRepos = asStringList(args.repos)
             const configured = options.getConfiguredRepositories
@@ -675,7 +751,7 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
             const normalizedRepos = [...new Set(targetRepos.map((r) => r.trim().toLowerCase()))]
             const results = await Promise.all(
               normalizedRepos.map(async (repo) => {
-                const prs = await listOpenPullRequests(repo)
+                const prs = await listOpenPullRequests(repo, signal)
                 return {
                   repo,
                   prs: prs.map((pr) => ({
@@ -713,83 +789,18 @@ export function createGithubBuiltinConnectorPlugin(options: GithubBuiltinOptions
               number: { type: 'integer', minimum: 1, description: 'Pull request number.' },
             },
           },
-          async execute(args) {
+          async execute(args, signal) {
             const repo = asString(args.repo)
             const prNumber = typeof args.number === 'number' ? args.number : Number(args.number)
             if (!repo) {
               throw new ValidationError({ message: 'repo (owner/repo) is required.' })
             }
-            return await getPullRequestDetails(repo, prNumber)
+            return await getPullRequestDetails(repo, prNumber, signal)
           },
         },
       ]
     },
   }
-}
-
-const prThread = /^github:([\w.-]+\/[\w.-]+)#(\d+)$/
-const revertTitle = /^\s*(?:\[[^\]]*\]\s*)?(?:revert(?:s|ed)?\b|回滚|撤回合并|撤销合并)/i
-const ciStates = { passing: 'done', failing: 'progressed', pending: 'open' } as const
-
-export function githubFragmentFacts(fragment: Pick<NewAmbientFragmentInput, 'threadId' | 'metadata' | 'content' | 'workspaceHint'>, login?: string): SensorFact[] {
-  const meta = asRecord(fragment.metadata) ?? {}
-  const own = prThread.exec(fragment.threadId)
-  if (!own) {
-    const repo = asString(meta.repo) ?? fragment.workspaceHint
-    return meta.event === 'push' && repo ? [{ object: `push:${repo}`, state: 'progressed', firsthand: true, summary: `推送到 ${repo}` }] : []
-  }
-  const [, repo, number] = own
-  const object = `gh:pr:${repo}#${number}`.toLowerCase()
-  const merged = (meta.state === 'MERGED' || meta.merged === true) && meta.isDraft !== true
-  const state = merged || meta.state === 'CLOSED' ? 'done' : 'open'
-  const title = asString(meta.title) ?? fragment.content.split('\n', 1)[0] ?? object
-  const self = (asString(login) ?? asString(meta.viewerLogin))?.toLowerCase()
-  const role = state === 'done'
-    ? { state: 'done' as const, changeSummary: `PR #${number} ${merged ? '已合并' : '已关闭（未合并）'}` }
-    : githubPrRole({
-      number: Number(number), author: asString(meta.author), isSelf: (name) => name.toLowerCase() === self,
-      hasIdentity: !!self, reviewers: asStringList(meta.reviewers), reviewDecision: asString(meta.reviewDecision),
-      ci: asString(meta.ci) ?? undefined, isDraft: meta.isDraft === true, pendingCommentBy: asString(meta.pendingCommentBy),
-      selfReview: asString(meta.selfReview),
-    })
-  const url = safeHttpUrl(meta.url)
-  const facts: SensorFact[] = [{ object, firsthand: true, summary: title, ...role,
-    ...(url ? { url } : {}), probe: prProbe(repo!, Number(number)) }]
-  const ci = meta.ci
-  if (typeof ci === 'string' && Object.hasOwn(ciStates, ci)) facts.push({
-    object: `gh:ci:${repo}#${number}`.toLowerCase(), firsthand: true,
-    state: ciStates[ci as keyof typeof ciStates], summary: `#${number} CI ${ci}`,
-  })
-  if (revertTitle.test(title)) {
-    const targets = (text: string) => [...new Set(Array.from(
-      text.matchAll(/(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)|(?:([\w.-]+\/[\w.-]+))?#(\d+))/gi),
-      ([, urlRepo, urlNumber, refRepo, refNumber]) => `gh:pr:${urlRepo ?? refRepo ?? repo}#${urlNumber ?? refNumber}`.toLowerCase(),
-    ))].filter((key) => key !== object)
-    const named = targets((Array.isArray(meta.reverts) ? asStringList(meta.reverts) : githubRevertsLines(fragment.content)).join('\n'))
-    for (const key of named.length ? named : targets(title)) facts.push({
-      object: key, state: 'reopened', firsthand: merged,
-      summary: merged ? `${key.slice(6)} 已被 revert` : `有人提出 revert ${key.slice(6)}，尚未合入`,
-    })
-  }
-  return facts
-}
-
-/** Day-1 scan reads already cached review requests, never the network. */
-export function cachedGithubReviews(db: Connection, now: Date) {
-  return db.prepare<[string], { thread: string; meta: string; at: string }>(
-    `SELECT thread_id AS thread, metadata_json AS meta, timestamp AS at FROM (
-       SELECT thread_id, metadata_json, timestamp, ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY timestamp DESC, rowid DESC) AS n
-       FROM ambient_fragments WHERE source = 'github' AND timestamp >= ?)
-     WHERE n = 1 ORDER BY timestamp DESC LIMIT 200`,
-  ).all(new Date(now.getTime() - 30 * 86_400_000).toISOString()).flatMap(({ thread, meta, at }) => {
-    const match = prThread.exec(thread)
-    if (!match) return []
-    let data: Record<string, unknown>
-    try { data = asRecord(JSON.parse(meta)) ?? {} } catch { return [] }
-    if (data.state === 'MERGED' || data.state === 'CLOSED' || data.merged === true) return []
-    return [{ repo: match[1]!, number: Number(match[2]), title: asString(data.title) ?? '',
-      updatedAt: asString(data.updatedAt) ?? at, reviewers: asStringList(data.reviewers) }]
-  })
 }
 
 export function createGithubPrsSensorPlugin(options: { readonly mergedListBudgetMs?: number } = {}): SensorPlugin {
@@ -814,7 +825,7 @@ export function createGithubPrsSensorPlugin(options: { readonly mergedListBudget
     ],
 
     async poll(ctx): Promise<SensorPollResult> {
-      const repositories = asStringList(ctx.config.repositories).map((r) => r.toLowerCase())
+      const repositories = [...new Set(asStringList(ctx.config.repositories).map((r) => r.toLowerCase()))]
       if (repositories.length === 0) {
         throw new Error('请先配置关注仓库白名单。')
       }
@@ -883,9 +894,7 @@ export function createGithubPrsSensorPlugin(options: { readonly mergedListBudget
         ...(c.metadata !== undefined ? { metadata: c.metadata } : {}),
       }))
 
-      const fragments: SensorFragmentInput[] = (polled.fragments ?? []).map((f) => {
-        const facts = githubFragmentFacts(f, asString(ctx.config.reviewerLogin) ?? undefined)
-        return {
+      const fragments: SensorFragmentInput[] = (polled.fragments ?? []).map((f) => ({
         source: f.source,
         threadId: f.threadId,
         threadTitle: f.threadTitle ?? null,
@@ -894,8 +903,7 @@ export function createGithubPrsSensorPlugin(options: { readonly mergedListBudget
         content: f.content,
         workspaceHint: f.workspaceHint ?? null,
         metadata: f.metadata ?? {},
-        facts, directed: facts.some((fact) => fact.request?.toSelf),
-      } })
+      }))
 
       return {
         nextCursor: polled.nextCursor,

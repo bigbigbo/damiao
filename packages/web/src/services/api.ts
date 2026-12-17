@@ -11,13 +11,11 @@ import {
   type ConversationSearchInput,
   ClientRequestId,
   ComposioStatusSnapshot,
-  ConnectorsConfig,
+  ColdIndexSnapshot,
   CapabilitiesSnapshot,
   type UpdateCapabilities,
-  ConnectorsStatusSnapshot,
   ConnectorsV2ListPayload,
   ConnectorStatusSnapshot,
-  ConnectorSyncRunResult,
   Decision,
   DeleteComposioAccountResult,
   EffectiveBrainModel,
@@ -41,6 +39,7 @@ import {
   ProactivePreferences,
   ProactiveRunsPayload,
   ProactiveState,
+  ProactiveTodo,
   PollComposioAuthResult,
   Schedule,
   ScheduleList,
@@ -54,7 +53,6 @@ import {
   UserPluginsSnapshot,
   type AddLibraryFileInput,
   type AgentEvent,
-  type AmbientConnectorKind,
   type AssetListQuery,
   type AssetUpdateInput,
   type DecisionId,
@@ -73,7 +71,7 @@ import {
   type ThreadStatus,
   type UpdateBrainModelConfig,
   type UpdateComposioConfigInput,
-  type UpdateConnectorsConfig,
+  type UpdateColdIndexCapacity,
   type UpdateConnectorV2Input,
   type UpdateProactivePreferences,
   type UpdateSensorV2Input,
@@ -553,6 +551,12 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson('/v1/proactive/state', ProactiveState, { signal })
     },
 
+    undoProactiveCompletion(id: string, version: number) {
+      return requestJson(`/v1/proactive/todos/${encodeURIComponent(id)}`, ProactiveTodo, {
+        method: 'PATCH', body: { version, undoVerified: true },
+      })
+    },
+
     getProactiveRuns(signal?: AbortSignal) {
       return requestJson('/v1/proactive/runs', ProactiveRunsPayload, { signal })
     },
@@ -570,19 +574,12 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson('/v1/proactive/preferences', ProactivePreferences, { method: 'PUT', body: input })
     },
 
-    updateConnectorsConfig(input: UpdateConnectorsConfig) {
-      return requestJson('/v1/connectors/config', ConnectorsConfig, {
-        method: 'PUT',
-        body: input,
-      })
+    updateColdIndex(input: UpdateColdIndexCapacity) {
+      return requestJson('/v1/v2/cold-index', ColdIndexSnapshot, { method: 'PATCH', body: input })
     },
 
-    getConnectorsStatus(signal?: AbortSignal) {
-      return requestJson('/v1/connectors/status', ConnectorsStatusSnapshot, { signal })
-    },
-
-    probeConnectors() {
-      return requestJson('/v1/connectors/probe', ConnectorsStatusSnapshot, { method: 'POST' })
+    getColdIndex(signal?: AbortSignal) {
+      return requestJson('/v1/v2/cold-index', ColdIndexSnapshot, { signal })
     },
 
     getHerdrStatus(refresh = false, signal?: AbortSignal) {
@@ -621,13 +618,6 @@ export function createApiClient(config: ApiClientConfig) {
 
     updateCapabilities(input: UpdateCapabilities) {
       return requestJson('/v1/capabilities', CapabilitiesSnapshot, { method: 'POST', body: input })
-    },
-
-    syncConnectors(connector?: AmbientConnectorKind) {
-      return requestJson('/v1/connectors/sync', ConnectorSyncRunResult, {
-        method: 'POST',
-        body: connector ? { connector } : {},
-      })
     },
 
     getV2Connectors(signal?: AbortSignal) {

@@ -15,7 +15,7 @@ import {
   ValidationError,
 } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
-import { validateHttpBaseUrl } from './builtin/shared.js'
+import { validateHttpBaseUrl } from './connector-utils.js'
 import {
   type ConnectorRegistry,
   type McpConnectorRegistration,
@@ -66,6 +66,7 @@ export interface McpProbeResult {
 export interface McpCallToolOptions {
   readonly config?: Readonly<Record<string, JsonValue>>
   readonly timeoutMs?: number
+  readonly signal?: AbortSignal
   readonly readOnlyToolAllowlist?: readonly string[]
   readonly expectedGeneration?: number
 }
@@ -623,6 +624,7 @@ export class McpClientPool {
     opts?: McpCallToolOptions,
   ): Promise<unknown> {
     const timeoutMs = Math.max(100, opts?.timeoutMs ?? this.defaultCallTimeoutMs)
+    opts?.signal?.throwIfAborted()
     const entry = await this.withConnectorLock(connectorId, async () =>
       await this.ensureConnectedUnlocked(
         connectorId,
@@ -635,13 +637,14 @@ export class McpClientPool {
     const secrets = collectMcpSecrets(entry.config)
     try {
       return await runWithTimeout(
-        async () =>
+        async (signal) =>
           await entry.client.callTool({
             name: toolName,
             arguments: { ...args },
-          }),
+          }, undefined, { signal }),
         timeoutMs,
         `MCP callTool ${connectorId}/${toolName}`,
+        opts?.signal,
       )
     } catch (error) {
       const rawMessage = error instanceof Error ? error.message : String(error)
@@ -659,7 +662,7 @@ export class McpClientPool {
   createReadOnlyProxy(
     connectorId: SourceId,
     rawConfig?: Readonly<Record<string, JsonValue>>,
-    opts?: { readonly timeoutMs?: number; readonly readOnlyToolAllowlist?: readonly string[] },
+    opts?: { readonly timeoutMs?: number; readonly readOnlyToolAllowlist?: readonly string[]; readonly signal?: AbortSignal },
   ): McpReadOnlyProxy {
     const capturedGeneration = this.getGeneration(connectorId)
     return Object.freeze({
@@ -667,6 +670,7 @@ export class McpClientPool {
       listTools: async () =>
         await this.listTools(connectorId, rawConfig, {
           timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
           readOnlyToolAllowlist: opts?.readOnlyToolAllowlist,
           expectedGeneration: capturedGeneration,
         }),
@@ -677,6 +681,7 @@ export class McpClientPool {
       ) => {
         const tools = await this.listTools(connectorId, rawConfig, {
           timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
           readOnlyToolAllowlist: opts?.readOnlyToolAllowlist,
           expectedGeneration: capturedGeneration,
         })
@@ -691,6 +696,7 @@ export class McpClientPool {
         return await this.callTool(connectorId, toolName, args, {
           config: rawConfig,
           timeoutMs: callOpts?.timeoutMs ?? opts?.timeoutMs,
+          signal: opts?.signal,
           readOnlyToolAllowlist: opts?.readOnlyToolAllowlist,
           expectedGeneration: capturedGeneration,
         })
@@ -773,6 +779,8 @@ export function createMcpConnectorRegistration(options: Pick<McpConnectorRegistr
         config: ctx.config,
         readOnlyToolAllowlist,
         expectedGeneration: ctx.expectedGeneration,
+        signal: ctx.signal,
+        timeoutMs: ctx.timeoutMs,
       })
     },
   }

@@ -7,7 +7,7 @@ import {
   type SensorFragmentInput,
 } from '@damiao/contracts'
 import type { SensorPlugin } from '../sensor-runtime.js'
-import { asStringList } from './shared.js'
+import { asStringList } from '../connector-utils.js'
 
 export const FS_WATCH_SENSOR_ID = 'fs-watch'
 export const DEFAULT_FS_WATCH_IGNORE_PATTERNS = ['.git', 'node_modules', '.DS_Store'] as const

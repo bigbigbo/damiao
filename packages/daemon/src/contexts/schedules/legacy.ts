@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Connection } from '../../platform/sqlite-store.js'
-import { focusFilePath, parseFocusMarkdown } from '../brain/focus-store.js'
+import { focusFilePath, parseLegacyFocusMarkdown } from '../brain/focus-store.js'
 import { exactScheduleInstant } from './clock.js'
 
 export function readLegacyFocusReminders(directory: string) {
   try {
-    return parseFocusMarkdown(readFileSync(focusFilePath(directory), 'utf8')).openItems
+    return parseLegacyFocusMarkdown(readFileSync(focusFilePath(directory), 'utf8')).openItems
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw error

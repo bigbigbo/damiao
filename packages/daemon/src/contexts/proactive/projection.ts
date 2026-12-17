@@ -3,7 +3,7 @@ import { copyFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { ProactiveState } from '@damiao/contracts'
-import { focusFilePath, parseFocusMarkdown } from '../brain/focus-store.js'
+import { focusFilePath, parseLegacyFocusMarkdown, type LegacyFocusDocument } from '../brain/focus-store.js'
 import { readMemoryFile, writeMemoryFile } from '../brain/memory-files.js'
 import type { Connection } from '../../platform/sqlite-store.js'
 import { asIso, DAY_MS } from './state.js'
@@ -43,17 +43,17 @@ export async function readLegacyFocus(directory: string) {
   if (marker) {
     try { if (typeof JSON.parse(marker)?.v2Since === 'string') return null } catch { /* Read the original if no valid marker. */ }
   }
-  return parseFocusMarkdown(raw)
+  return parseLegacyFocusMarkdown(raw)
 }
 
-export async function preserveLegacyGoals(directory: string, document: NonNullable<Awaited<ReturnType<typeof readLegacyFocus>>>) {
+export async function preserveLegacyGoals(directory: string, document: LegacyFocusDocument) {
   const path = join(directory, 'memory', 'GOALS.md')
   if (document.goals.length && await readMemoryFile(path) === undefined) {
     await writeMemoryFile(path, `# 目标\n\n${document.goals.map(({ title, summary }) => `- ${title}${summary ? `：${summary}` : ''}`).join('\n')}\n`)
   }
 }
 
-export function importLegacyTodos(db: Connection, document: NonNullable<Awaited<ReturnType<typeof readLegacyFocus>>>, now: Date) {
+export function importLegacyTodos(db: Connection, document: LegacyFocusDocument, now: Date) {
   const iso = now.toISOString()
   const insert = db.prepare(`INSERT INTO todos
     (id, legacy_ref, title, subject, intent_key, material_key, origin, state, owner, completion, due_at, snoozed_until, fade_at,

@@ -15,10 +15,10 @@ type Purpose = 'speak' | 'complete' | 'report'
 export type VerifyPort = (item: Candidate, purpose: Purpose, signal: AbortSignal) => Promise<
   { status: 'unsupported' | 'unknown' } |
   { status: 'confirmed' | 'resolved'; subject: string; intentKey: string; materialKey: string;
-    authoritative: boolean; proof: string; validUntil: string }
+    authoritative: boolean; proof: string; validUntil: string; revision?: string; canProveCompletion?: boolean }
 >
 
-type Proof = { key: string; text: string; until: number; anchor?: string; resolves?: boolean }
+type Proof = { key: string; text: string; until: number; anchor?: string; resolves?: boolean; revision?: string }
 
 export async function strongProof(verify: VerifyPort | undefined, item: Candidate, purpose: Purpose, now: () => Date,
   signal: AbortSignal): Promise<Proof> {
@@ -32,9 +32,11 @@ export async function strongProof(verify: VerifyPort | undefined, item: Candidat
   const until = Math.min(Date.parse(proof.validUntil), ms + 30_000)
   if (!proof.authoritative || proof.subject !== item.subject || proof.intentKey !== item.intentKey
     || proof.materialKey !== item.materialKey || !proof.proof.trim() || !(until > ms)
-    || purpose !== 'speak' && proof.status !== 'resolved') throw new HoldRun('unverified')
-  return { key: fingerprint([item.subject, item.intentKey, item.materialKey, proof.status, proof.proof]),
-    text: proof.proof, until, resolves: proof.status === 'resolved' }
+    || (purpose === 'speak' ? proof.status !== 'confirmed' : proof.status !== 'resolved' || proof.canProveCompletion !== true)) {
+    throw new HoldRun('unverified')
+  }
+  return { key: fingerprint([item.subject, item.intentKey, proof.status, proof.revision ?? proof.proof]),
+    text: proof.proof, until, resolves: proof.status === 'resolved', revision: proof.revision }
 }
 
 function historicalProof(item: Candidate): Proof {
@@ -70,7 +72,7 @@ export async function prepareSpeech({ candidate, proposal, verify, prepareMain, 
   }
   const report = candidate.todo?.reportRequired === true
   if (report && candidate.todo?.completion !== 'verified') throw new HoldRun('unsupported')
-  const proof = mode === 'quiet' && proposal.assertion === 'historical' && !report
+  const proof = mode === 'quiet' && proposal.assertion === 'historical' && !report && !candidate.mutable
     ? historicalProof(candidate) : await strongProof(verify, candidate, report ? 'report' : 'speak', now, signal)
   const model = await prepareMain()
   await recheck()
@@ -110,7 +112,7 @@ export function commitSpeech(tx: WriteTransaction, now: Date, run: Run, draft: A
   tx.db.prepare(`INSERT INTO deliveries (id,run_id,message_id,todo_id,subject,intent_key,material_key,mode,sent_at,verified_at)
     VALUES (?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), run.id, message.id, candidate.todo?.id ?? null,
       candidate.subject, candidate.intentKey, candidate.materialKey, mode, now.toISOString(), proof.anchor ? null : now.toISOString())
-  if (report && !closeVerifiedTodo(tx, candidate.todo!, proof.key, now, true)) throw new HoldRun('stale_todo')
+  if (report && !closeVerifiedTodo(tx, candidate.todo!, proof.key, now, true, proof.revision)) throw new HoldRun('stale_todo')
   finishRun(tx.db, run, now, 'sent', null, covered)
   return { message, notifyVia }
 }

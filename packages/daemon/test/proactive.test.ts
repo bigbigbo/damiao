@@ -50,6 +50,37 @@ async function eventually(predicate: () => boolean | Promise<boolean>) {
   assert.fail('Timed out waiting for fixture state')
 }
 
+test('fresh Agent Home starts no implicit sensors and serves chat, Schedule, Herdr, Mini Apps and Proactive', async (t) => {
+  let probes = 0
+  const app = await fixture(t, {
+    connectors: { autoPoll: true, pollTickMs: 10, findGhExecutable: () => { probes++; return null } },
+    inference: Layer.succeed(BrainInference, {
+      infer: ({ disableAllTools }) => Effect.succeed(disableAllTools ? '{"promotions":[],"archives":[]}' : 'Ready.'),
+    }),
+  })
+  const [sensors, schedules, herdr, apps, state, feeds] = await Promise.all([
+    app.api<{ items: unknown[] }>('/sensors'), app.api<{ items: unknown[] }>('/schedules'),
+    app.api('/v2/herdr/status'), app.api<{ enabled: unknown[]; installed: unknown[] }>('/apps'), app.state(), app.feeds(),
+  ])
+  assert.deepEqual(sensors.items, [])
+  assert.deepEqual(schedules.items, [])
+  assert.ok(herdr)
+  assert.deepEqual(apps, { enabled: [], installed: [] })
+  assert.deepEqual([state.focus, state.todos, state.facts, feeds.feeds], [null, [], [], []])
+  assert.equal(state.preferences.muted, false)
+  await app.api('/messages', 201, 'POST', { clientRequestId: 'fresh-home', expectedVersion: 0, content: 'Ready?' })
+  await eventually(async () => app.runtime.runPromise(app.store.read((db) =>
+    Boolean(db.prepare("SELECT 1 FROM messages WHERE role = 'assistant' AND content = 'Ready.'").get()))))
+  const { decisionId } = await app.api<{ decisionId: string }>('/apps/install/github-inbox', 201, 'POST')
+  const { version } = await app.api<{ version: number }>(`/decisions/${decisionId}`)
+  await app.api(`/decisions/${decisionId}/answer`, 200, 'POST', {
+    clientRequestId: 'fresh-home-inbox', expectedVersion: version, status: 'approved',
+  })
+  await app.api('/apps/github-inbox/ui')
+  assert.deepEqual((await app.api<{ items: unknown[] }>('/sensors')).items, [])
+  assert.equal(probes, 0)
+})
+
 test('manual state is single-write, versioned and projected without a visible message', async (t) => {
   const { api, state, home, store, runtime } = await fixture(t)
   const readFocus = () => readFile(join(home, 'memory', 'FOCUS.md'), 'utf8')
@@ -164,14 +195,29 @@ test('a completed review saves one ordinary reply and tools never produce capsul
 })
 
 test('unprojected legacy markdown is preserved, imported once and never becomes the current Focus', async (t) => {
-  const markdown = '# 目标与在跟的事\n\n## 目标\n\n- 发布安全\n\n## 在跟的事\n\n### [F-3] 核对发布步骤\n- 在等谁：用户\n\n## 已关闭\n'
+  const markdown = [
+    '\uFEFF# 目标与在跟的事', '## 目标', '- **发布安全**：保持可回滚',
+    '## 在跟的事', '#### F-3 · 核对发布步骤（推断）',
+    '- **在等谁**：Damiao 自己', '- 关联对象：`repo:main`、pull:42',
+    '- 截止时间：2027-01-03T09:00+08:00', '- 暂缓至：2027-01-02T09:00+0800',
+    '## 已关闭的跟进中事项', '### [F-4] 不应迁入', '',
+  ].join('\r\n')
   const app = await fixture(t, {}, async (home) => {
     await mkdir(join(home, 'memory'))
     await writeFile(join(home, 'memory', 'FOCUS.md'), markdown)
   })
   const state = await app.state()
   assert.equal(state.focus, null)
-  assert.deepEqual(state.todos.map(({ legacyRef, title }) => [legacyRef, title]), [['F-3', '核对发布步骤']])
+  assert.deepEqual(state.todos.map(({ legacyRef, title, origin, owner, dueAt, snoozedUntil }) => ({
+    legacyRef, title, origin, owner, dueAt, snoozedUntil,
+  })), [{
+    legacyRef: 'F-3', title: '核对发布步骤', origin: 'inferred', owner: 'assistant',
+    dueAt: '2027-01-03T01:00:00.000Z', snoozedUntil: '2027-01-02T01:00:00.000Z',
+  }])
+  const objects = await app.runtime.runPromise(app.store.read((db) => db.prepare(
+    "SELECT json_extract(evidence_json, '$.objects') FROM todos WHERE legacy_ref = 'F-3'",
+  ).pluck().get()))
+  assert.equal(objects, '["repo:main","pull:42"]')
   assert.equal(await readFile(join(app.home, 'memory', 'FOCUS.md.before-proactive-v25'), 'utf8'), markdown)
-  assert.match(await readFile(join(app.home, 'memory', 'GOALS.md'), 'utf8'), /发布安全/)
+  assert.match(await readFile(join(app.home, 'memory', 'GOALS.md'), 'utf8'), /发布安全：保持可回滚/)
 })

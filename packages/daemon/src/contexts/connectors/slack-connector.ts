@@ -1,7 +1,5 @@
-import type { JsonValue, SlackConnectorConfig } from '@damiao/contracts'
-import { Effect } from 'effect'
+import type { JsonValue } from '@damiao/contracts'
 import {
-  AmbientConnectorError,
   type ConnectorChange,
   type ConnectorPollResult,
   type NewAmbientFragmentInput,
@@ -80,14 +78,6 @@ function containsMentionHandle(text: string, handles: readonly string[]): boolea
     const bare = clean.startsWith('@') ? clean.slice(1) : clean
     return lower.includes(clean) || (bare.length > 0 && (lower.includes(`@${bare}`) || lower.includes(`<@${bare}>`)))
   })
-}
-
-export interface PollSlackOptions {
-  readonly config: SlackConnectorConfig
-  readonly previousCursor: Readonly<Record<string, JsonValue>>
-  readonly initialized: boolean
-  readonly fetchImpl?: typeof fetch
-  readonly now?: Date
 }
 
 export interface SlackReadOnlyApi {
@@ -296,60 +286,4 @@ export async function pollSlackWithClient(options: {
       ...(mentionWatermark ? { mentionWatermark } : {}),
     },
   }
-}
-
-export function pollSlackConnector(
-  options: PollSlackOptions,
-): Effect.Effect<ConnectorPollResult, AmbientConnectorError> {
-  return Effect.tryPromise({
-    try: async (): Promise<ConnectorPollResult> => {
-      const { config, previousCursor, initialized, fetchImpl = fetch, now = new Date() } = options
-      if (!config.enabled) {
-        return { changes: [], baselineEstablished: false, nextCursor: { ...previousCursor } }
-      }
-      const baseUrl = (config.endpointUrl?.trim() || 'https://slack.com/api').replace(/\/+$/, '')
-      const client: SlackReadOnlyApi = {
-        listChannels: () =>
-          fetchSlackJson(
-            fetchImpl,
-            `${baseUrl}/conversations.list?types=public_channel,private_channel&limit=200`,
-            config.token,
-          ),
-        readChannelHistory: ({ channel, limit = 100, oldest }) => {
-          const params = new URLSearchParams({ channel, limit: String(limit) })
-          if (oldest) params.set('oldest', oldest)
-          return fetchSlackJson(
-            fetchImpl,
-            `${baseUrl}/conversations.history?${params.toString()}`,
-            config.token,
-          )
-        },
-        searchMessages: ({ query, count = 50 }) => {
-          const params = new URLSearchParams({
-            query,
-            sort: 'timestamp',
-            sort_dir: 'desc',
-            count: String(count),
-          })
-          return fetchSlackJson(
-            fetchImpl,
-            `${baseUrl}/search.messages?${params.toString()}`,
-            config.token,
-          )
-        },
-      }
-      return await pollSlackWithClient({
-        channelAllowlist: config.channelAllowlist,
-        mentionHandles: config.mentionHandles,
-        previousCursor,
-        initialized,
-        client,
-        now,
-      })
-    },
-    catch: (error) => new AmbientConnectorError({
-      connector: 'slack',
-      message: error instanceof Error ? error.message : String(error),
-    }),
-  })
 }

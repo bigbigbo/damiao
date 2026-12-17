@@ -4,32 +4,12 @@ import { CommandRunner } from '../../platform/command-runner.js'
 import { DaemonConfig } from '../../platform/config.js'
 import { PluginHost } from '../../platform/plugin-host.js'
 import { connectorsConfigPath } from '../connectors/config.js'
-import { GITHUB_PR_FIELDS, GithubActor, GithubComment, githubNodes, githubPrActivity, GithubPullRequest, GithubReview } from '../connectors/github-pr-read.js'
+import { GITHUB_REPO_PATTERN, GithubComment, githubPrActivity, GithubPullRequest, GithubReview, readGithubOpenPullRequests } from '../connectors/github-pr-read.js'
 import { isGithubBot } from '../connectors/github-pr-role.js'
 import { LEGACY_MIGRATED_SENSOR_IDS } from '../connectors/migration.js'
 import { readSensorConfigFile } from '../connectors/sensor-runtime.js'
 
-export const GITHUB_REPO_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i
-export const GITHUB_READ_TIMEOUT_MS = 12_000
-
-const OPEN_PULL_REQUESTS = `
-query($owner: String!, $repo: String!, $endCursor: String) {
-  viewer { login }
-  repository(owner: $owner, name: $repo) {
-    pullRequests(first: 20, after: $endCursor, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes { ${GITHUB_PR_FIELDS} }
-    }
-  }
-}`
-
-const decodePages = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Struct({
-  data: Schema.Struct({
-    viewer: Schema.optionalKey(Schema.NullOr(GithubActor)),
-    repository: Schema.Struct({ pullRequests: Schema.Struct({ nodes: githubNodes(GithubPullRequest) }) }),
-  }),
-  errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
-}))))
+export { GITHUB_REPO_PATTERN, GITHUB_READ_TIMEOUT_MS } from '../connectors/github-pr-read.js'
 const repositoriesSchema = Schema.Array(Schema.String)
 const decodeRequest = Schema.decodeUnknownSync(Schema.NullOr(Schema.Struct({
   repo: Schema.optionalKey(Schema.String),
@@ -41,31 +21,9 @@ const decodeConfiguredRepos = Schema.decodeUnknownSync(Schema.fromJsonString(Sch
 })))
 
 function readRepository(runner: CommandRunner['Service'], repo: string) {
-  return Effect.gen(function* () {
-    if (!GITHUB_REPO_PATTERN.test(repo)) throw new Error('Expected a GitHub repository in owner/repo format')
-    const [owner, name] = repo.split('/')
-    const { stdout } = yield* runner.run({
-      command: 'gh',
-      args: [
-        'api', 'graphql', '--hostname', 'github.com', '--paginate', '--slurp',
-        '-f', `query=${OPEN_PULL_REQUESTS}`, '-f', `owner=${owner}`, '-f', `repo=${name}`,
-      ],
-      timeoutMs: GITHUB_READ_TIMEOUT_MS,
-      env: { ...process.env, GH_PROMPT_DISABLED: '1' },
-    })
-
-    const pages = decodePages(stdout)
-    const viewerLogin = pages[0]?.data.viewer?.login ?? null
-    const prs = new Map<number, ReturnType<typeof pullRequestSummary>>()
-    for (const page of pages) {
-      if (page.errors?.length) throw new Error('GitHub returned an incomplete PR page')
-      for (const pr of page.data.repository.pullRequests.nodes) {
-        if (!pr || prs.has(pr.number)) continue
-        prs.set(pr.number, pullRequestSummary(pr, viewerLogin))
-      }
-    }
-    return { viewerLogin, prs: [...prs.values()] }
-  })
+  return readGithubOpenPullRequests(runner, repo).pipe(Effect.map(({ viewerLogin, prs }) => ({
+    viewerLogin, prs: prs.map((pr) => pullRequestSummary(pr, viewerLogin)),
+  })))
 }
 
 export function readGithubPullRequests(runner: CommandRunner['Service'], repo: string) {

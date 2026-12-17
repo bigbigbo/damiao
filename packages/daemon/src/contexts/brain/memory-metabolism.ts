@@ -4,12 +4,10 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { Schema } from 'effect'
 import { TOKEN_BUDGET_EXHAUSTED_MESSAGE } from './domain.js'
-import { planClosedFocusArchive, parseFocusMarkdown, renderActiveFocusForPrompt, validatedFocusMarkdown } from './focus-store.js'
 import { appendArchiveBlocks, readMemoryFile, standingMarkdownLimits, writeMemoryFile } from './memory-files.js'
 
 type MemoryFiles = Readonly<Record<string, string>>
 const standing = ['USER.md', 'MEMORY.md'] as const
-const managed = [...standing, 'FOCUS.md'] as const
 const referenceFiles = ['REPOS.md', 'REFERENCES.md'] as const
 const weekMs = 7 * 86_400_000
 const snapshotName = /^\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f\d-]+$/u
@@ -40,7 +38,7 @@ async function listDirectory(path: string) {
 async function readManagedFiles(root: string): Promise<MemoryFiles> {
   const entries = new Map<string, string>()
   const top = await listDirectory(root)
-  for (const name of [...managed, ...referenceFiles]) {
+  for (const name of [...standing, ...referenceFiles]) {
     if (!top.some((entry) => entry.name === name)) continue
     const text = await readMemoryFile(join(root, name))
     if (text !== undefined) entries.set(name, text)
@@ -201,7 +199,7 @@ export function validateConsolidationResult(beforeFiles: MemoryFiles, afterFiles
       continue
     }
     const before = Object.hasOwn(beforeFiles, file) ? beforeFiles[file] : undefined
-    if (text === before || managed.some((name) => name === file)) continue
+    if (text === before || standing.some((name) => name === file)) continue
     if (isReferenceFile(file) && text === referencePlan[file]) continue
     if (!archiveFile.test(file)) {
       errors.push(`${file}: consolidation cannot change this file`)
@@ -216,7 +214,7 @@ export function validateConsolidationResult(beforeFiles: MemoryFiles, afterFiles
       errors.push(`${file}: ${isReferenceFile(file) ? 'reference' : 'archive'} cannot be deleted`)
     }
   }
-  for (const file of managed) {
+  for (const file of standing) {
     const before = beforeFiles[file]
     const after = afterFiles[file]
     if (before === undefined && after === undefined) continue
@@ -224,19 +222,10 @@ export function validateConsolidationResult(beforeFiles: MemoryFiles, afterFiles
       errors.push(`${file}: empty or damaged`)
       continue
     }
-    const standingSize = (text: string) => file === 'FOCUS.md'
-      ? renderActiveFocusForPrompt(parseFocusMarkdown(text)).length : text.trim().length
-    const used = standingSize(after)
+    const used = after.trim().length
     const limit = standingMarkdownLimits[file]
-    if (after !== before && used > limit) {
-      const beforeUsed = before === undefined ? used : standingSize(before)
-      const shrank = used < beforeUsed || (file === 'FOCUS.md' && before !== undefined
-        && used === beforeUsed && after.trim().length < before.trim().length)
-      if (!shrank) errors.push(`${file}: ${used} exceeds ${limit} characters without reducing size`)
-    }
-    if (file === 'FOCUS.md') {
-      try { validatedFocusMarkdown(after) } catch { errors.push(`${file}: incomplete document`) }
-      continue
+    if (after !== before && used > limit && used >= (before?.trim().length ?? used)) {
+      errors.push(`${file}: ${used} exceeds ${limit} characters without reducing size`)
     }
 
     const oldLines = linesOf(referencePlan[file] ?? '')
@@ -263,8 +252,7 @@ export function validateConsolidationResult(beforeFiles: MemoryFiles, afterFiles
   return errors
 }
 
-function planMemoryEdits(before: MemoryFiles, raw: string | undefined, now: Date) {
-  if (raw === undefined) return { after: { ...before }, moves: [] }
+function planMemoryEdits(before: MemoryFiles, raw: string, now: Date) {
   const text = raw.trim()
   const fence = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```$/iu.exec(text)
   const proposal = decodeProposal(JSON.parse(fence?.[1] ?? text))
@@ -329,8 +317,7 @@ export async function runMemoryMetabolism(
   now: Date,
   propose: (prompt: string) => Promise<string>,
   signal?: AbortSignal,
-  /** Off in daemon operation: FOCUS.md is a read-only projection of SQLite state. */
-  archiveFocus = true,
+  _legacyArchiveFocus?: false,
 ): Promise<MemoryMetabolismResult> {
   const root = resolve(directory, 'memory')
   await listDirectory(root)
@@ -347,29 +334,18 @@ export async function runMemoryMetabolism(
     const journals = Object.fromEntries(Object.entries(journal).map(([file, text]) =>
       [file, createHash('sha256').update(text).digest('hex')]))
     const journalChanged = Object.entries(journals).some(([file, hash]) => state.journals?.[file] !== hash)
-    const activeFocus = await readMemoryFile(join(root, 'FOCUS.md'))
-    const focusPlan = activeFocus === undefined || !archiveFocus ? undefined : planClosedFocusArchive(activeFocus, now)
     const standingFiles = await Promise.all(standing.map((file) => readMemoryFile(join(root, file))))
     const referenceReview = standing.some((file, index) => aboveReferenceThreshold(file, standingFiles[index])
       && linesOf(standingFiles[index]!).some(referenceTitle))
-    if (!journalChanged && !referenceReview && !focusPlan?.byMonth.size) return { status: 'skipped' }
+    if (!journalChanged && !referenceReview) return { status: 'skipped' }
     const before = await readManagedFiles(root)
-    if (before['FOCUS.md'] !== activeFocus) throw new Error('FOCUS.md changed while preparing consolidation')
     const longTerm = Object.fromEntries(standing.filter((file) => before[file] !== undefined).map((file) => [file, before[file]!]))
     signal?.throwIfAborted()
-    const raw = journalChanged || referenceReview ? await propose(buildConsolidationPrompt(journal, longTerm)) : undefined
+    const raw = await propose(buildConsolidationPrompt(journal, longTerm))
     signal?.throwIfAborted()
     snapshot = await createMemorySnapshot(directory, now)
     if (!isDeepStrictEqual(before, await readManagedFiles(snapshot))) throw new Error('Memory changed while preparing consolidation')
     const { after, moves } = planMemoryEdits(before, raw, now)
-    if (focusPlan?.byMonth.size) {
-      validatedFocusMarkdown(focusPlan.focus, true)
-      after['FOCUS.md'] = focusPlan.focus
-      for (const [month, blocks] of focusPlan.byMonth) {
-        const archive = `archive/focus-${month}.md`
-        after[archive] = appendArchiveBlocks(before[archive] ?? '', blocks)
-      }
-    }
     const validate = (files: MemoryFiles) => {
       const errors = validateConsolidationResult({ ...before, ...journal }, files, moves)
       if (errors.length) throw new Error(errors.join('; '))

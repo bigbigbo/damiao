@@ -1,6 +1,6 @@
 import type { Bootstrap, ProactiveState, ThreadId } from '@damiao/contracts'
 import { useRef, useState, type ReactNode } from 'react'
-import { useProactiveFeeds, useProactiveState, useSchedules } from '../queries/hooks.js'
+import { useProactiveFeeds, useProactiveState, useSchedules, useUndoProactiveCompletion } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatShortTime, isWhitelistedBriefingEvent, presentBriefingItem } from '../services/payloads.js'
 import { isOpenSchedule, ScheduleSection, scheduleNeedsAttention } from './ScheduleSection.js'
@@ -36,7 +36,8 @@ function StateSection({ title, children }: { title: string; children: ReactNode 
   )
 }
 
-function TodoList({ todos }: { todos: ProactiveState['todos'] }) {
+function TodoList({ todos, onUndo, busy }: { todos: ProactiveState['todos'];
+  onUndo?: (todo: ProactiveState['todos'][number]) => void; busy?: boolean }) {
   return (
     <ul className="divide-y divide-[var(--damiao-border-hairline)] text-sm">
       {todos.map((todo) => (
@@ -45,6 +46,9 @@ function TodoList({ todos }: { todos: ProactiveState['todos'] }) {
           <Badge variant="outline">{todo.origin === 'explicit' ? '明确交办' : '推断'}</Badge>
           {todo.needsReconfirmation ? <Badge variant="outline">旧续跑待重新确认</Badge> : null}
           {todo.state !== 'open' ? <Badge variant="outline">{todoStates[todo.state]}</Badge> : null}
+          {onUndo && todo.state === 'done' && todo.closeReason === 'verified' && todo.undoUntil && Date.parse(todo.undoUntil) > Date.now() ? (
+            <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => onUndo(todo)}>撤销自动结案</Button>
+          ) : null}
           {todo.state === 'open' && todo.dueAt ? <time className={muted} dateTime={todo.dueAt}>截止 {datedTime.format(new Date(todo.dueAt))}</time> : null}
         </li>
       ))}
@@ -84,6 +88,7 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
   const [activeTab, setActiveTab] = useState('overview')
   const scrollRef = useRef<HTMLDivElement>(null)
   const state = useProactiveState(api, queriesEnabled)
+  const undo = useUndoProactiveCompletion(api)
   const feeds = useProactiveFeeds(api, queriesEnabled && activeTab === 'overview')
   const schedules = useSchedules(api, queriesEnabled)
   const scheduleItems = queriesEnabled ? schedules.data?.items : undefined
@@ -128,7 +133,8 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
                 {historicalTodos.length ? (
                   <details>
                     <summary className={`cursor-pointer ${muted}`}>待办历史（{historicalTodos.length}）</summary>
-                    <TodoList todos={historicalTodos} />
+                    <TodoList todos={historicalTodos} onUndo={(todo) => undo.mutate(todo)} busy={undo.isPending} />
+                    {undo.isError ? <p role="alert" className={muted}>未能撤销自动结案，请刷新后重试。</p> : null}
                   </details>
                 ) : null}
               </StateSection>

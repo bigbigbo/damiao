@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ProactiveTodo } from '@damiao/contracts'
 import type { Connection, WriteTransaction } from '../../platform/sqlite-store.js'
-import { type Candidate } from './context.js'
+import { fingerprint, type Candidate } from './context.js'
 import { upsertFact } from './facts.js'
 import { changed } from './service.js'
 import { DAY_MS, earliestFadeAt } from './state.js'
@@ -55,16 +55,28 @@ export function canComplete(db: Connection, todo: ProactiveTodo, proofKey: strin
       now.toISOString(), proofKey))
 }
 
-export function closeVerifiedTodo(tx: WriteTransaction, todo: ProactiveTodo, proofKey: string, now: Date, reported: boolean) {
+export function closeVerifiedTodo(tx: WriteTransaction, todo: ProactiveTodo, proofKey: string, now: Date, reported: boolean, revision?: string) {
   if (!canComplete(tx.db, todo, proofKey, now, reported)) return false
   const iso = now.toISOString()
   tx.db.prepare(`UPDATE todos SET state = 'done', closed_at = ?, close_reason = 'verified', undo_until = ?, updated_at = ?,
-    evidence_json = json_set(CASE json_type(evidence_json) WHEN 'object' THEN evidence_json ELSE '{}' END, '$.completionProofKey', ?),
+    evidence_json = json_set(CASE json_type(evidence_json) WHEN 'object' THEN evidence_json ELSE '{}' END,
+      '$.completionProofKey', ?, '$.completionRevision', ?),
     version = version + 1 WHERE id = ? AND version = ?`)
-    .run(iso, new Date(now.getTime() + 7 * DAY_MS).toISOString(), iso, proofKey, todo.id, todo.version)
+    .run(iso, new Date(now.getTime() + 7 * DAY_MS).toISOString(), iso, proofKey, revision ?? null, todo.id, todo.version)
   if (tx.db.prepare('UPDATE focus SET ended_at = ?, version = version + 1 WHERE todo_id = ? AND ended_at IS NULL').run(iso, todo.id).changes) {
     changed(tx, 'focus')
   }
   changed(tx, 'todos', todo.version + 1)
   return true
+}
+
+export function reopenVerifiedTodo(tx: WriteTransaction, id: string, version: number, revision: string, now: Date) {
+  const result = tx.db.prepare(`UPDATE todos SET state = 'open', closed_at = NULL, undo_until = NULL, close_reason = NULL,
+    updated_at = ?, material_key = ?, version = version + 1
+    WHERE id = ? AND version = ? AND state = 'done' AND close_reason = 'verified'
+      AND json_extract(evidence_json, '$.completionRevision') <> ?
+      AND NOT EXISTS (SELECT 1 FROM todos others WHERE others.subject = todos.subject AND others.intent_key = todos.intent_key
+        AND others.state = 'open')`).run(now.toISOString(), fingerprint(['reopened', id, version, revision]), id, version, revision)
+  if (result.changes) changed(tx, 'todos', version + 1)
+  return result.changes > 0
 }

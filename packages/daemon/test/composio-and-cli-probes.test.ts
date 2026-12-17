@@ -16,7 +16,7 @@ import {
   type ComposioAccountStatus,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
-import { collectEnabledConnectorBrainTools } from '../src/contexts/connectors/builtin/index.js'
+import { collectEnabledConnectorBrainTools } from '../src/contexts/connectors/tool-bridge.js'
 import { probeLocalClis } from '../src/contexts/connectors/cli-probes.js'
 import type { ComposioClientFactory } from '../src/contexts/connectors/composio.js'
 import { GMAIL_FETCH_EMAILS, GMAIL_FETCH_MESSAGE } from '../src/contexts/connectors/composio-gmail.js'

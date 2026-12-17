@@ -8,9 +8,9 @@ import {
 import { ChevronDown, Database, Play, RefreshCw, SlidersHorizontal, Telescope, Zap } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
-  useConnectorsStatus,
+  useColdIndex,
   useRunV2Sensor,
-  useUpdateConnectorsConfig,
+  useUpdateColdIndex,
   useUpdateV2Sensor,
   useV2Connectors,
   useV2Sensors,
@@ -130,21 +130,16 @@ function getBoundConnectorNotice(
   return null
 }
 
-function ColdIndexCapacityCard({
-  api,
-  hasToken,
-  maxFragmentsFromSensors,
-}: {
+function ColdIndexCapacityCard({ api, hasToken }: {
   readonly api: ApiClient
   readonly hasToken: boolean
-  readonly maxFragmentsFromSensors: number | undefined
 }) {
-  const statusQuery = useConnectorsStatus(api, hasToken)
-  const updateConfig = useUpdateConnectorsConfig(api)
+  const statusQuery = useColdIndex(api, hasToken)
+  const updateConfig = useUpdateColdIndex(api)
   const [draft, setDraft] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ error: boolean; text: string } | null>(null)
 
-  const effectiveMax = maxFragmentsFromSensors ?? statusQuery.data?.config.maxFragments ?? 5000
+  const effectiveMax = statusQuery.data?.maxFragments ?? 5000
   const displayedValue = draft ?? String(effectiveMax)
   const counts = statusQuery.data?.countsBySource
   const total = statusQuery.data?.totalFragments
@@ -152,11 +147,8 @@ function ColdIndexCapacityCard({
     ? null
     : Math.max(0, Math.min(100, Math.round((total / effectiveMax) * 100)))
   const breakdown = counts
-    ? [
-        { label: 'Slack 片段', value: counts.slack },
-        { label: 'Jira 片段', value: counts.jira },
-        { label: 'GitHub 片段', value: counts.github ?? 0 },
-      ]
+    ? Object.entries(counts).sort(([a], [b]) => a.localeCompare(b))
+      .map(([source, value]) => ({ label: `${source} 片段`, value }))
     : []
 
   async function handleSaveMaxFragments(event: FormEvent) {
@@ -650,7 +642,6 @@ export function SensorsSettingsPanel({
       <ColdIndexCapacityCard
         api={api}
         hasToken={hasToken}
-        maxFragmentsFromSensors={sensors.data?.maxFragments}
       />
       {sensors.isLoading ? (
         <p role="status" className="text-xs text-[var(--damiao-text-secondary)]">正在读取感知…</p>

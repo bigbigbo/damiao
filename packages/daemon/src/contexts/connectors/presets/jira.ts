@@ -1,30 +1,31 @@
 import {
-  defaultConnectorsConfig,
   ValidationError,
   type JsonValue,
   type SensorEvent,
-  type SensorFact,
   type SensorFragmentInput,
   type SensorPollResult,
 } from '@damiao/contracts'
-import { safeHttpUrl } from '../../../platform/safe-http-url.js'
 import {
   buildJiraAuthHeader,
+  DEFAULT_JIRA_JQL,
   extractJiraText,
   fetchJiraIssuesJson,
+  jiraIssueObservation,
+  JIRA_ISSUE_KEY,
   pollJiraWithClient,
 } from '../jira-connector.js'
 import { LEGACY_MIGRATED_SENSOR_IDS } from '../migration.js'
 import type { ConnectorPlugin, ConnectorTool } from '../registry.js'
 import type { SensorPlugin } from '../sensor-runtime.js'
-import { asString, asStringList, validateHttpBaseUrl } from './shared.js'
+import type { ConnectorVerification } from '../verification.js'
+import { asString, asStringList, validateHttpBaseUrl } from '../connector-utils.js'
 
 export interface JiraReadOnlyNativeClient {
   readonly searchIssues: (
     jql: string,
     opts?: { readonly maxResults?: number; readonly missingLookup?: boolean; readonly signal?: AbortSignal },
   ) => Promise<{ readonly baseUrl: string; readonly issues: readonly unknown[]; readonly complete?: boolean }>
-  readonly getIssue: (issueKey: string) => Promise<Record<string, JsonValue>>
+  readonly getIssue: (issueKey: string, signal?: AbortSignal) => Promise<Record<string, JsonValue>>
 }
 
 export interface JiraBuiltinOptions {
@@ -66,6 +67,46 @@ function summarizeIssueForTool(rawIssue: unknown, baseUrl: string): Record<strin
     url: `${baseUrl}/browse/${encodeURIComponent(key)}`,
     ...(descriptionExcerpt ? { descriptionExcerpt } : {}),
   }
+}
+
+const jiraVerification: ConnectorVerification = {
+  locatorKinds: ['jira_issue'],
+  canProveCompletion: true,
+  parseLocator(locator) {
+    const key = asString(locator.args.key)?.toUpperCase()
+    return locator.kind === 'jira_issue' && locator.version === 1 && key && key.length <= 100 && JIRA_ISSUE_KEY.test(key)
+      ? { kind: 'jira_issue', version: 1, args: { key } } : null
+  },
+  async verify(target, client, signal) {
+    const locator = this.parseLocator(target.locator)
+    if (!locator) return { status: 'unknown', reason: 'invalid locator' }
+    const key = String(locator.args.key)
+    if (target.objectKey !== `jira:${key.toLowerCase()}`) return { status: 'unknown', reason: 'invalid object identity' }
+    const native = client.native as Partial<JiraReadOnlyNativeClient> | undefined
+    if (!native?.getIssue) return { status: 'unknown', reason: 'verification read unavailable' }
+    signal.throwIfAborted()
+    const current = jiraIssueObservation(await native.getIssue(key, signal))
+    signal.throwIfAborted()
+    if (!current || current.observation.objectKey !== target.objectKey) return { status: 'unknown' }
+    const { status, category, priority, assignee, dueAt, summary, observation, resolution } = current
+    const proof = `${key}「${summary.slice(0, 300)}」当前状态：${status.slice(0, 100)}；优先级：${priority.slice(0, 100)}；负责人：${assignee?.slice(0, 100) ?? '未分配'}。${resolution ? `解决结果：${resolution.slice(0, 100)}。` : ''}${dueAt ? `截止：${dueAt.slice(0, 32)}。` : ''}`
+    const done = category?.toLowerCase() === 'done'
+    if (done && resolution && /^(?:fixed|done|resolved|completed?|已修复|已完成|已解决)$/i.test(resolution)) {
+      return { status: 'resolved', revision: observation.revision, proof }
+    }
+    if (done && /^(?:cancelled|canceled|won['’]t (?:do|fix)|duplicate|已取消)$/i.test(resolution ?? status)) {
+      return { status: 'withdrawn', revision: observation.revision, proof }
+    }
+    if (target.purpose === 'reopen') {
+      return category && /^(?:new|indeterminate)$/i.test(category) && !resolution
+        ? { status: 'confirmed', revision: observation.revision, proof } : { status: 'unknown' }
+    }
+    return {
+      status: observation.revision === target.revision && observation.materialKey === target.materialKey ? 'confirmed' : 'changed',
+      revision: observation.revision,
+      proof,
+    }
+  },
 }
 
 export function createJiraBuiltinConnectorPlugin(options: JiraBuiltinOptions = {}): ConnectorPlugin {
@@ -111,6 +152,7 @@ export function createJiraBuiltinConnectorPlugin(options: JiraBuiltinOptions = {
       },
     ],
     readOnlyNativeMethods: ['searchIssues', 'getIssue'],
+    verification: jiraVerification,
 
     async probe(ctx) {
       const rawBaseUrl = asString(ctx.config.baseUrl)
@@ -179,17 +221,17 @@ export function createJiraBuiltinConnectorPlugin(options: JiraBuiltinOptions = {
       const client: JiraReadOnlyNativeClient = {
         async searchIssues(jql, opts) {
           const { baseUrl, authHeader } = resolveCredentials(ctx.config)
-          const cleanJql = jql.trim() || defaultConnectorsConfig.jira.jql
+          const cleanJql = jql.trim() || DEFAULT_JIRA_JQL
           const issues = await fetchJiraIssuesJson(fetchImpl, baseUrl, cleanJql, authHeader, {
             maxResults: opts?.maxResults,
-            ...(opts?.missingLookup ? { limit: opts.maxResults, fields: 'summary,status,priority,assignee,updated' } : {}),
+            ...(opts?.missingLookup ? { limit: opts.maxResults, fields: 'summary,status,priority,assignee,updated,description,duedate,resolution' } : {}),
             signal: ctx.signal && opts?.signal ? AbortSignal.any([ctx.signal, opts.signal]) : (opts?.signal ?? ctx.signal),
           })
           return { baseUrl, issues, complete: !opts?.missingLookup }
         },
-        async getIssue(issueKey: string) {
+        async getIssue(issueKey, signal) {
           const cleanKey = issueKey.trim().toUpperCase()
-          if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(cleanKey)) {
+          if (!JIRA_ISSUE_KEY.test(cleanKey)) {
             throw new ValidationError({ message: `Invalid Jira issue key "${issueKey}".` })
           }
           const { baseUrl, authHeader } = resolveCredentials(ctx.config)
@@ -198,7 +240,7 @@ export function createJiraBuiltinConnectorPlugin(options: JiraBuiltinOptions = {
             ...(authHeader ? { Authorization: authHeader } : {}),
           }
           for (const path of [`/rest/api/3/issue/${encodeURIComponent(cleanKey)}`, `/rest/api/2/issue/${encodeURIComponent(cleanKey)}`]) {
-            const signals = ctx.signal ? [AbortSignal.timeout(12_000), ctx.signal] : [AbortSignal.timeout(12_000)]
+            const signals = [AbortSignal.timeout(12_000), ...[ctx.signal, signal].filter((s): s is AbortSignal => s !== undefined)]
             const response = await fetchImpl(`${baseUrl}${path}`, {
               method: 'GET',
               headers,
@@ -248,8 +290,8 @@ export function createJiraBuiltinConnectorPlugin(options: JiraBuiltinOptions = {
             const requestedJql = asString(args.jql)
             const jql =
               requestedJql
-              ?? (options.getDefaultJql ? await options.getDefaultJql() : null)
-              ?? defaultConnectorsConfig.jira.jql
+              ?? (options.getDefaultJql ? asString(await options.getDefaultJql()) : null)
+              ?? DEFAULT_JIRA_JQL
             const maxResults =
               typeof args.maxResults === 'number' && Number.isFinite(args.maxResults)
                 ? Math.max(1, Math.min(50, Math.floor(args.maxResults)))
@@ -278,29 +320,6 @@ export function createJiraBuiltinConnectorPlugin(options: JiraBuiltinOptions = {
   }
 }
 
-export function jiraFragmentFacts(threadId: string, content: string, sender: string, meta: Record<string, unknown>, self?: string | null): SensorFact[] {
-  const key = /^jira:([A-Z][A-Z0-9_]*-\d+)$/i.exec(threadId)?.[1]?.toUpperCase()
-  if (!key) return []
-  const comment = meta.kind === 'comment'
-  const courtHint = meta.courtHint === 'them' || meta.courtHint === 'you' ? meta.courtHint : undefined
-  const directed = !!self && (comment ? content.toLowerCase().includes(`@${self}`)
-    : meta.assigned === true && courtHint !== 'them' && asString(meta.assignee)?.toLowerCase() === self)
-  const dueAt = typeof meta.dueAt === 'string' ? Date.parse(meta.dueAt) : NaN
-  const url = safeHttpUrl(meta.url)
-  const changeSummary = asString(meta.changeSummary)?.slice(0, 240)
-  return [{
-    object: threadId.toLowerCase(), state: meta.isOpen === false ? 'done' : comment || courtHint === 'them' ? 'progressed' : 'open',
-    firsthand: !comment, summary: content.slice(0, 240), actor: sender,
-    probe: { kind: 'jira', args: { key } },
-    ...(url ? { url } : {}),
-    ...(comment ? {} : { actorRole: meta.actorRole === 'observer' ? 'observer' : 'assignee' }),
-    ...(courtHint ? { courtHint } : {}),
-    ...(changeSummary ? { changeSummary } : {}),
-    ...(directed ? { request: { toSelf: true, what: comment ? '查看点名评论' : '处理分配的事项' } } : {}),
-    ...(Number.isFinite(dueAt) ? { dueAt: new Date(dueAt).toISOString() } : {}),
-  }]
-}
-
 export function createJiraAssignedSensorPlugin(): SensorPlugin {
   return {
     id: LEGACY_MIGRATED_SENSOR_IDS.jira,
@@ -315,8 +334,8 @@ export function createJiraAssignedSensorPlugin(): SensorPlugin {
         key: 'jql',
         label: 'JQL 过滤表达式',
         type: 'string',
-        defaultValue: defaultConnectorsConfig.jira.jql,
-        placeholder: defaultConnectorsConfig.jira.jql,
+        defaultValue: DEFAULT_JIRA_JQL,
+        placeholder: DEFAULT_JIRA_JQL,
       },
       {
         key: 'projectAllowlist',
@@ -334,7 +353,7 @@ export function createJiraAssignedSensorPlugin(): SensorPlugin {
       if (!native?.searchIssues) {
         throw new Error('Jira read-only connector client is unavailable.')
       }
-      const jql = asString(ctx.config.jql) ?? defaultConnectorsConfig.jira.jql
+      const jql = asString(ctx.config.jql) ?? DEFAULT_JIRA_JQL
       const projectAllowlist = asStringList(ctx.config.projectAllowlist).map((p) => p.toUpperCase())
       const { baseUrl, issues, complete } = await native.searchIssues(jql)
       const self = asString(ctx.config.selfName)?.toLowerCase()
@@ -347,7 +366,6 @@ export function createJiraAssignedSensorPlugin(): SensorPlugin {
         initialized: ctx.baselineEstablished,
         isCompletePage: complete ?? issues.length < 50,
         selfName: self,
-        assignedToSelf: jql === defaultConnectorsConfig.jira.jql,
         now: ctx.now,
         signal: ctx.signal,
       }, async (query, count, signal) => (await native.searchIssues!(query, { maxResults: count, missingLookup: true, signal })).issues)
@@ -363,21 +381,9 @@ export function createJiraAssignedSensorPlugin(): SensorPlugin {
         ...(c.metadata !== undefined ? { metadata: c.metadata } : {}),
       }))
 
-      const fragments: SensorFragmentInput[] = (polled.fragments ?? []).map((f) => {
-        const meta = asRecord(f.metadata) ?? {}
-        const facts = jiraFragmentFacts(f.threadId, f.content, f.sender, meta, self)
-        return {
-        source: f.source,
-        threadId: f.threadId,
-        threadTitle: f.threadTitle ?? null,
-        sender: f.sender,
-        timestamp: f.timestamp,
-        content: f.content,
-        workspaceHint: f.workspaceHint ?? null,
-        metadata: f.metadata ?? {},
-        directed: facts.some((fact) => fact.request?.toSelf),
-        facts,
-      } })
+      const fragments: SensorFragmentInput[] = (polled.fragments ?? []).map((f) => ({
+        ...f, threadTitle: f.threadTitle ?? null, workspaceHint: f.workspaceHint ?? null, metadata: f.metadata ?? {},
+      }))
 
       return {
         nextCursor: polled.nextCursor,

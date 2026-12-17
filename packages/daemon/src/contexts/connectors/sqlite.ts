@@ -3,6 +3,7 @@ import {
   AmbientFragmentId,
   type AmbientConnectorSource,
   type AmbientFragment,
+  type ColdIndexSnapshot,
   type JsonValue,
 } from '@damiao/contracts'
 import { proactiveFeedWindowMs } from '../../platform/schema.js'
@@ -38,17 +39,8 @@ export function computeContentHash(content: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex')
 }
 
-export function connectorSourceLabel(source: AmbientConnectorSource): string {
-  switch (source) {
-    case 'slack':
-      return 'Slack'
-    case 'jira':
-      return 'Jira'
-    case 'github':
-      return 'GitHub'
-    default:
-      return source
-  }
+export function connectorSourceLabel(source: AmbientConnectorSource, displayName?: string): string {
+  return displayName?.trim() || source
 }
 
 type FragmentRow = {
@@ -419,32 +411,7 @@ export function searchAmbientFragments(
     .map(({ fragment }) => fragment)
 }
 
-export interface LegacySourceCounts {
-  slack: number
-  jira: number
-  github: number
-  [source: string]: number
-}
-
-export interface LegacySourceLatest {
-  slack: string | null
-  jira: string | null
-  github: string | null
-  [source: string]: string | null
-}
-
-export function readColdIndexCounts(db: Connection): {
-  readonly totalFragments: number
-  readonly countsBySource: LegacySourceCounts
-  readonly latestBySource: LegacySourceLatest
-} {
-  const counts: LegacySourceCounts = { slack: 0, jira: 0, github: 0 }
-  const latest: LegacySourceLatest = {
-    slack: null,
-    jira: null,
-    github: null,
-  }
-
+export function readColdIndexCounts(db: Connection): Omit<ColdIndexSnapshot, 'maxFragments'> {
   const grouped = db.prepare<[], {
     source: AmbientConnectorSource
     cnt: number
@@ -455,16 +422,9 @@ export function readColdIndexCounts(db: Connection): {
     GROUP BY source
   `).all()
 
-  let totalFragments = 0
-  for (const row of grouped) {
-    counts[row.source] = row.cnt
-    latest[row.source] = row.maxTs
-    totalFragments += row.cnt
-  }
-
   return {
-    totalFragments,
-    countsBySource: counts,
-    latestBySource: latest,
+    totalFragments: grouped.reduce((sum, row) => sum + row.cnt, 0),
+    countsBySource: Object.fromEntries(grouped.map(({ source, cnt }) => [source, cnt])),
+    latestBySource: Object.fromEntries(grouped.map(({ source, maxTs }) => [source, maxTs])),
   }
 }

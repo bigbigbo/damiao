@@ -27,6 +27,7 @@ import {
   SensorReadOnlyViolationError,
 } from './registry.js'
 import { connectorSourceLabel } from './sqlite.js'
+import type { VerifiedObservation, VerifyTarget } from './verification.js'
 import {
   REDACTED_SECRET_PLACEHOLDER,
   atomicWriteJsonFile,
@@ -407,7 +408,12 @@ function normalizeFragments(
   defaultSource: SourceId,
   events: readonly SensorEvent[],
   explicitFragments: readonly SensorFragmentInput[] | undefined,
+  bindingId: string | undefined,
 ): NewAmbientFragmentInput[] {
+  const metadata = (value: JsonValue | undefined): JsonValue => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value ?? {}
+    return { ...value, bindingId: bindingId ?? null }
+  }
   if (explicitFragments && explicitFragments.length > 0) {
     return explicitFragments.map((frag) => ({
       source: frag.source ?? defaultSource,
@@ -417,11 +423,7 @@ function normalizeFragments(
       timestamp: frag.timestamp,
       content: frag.content,
       workspaceHint: frag.workspaceHint ?? null,
-      metadata: frag.facts === undefined && frag.directed === undefined ? frag.metadata ?? {} : {
-        ...(frag.metadata && typeof frag.metadata === 'object' && !Array.isArray(frag.metadata) ? frag.metadata : {}),
-        ...(frag.facts === undefined ? {} : { facts: frag.facts }),
-        ...(frag.directed === undefined ? {} : { directed: frag.directed }),
-      },
+      metadata: metadata(frag.metadata),
     }))
   }
   return events.map((event) => {
@@ -434,7 +436,7 @@ function normalizeFragments(
       timestamp: event.observedAt,
       content: event.observation,
       workspaceHint: event.workspaceHint ?? null,
-      metadata: event.metadata ?? {},
+      metadata: metadata(event.metadata),
     }
   })
 }
@@ -491,6 +493,7 @@ export class SensorRuntime {
   private readonly maxBackoffMs: number
   private readonly now: () => Date
   private readonly plugins = new Map<SourceId, SensorPlugin>()
+  private readonly revisions = new Map<SourceId, number>()
   private readonly runningPulls = new Map<SourceId, Promise<void>>()
   private readonly timedOutPulls = new Set<SourceId>()
   private readonly activePushHandles = new Map<SourceId, ActivePushHandle>()
@@ -540,6 +543,36 @@ export class SensorRuntime {
       throw new ValidationError({ message: `Agent-patrol sensor "${plugin.id}" must implement patrolPrompt().` })
     }
     this.plugins.set(parsedId.value, plugin)
+    this.revisions.set(parsedId.value, (this.revisions.get(parsedId.value) ?? 0) + 1)
+  }
+
+  bindingGeneration(sensorId: SourceId, connectorId: SourceId | null): string {
+    const sensor = this.plugins.has(sensorId) ? this.revisions.get(sensorId) : undefined
+    return JSON.stringify([sensor, connectorId && this.connectorRegistry?.revision(connectorId)])
+  }
+
+  async verify(target: VerifyTarget, signal: AbortSignal): Promise<VerifiedObservation> {
+    const { sensorId, connectorId, generation } = target
+    const registry = this.connectorRegistry
+    if (!registry) return { status: 'unknown', reason: 'unsupported' }
+    const allowed = async () => {
+      if (!this.plugins.has(sensorId) || !registry.getPlugin(connectorId)) return false
+      const [sensor, connector] = await Promise.all([this.getRawConfig(sensorId), registry.getRawConfig(connectorId)])
+      const current = JSON.stringify([this.bindingGeneration(sensorId, connectorId), sensor.updatedAt, connector.updatedAt])
+      return sensor.enabled && connector.enabled && sensor.connectorId === connectorId && generation === current
+        && (connector.bindingId ?? connectorId) === target.bindingId
+    }
+    const stale = { status: 'unknown', reason: 'stale' } as const
+    try {
+      return await runWithTimeout<VerifiedObservation>(async (deadline) => {
+        if (!await allowed()) return stale
+        deadline.throwIfAborted()
+        const result = await registry.verify(target, deadline)
+        return await allowed() ? result : stale
+      }, 4000, 'Sensor binding verification', signal)
+    } catch {
+      return { status: 'unknown', reason: 'timeout' }
+    }
   }
 
   async unregister(sensorId: SourceId): Promise<boolean> {
@@ -737,6 +770,7 @@ export class SensorRuntime {
         extraTopLevel: file.extraTopLevel,
         updatedAt: nowIso,
       })
+      this.revisions.set(parsedId.value, (this.revisions.get(parsedId.value) ?? 0) + 1)
       return nextRaw
     })
 
@@ -1095,7 +1129,10 @@ export class SensorRuntime {
               observation: trimmedSummary,
               observedAt,
               title: patrolResult.title !== undefined ? patrolResult.title : plugin.name,
-              ...(patrolResult.metadata !== undefined ? { metadata: patrolResult.metadata } : {}),
+              // Model-produced patrol results can provide leads, never executable locators.
+              ...(patrolResult.metadata && typeof patrolResult.metadata === 'object' && !Array.isArray(patrolResult.metadata) ? {
+                metadata: Object.fromEntries(Object.entries(patrolResult.metadata).filter(([key]) => key !== 'observation')),
+              } : {}),
             }
             const decodedEvent = decodeSensorEvent(rawEvent)
             if (Option.isNone(decodedEvent)) {
@@ -1114,7 +1151,7 @@ export class SensorRuntime {
         const isBaselineRun = !prevState.baselineEstablished
         const nextBaselineEstablished = prevState.baselineEstablished || resultBaselineEstablished
         const defaultSource = effectiveConnectorId ?? sensorId
-        const fragments = normalizeFragments(defaultSource, events, explicitFragments)
+        const fragments = normalizeFragments(defaultSource, events, explicitFragments, bound.client?.bindingId)
         const changes = isBaselineRun ? [] : events.map(eventToConnectorChange)
 
         let ingestStats: SensorIngestStats = {
@@ -1321,7 +1358,7 @@ export class SensorRuntime {
 
       const event = decodedEvent.value
       const defaultSource = effectiveConnectorId ?? sensorId
-      const fragments = normalizeFragments(defaultSource, [event], validatedFragments)
+      const fragments = normalizeFragments(defaultSource, [event], validatedFragments, bound.client?.bindingId)
       const changes = [eventToConnectorChange(event)]
 
       if (handle.stopped || abortController.signal.aborted) return

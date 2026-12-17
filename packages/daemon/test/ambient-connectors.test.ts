@@ -4,21 +4,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import {
-  ConnectorsConfig,
-  ConnectorsStatusSnapshot,
-  defaultConnectorsConfig,
+  ColdIndexSnapshot,
   type AmbientFragmentListPayload,
-  type ConnectorSyncRunResult,
+  type ConnectorStatusSnapshot,
+  type SensorRunResultPayload,
+  type SensorsListPayload,
+  type SourceId,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import {
   connectorRegistryFilePath,
+  AmbientContextService,
   LEGACY_MIGRATED_SENSOR_IDS,
   REDACTED_SECRET_PLACEHOLDER,
-  redactConnectorsConfig,
   sensorStateFilePath,
 } from '../src/contexts/connectors/index.js'
 import { ingestAmbientFragmentsInTx } from '../src/contexts/connectors/sqlite.js'
+import { decodeObservation, type VerifyRequest } from '../src/contexts/connectors/verification.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import {
   CommandError,
@@ -74,6 +76,7 @@ async function createSa604Harness(
   })
 
   async function boot() {
+    await activeDaemon?.stop()
     const prev = process.env.DAMIAO_DIR
     process.env.DAMIAO_DIR = stateDir
     try {
@@ -83,6 +86,7 @@ async function createSa604Harness(
         connectors: {
           fetchImpl: options?.fetchImpl,
           autoPoll: false,
+          findGhExecutable: () => '/fixture/gh',
         },
       })
     } finally {
@@ -123,10 +127,38 @@ async function createSa604Harness(
       store,
       commandCalls,
       api,
+      patchConnector: (id: string, body: unknown) =>
+        api<ConnectorStatusSnapshot>(`/v2/connectors/${id}`, 200, { method: 'PATCH', body }),
+      patchSensor: (id: string, body: unknown) =>
+        api(`/sensors/${id}`, 200, { method: 'PATCH', body }),
+      runSensor: (id: string) => api<SensorRunResultPayload>(`/sensors/${id}/run`, 200, { body: {} }),
+      coldIndex: () => api<ColdIndexSnapshot>('/v2/cold-index', 200),
+      setCapacity: (maxFragments: number, status = 200) =>
+        api<ColdIndexSnapshot>('/v2/cold-index', status, { method: 'PATCH', body: { maxFragments } }),
     }
   }
 
   return { root, stateDir, commandCalls, boot }
+}
+
+async function verifyFragment(
+  app: Awaited<ReturnType<Awaited<ReturnType<typeof createSa604Harness>>['boot']>>,
+  { connectorId, sensorId, query }: { connectorId: SourceId; sensorId: SourceId; query: string },
+) {
+  const { items } = await app.api<AmbientFragmentListPayload>(`/connectors/search?q=${encodeURIComponent(query)}`, 200)
+  const observation = items.flatMap(({ metadata }) => {
+    const observed = metadata && typeof metadata === 'object' && 'observation' in metadata
+      ? decodeObservation(metadata.observation) : undefined
+    const bindingId = metadata && typeof metadata === 'object' && 'bindingId' in metadata ? metadata.bindingId : undefined
+    return observed?.locator && typeof bindingId === 'string' ? [{ ...observed, locator: observed.locator, bindingId }] : []
+  })[0]
+  assert.ok(observation, `No verifiable observation for ${query}`)
+  const ambient = await app.daemon.runtime.runPromise(AmbientContextService)
+  const { sensorRuntime, connectorRegistry } = ambient
+  const [sensor, connector] = await Promise.all([sensorRuntime.getRawConfig(sensorId), connectorRegistry.getRawConfig(connectorId)])
+  const generation = JSON.stringify([sensorRuntime.bindingGeneration(sensorId, connectorId), sensor.updatedAt, connector.updatedAt])
+  return (purpose: VerifyRequest['purpose'] = 'speak') =>
+    ambient.verify({ ...observation, purpose, connectorId, sensorId, generation }, new AbortController().signal)
 }
 
 test('Jira follows token and offset pages, retains snapshots on incomplete sync, and accepts explicit closure', async (context) => {
@@ -150,8 +182,9 @@ test('Jira follows token and offset pages, retains snapshots on incomplete sync,
     return Response.json({ issues: [issue('ABC-1', true)], isLast: true })
   } })
   const app = await harness.boot()
-  await app.api('/connectors/config', 200, { method: 'PUT', body: { jira: { enabled: true, baseUrl: 'https://jira.example.test' } } })
-  const sync = () => app.api<ConnectorSyncRunResult>('/connectors/sync', 200, { body: { connector: 'jira' } })
+  await app.patchConnector('jira', { enabled: true, config: { baseUrl: 'https://jira.example.test' } })
+  await app.patchSensor('jira-assigned', { enabled: true })
+  const sync = () => app.runSensor('jira-assigned')
   const openKeys = async () => {
     const raw = JSON.parse(await readFile(sensorStateFilePath(app.stateDir, LEGACY_MIGRATED_SENSOR_IDS.jira), 'utf8')) as {
       baselineEstablished: boolean
@@ -163,24 +196,24 @@ test('Jira follows token and offset pages, retains snapshots on incomplete sync,
       .sort()
   }
   const firstRun = await sync()
-  assert.equal(firstRun.results[0]?.error, null)
-  assert.equal(firstRun.results[0]?.baselineEstablished, true)
-  assert.equal(firstRun.results[0]?.changeCount, 0, 'First Jira sync must establish baseline only without emitting proactive changes')
+  assert.equal(firstRun.error, null)
+  assert.equal(firstRun.isBaselineRun, true)
+  assert.equal(firstRun.changeCount, 0, 'First Jira sync must establish baseline only without emitting proactive changes')
   assert.equal(seen.at(-1)?.searchParams.get('nextPageToken'), 'next+page')
   assert.deepEqual(await openKeys(), ['ABC-1', 'ABC-2'])
   mode = 'offset'
   const secondRun = await sync()
-  assert.equal(secondRun.results[0]?.error, null)
-  assert.equal(secondRun.results[0]?.changeCount, 2, 'Subsequent Jira sync emits folded changes for newly discovered issues')
+  assert.equal(secondRun.error, null)
+  assert.equal(secondRun.changeCount, 2, 'Subsequent Jira sync emits folded changes for newly discovered issues')
   assert.equal(seen.findLast((url) => url.searchParams.has('startAt'))?.searchParams.get('startAt'), '1')
   assert.equal(seen.at(-1)?.searchParams.get('jql'), 'key in (ABC-1, ABC-2)')
   assert.deepEqual(await openKeys(), ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4'])
-  const status = async () => (await app.api<ConnectorsStatusSnapshot>('/connectors/status', 200)).connectors.find(({ connector }) => connector === 'jira')
+  const status = async () => (await app.api<SensorsListPayload>('/sensors', 200)).items.find(({ descriptor }) => descriptor.id === 'jira-assigned')
   const previous = await status()
   mode = 'broken'
-  assert.match((await sync()).results[0]?.error ?? '', /503/)
+  assert.match((await sync()).error ?? '', /503/)
   assert.deepEqual(await openKeys(), ['ABC-1', 'ABC-2', 'ABC-3', 'ABC-4'])
-  assert.equal((await status())?.lastSyncedAt, previous?.lastSyncedAt)
+  assert.equal((await status())?.lastSuccessAt, previous?.lastSuccessAt)
   assert.match((await status())?.lastError ?? '', /503/)
   mode = 'closed'
   await sync()
@@ -189,6 +222,12 @@ test('Jira follows token and offset pages, retains snapshots on incomplete sync,
 
 test('probes update health without synchronizing, GitHub reads its allowlist, and the github.read plugin is registered', async (context) => {
   const timestamp = '2026-11-24T01:00:00.000Z'
+  let state = 'OPEN'
+  let ci = 'SUCCESS'
+  const pr = () => ({
+    number: 5, title: 'Fixture PR', url: 'https://github.com/owner/allowed/pull/5', updatedAt: timestamp,
+    isDraft: false, reviewDecision: null, reviewRequests: null, commits: { nodes: [{ commit: { statusCheckRollup: { state: ci } } }] },
+  })
   const harness = await createSa604Harness(context, {
     runCommand: async ({ command, args }) => {
       if (args[0] === '--version') return { stdout: 'fixture 1.2.3', stderr: '' }
@@ -206,10 +245,10 @@ test('probes update health without synchronizing, GitHub reads its allowlist, an
         return { stdout: JSON.stringify({ data: { repository: { refs: { nodes: [] } } } }), stderr: '' }
       }
       assert.ok(args.includes('owner=owner') && args.includes('repo=allowed'))
-      return { stdout: JSON.stringify([{ data: { repository: { pullRequests: { nodes: [{
-        number: 5, title: 'Fixture PR', url: 'https://github.com/owner/allowed/pull/5', updatedAt: timestamp,
-        isDraft: false, reviewDecision: null, reviewRequests: null, commits: { nodes: [] },
-      }] } } } }]), stderr: '' }
+      if (args.includes('number=5')) {
+        return { stdout: JSON.stringify({ data: { repository: { pullRequest: { ...pr(), state } } } }), stderr: '' }
+      }
+      return { stdout: JSON.stringify([{ data: { repository: { pullRequests: { nodes: [pr()] } } } }]), stderr: '' }
     },
     fetchImpl: async (input, init) => {
       const path = new URL(String(input)).pathname
@@ -222,40 +261,91 @@ test('probes update health without synchronizing, GitHub reads its allowlist, an
     },
   })
   const app = await harness.boot()
-  await app.api('/connectors/config', 200, { method: 'PUT', body: {
-    github: { enabled: true, repositories: ['Owner/Allowed', 'owner/allowed'] },
-    jira: { baseUrl: 'https://jira.example.test' }, slack: { token: 'slack-hidden' },
-  } })
-  const probe = () => app.api<ConnectorsStatusSnapshot>('/connectors/probe', 200, { method: 'POST' })
-  const checked = await probe()
-  assert.equal(checked.probes?.length, 4)
-  assert.equal(checked.probes?.find(({ connector, tool }) => connector === 'jira' && tool === 'HTTP')?.status, 'permission_denied')
-  assert.equal(checked.probes?.find(({ connector }) => connector === 'slack')?.status, 'ready')
+  await app.patchConnector('github', { enabled: true })
+  await app.patchSensor('github-prs', { enabled: true, config: { repositories: ['owner/allowed'] } })
+  await app.patchConnector('jira', { enabled: true, config: { baseUrl: 'https://jira.example.test' } })
+  await app.patchConnector('slack', { enabled: true, config: { token: 'slack-hidden' } })
+  const probe = (id: string) => app.api<ConnectorStatusSnapshot>(`/v2/connectors/${id}/probe`, 200, { method: 'POST' })
+  const checked = await Promise.all(['github', 'jira', 'slack'].map(probe))
+  assert.match(checked[1]?.health.detail ?? '', /403/)
+  assert.equal(checked[2]?.health.status, 'ready')
   assert.doesNotMatch(JSON.stringify(checked), /slack-hidden|synthetic secret/)
-  assert.equal(checked.totalFragments, 0)
+  assert.equal((await app.coldIndex()).totalFragments, 0)
   const plugin = await app.daemon.runtime.runPromise(PluginHost.use((host) => host.get('github.read')))
   assert.equal(typeof plugin, 'function')
-  const sync = () => app.api<ConnectorSyncRunResult>('/connectors/sync', 200, { body: { connector: 'github' } })
-  assert.equal((await sync()).results[0]?.insertedCount, 1)
-  assert.equal((await sync()).results[0]?.insertedCount, 0)
-  const status = await app.api<ConnectorsStatusSnapshot>('/connectors/status', 200)
+  const sync = () => app.runSensor('github-prs')
+  assert.equal((await sync()).insertedCount, 1)
+  assert.equal((await sync()).insertedCount, 0)
+  const status = await app.coldIndex()
   assert.equal(status.countsBySource.github, 1)
-  assert.equal(status.connectors.find(({ connector }) => connector === 'github')?.ingestedCount, 1)
   // Each sync reads the open PRs once and the remote branch heads once (deduped repository list).
   const graphql = harness.commandCalls.filter(({ args }) => args[0] === 'api')
   const heads = graphql.filter(({ args }) => args.some((arg) => arg.startsWith('query=') && arg.includes('refs(refPrefix')))
   assert.equal(graphql.length - heads.length, 2)
   assert.equal(heads.length, 2)
+
+  const verify = await verifyFragment(app, { connectorId: 'github', sensorId: 'github-prs', query: 'Fixture PR' })
+  const original = await verify()
+  assert.equal(original.status, 'confirmed')
+  ci = 'FAILURE'
+  const changed = await verify()
+  assert.equal(changed.status, 'changed', 'a CI change is not confirmed just because updatedAt stayed the same')
+  assert.match(changed.proof, /CI: failing/)
+  assert.equal((await verify('reopen')).status, 'confirmed')
+  state = 'CLOSED'
+  assert.equal((await verify('complete')).status, 'withdrawn')
+  state = 'MERGED'
+  assert.equal((await verify('complete')).status, 'resolved')
+
+  const restarted = await harness.boot()
+  const { items } = await restarted.api<SensorsListPayload>('/sensors', 200)
+  assert.deepEqual(items.map(({ descriptor, config }) => [descriptor.id, config.enabled]), [['github-prs', true]])
+  assert.equal(items[0]?.baselineEstablished, true)
+  assert.equal((await restarted.runSensor('github-prs')).insertedCount, 1)
+})
+
+test('Jira verifies the observed current revision, explicit completion, and reopening', async (context) => {
+  let updated = '2026-11-24T01:00:00.000Z'
+  let status = { name: 'In Progress', statusCategory: { key: 'indeterminate' } }
+  let resolution: { name: string } | null = null
+  let singleStatus = 200
+  const issue = () => ({ key: 'VER-5', fields: { summary: 'Verification fixture', updated, status, resolution } })
+  const harness = await createSa604Harness(context, { fetchImpl: async (input, init) => {
+    assert.equal(init?.method, 'GET')
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/issue/VER-5')) {
+      return singleStatus === 200 ? Response.json(issue()) : new Response(null, { status: singleStatus })
+    }
+    assert.ok(path.endsWith('/search/jql'))
+    return Response.json({ issues: [issue()], isLast: true })
+  } })
+  const app = await harness.boot()
+  await app.patchConnector('jira', { enabled: true, config: { baseUrl: 'https://jira.example.test' } })
+  await app.patchSensor('jira-assigned', { enabled: true })
+  assert.equal((await app.runSensor('jira-assigned')).insertedCount, 1)
+
+  const verify = await verifyFragment(app, { connectorId: 'jira', sensorId: 'jira-assigned', query: 'VER-5' })
+  assert.equal((await verify()).status, 'confirmed')
+  status = { name: 'Closed', statusCategory: { key: 'done' } }
+  updated = '2026-11-24T01:01:00.000Z'
+  assert.equal((await verify('complete')).status, 'changed', 'ambiguous closure is not completion proof')
+  resolution = { name: 'Fixed' }
+  assert.equal((await verify('complete')).status, 'resolved')
+  resolution = null
+  status = { name: 'Reopened', statusCategory: { key: 'indeterminate' } }
+  assert.equal((await verify()).status, 'changed')
+  assert.equal((await verify('reopen')).status, 'confirmed')
+  status = { name: 'Reopened', statusCategory: { key: '' } }
+  assert.equal((await verify('reopen')).status, 'unknown')
+  singleStatus = 404
+  assert.equal((await verify('complete')).status, 'unknown', 'inaccessible is not completion proof')
 })
 
 test('strict 5-tuple deduplication, rolling capacity eviction, and Chinese short-word hybrid recall', async (context) => {
   const harness = await createSa604Harness(context)
   const app = await harness.boot()
 
-  await app.api<ConnectorsConfig>('/connectors/config', 200, {
-    method: 'PUT',
-    body: { maxFragments: 50 },
-  })
+  await app.setCapacity(50)
 
   const fragment = {
     source: 'slack',
@@ -311,7 +401,7 @@ test('strict 5-tuple deduplication, rolling capacity eviction, and Chinese short
   const rolled = await app.daemon.runtime.runPromise(app.store.write((tx) => ingestAmbientFragmentsInTx(tx, batch, 50)))
   assert.equal(rolled.evictedCount, 6)
 
-  const statusAfterCap = await app.api<ConnectorsStatusSnapshot>('/connectors/status', 200)
+  const statusAfterCap = await app.coldIndex()
   assert.equal(statusAfterCap.totalFragments, 50)
 
   // The earliest fragment (01:10:00Z) and #001..#005 should have been cleanly evicted from both table & FTS5!
@@ -412,45 +502,29 @@ test('Slack and Jira sync incrementally, secrets stay redacted and preserved, an
   })
 
   const app = await harness.boot()
-  const untouched = await app.api<ConnectorsConfig>('/connectors/config', 200)
-  assert.deepEqual(untouched, redactConnectorsConfig(defaultConnectorsConfig))
+  assert.deepEqual(await app.coldIndex(), { maxFragments: 5000, totalFragments: 0, countsBySource: {}, latestBySource: {} })
+  assert.deepEqual(await app.api('/v2/connectors', 200), { items: [] })
+  assert.deepEqual(await app.api('/sensors', 200), { items: [], maxFragments: 5000 })
 
-  const savedCfg = await app.api<ConnectorsConfig>('/connectors/config', 200, {
-    method: 'PUT',
-    body: {
-      slack: {
-        enabled: true,
-        endpointUrl: 'http://slack.example.test',
-        token: 'fixture-secret-token',
-        channelAllowlist: ['#demo-sync'],
-      },
-      jira: {
-        enabled: true,
-        baseUrl: 'http://jira.example.test',
-        email: 'casey@example.com',
-        apiToken: 'fixture-jira',
-        projectAllowlist: ['demo'],
-      },
-    },
-  })
-  assert.deepEqual(Schema.decodeUnknownSync(ConnectorsConfig)(savedCfg), savedCfg)
-  assert.equal(savedCfg.slack.token, REDACTED_SECRET_PLACEHOLDER)
-  assert.equal(savedCfg.slack.hasToken, true)
-  assert.equal(savedCfg.jira.apiToken, REDACTED_SECRET_PLACEHOLDER)
-  assert.equal(savedCfg.jira.hasApiToken, true)
-  assert.deepEqual(savedCfg.jira.projectAllowlist, ['DEMO'])
-  await app.api('/connectors/config', 400, { method: 'PUT', body: { maxFragments: 10 } })
+  const slack = await app.patchConnector('slack', { enabled: true, config: {
+    endpointUrl: 'http://slack.example.test', token: 'fixture-secret-token',
+  } })
+  const jira = await app.patchConnector('jira', { enabled: true, config: {
+    baseUrl: 'http://jira.example.test', email: 'casey@example.com', apiToken: 'fixture-jira',
+  } })
+  await app.patchSensor('slack-mentions', { enabled: true, config: { channelAllowlist: ['#demo-sync'] } })
+  await app.patchSensor('jira-assigned', { enabled: true, config: { projectAllowlist: ['demo'] } })
+  assert.equal(slack.config.config.token, REDACTED_SECRET_PLACEHOLDER)
+  assert.equal(slack.config.hasSecrets?.token, true)
+  assert.equal(jira.config.config.apiToken, REDACTED_SECRET_PLACEHOLDER)
+  assert.equal(jira.config.hasSecrets?.apiToken, true)
+  await app.setCapacity(10, 400)
 
   // Echoing the placeholder back keeps the stored credentials intact.
-  const echoed = await app.api<ConnectorsConfig>('/connectors/config', 200, {
-    method: 'PUT',
-    body: {
-      slack: { token: REDACTED_SECRET_PLACEHOLDER },
-      jira: { apiToken: REDACTED_SECRET_PLACEHOLDER },
-    },
-  })
-  assert.deepEqual({ ...echoed, updatedAt: null }, { ...savedCfg, updatedAt: null })
-  assert.deepEqual(await app.api<ConnectorsConfig>('/connectors/config', 200), echoed)
+  const echoedSlack = await app.patchConnector('slack', { config: { token: REDACTED_SECRET_PLACEHOLDER } })
+  const echoedJira = await app.patchConnector('jira', { config: { apiToken: REDACTED_SECRET_PLACEHOLDER } })
+  assert.deepEqual(echoedSlack.config.config, slack.config.config)
+  assert.deepEqual(echoedJira.config.config, jira.config.config)
   const registryPath = connectorRegistryFilePath(app.stateDir)
   assert.equal((await stat(registryPath)).mode & 0o777, 0o600)
   const storedRegistry = JSON.parse(await readFile(registryPath, 'utf8')) as {
@@ -464,13 +538,11 @@ test('Slack and Jira sync incrementally, secrets stay redacted and preserved, an
     ['fixture-secret-token', 'fixture-jira'],
   )
 
-  const syncAll = await app.api<ConnectorSyncRunResult>('/connectors/sync', 200, { body: {} })
-  const byKind = new Map(syncAll.results.map((r) => [r.connector, r]))
-  assert.equal(byKind.get('slack')?.insertedCount, 1)
-  assert.equal(byKind.get('jira')?.error, null)
-  assert.equal(byKind.get('jira')?.insertedCount, 3) // DEMO-101 issue + comment + DEMO-102 issue
-  assert.equal(byKind.get('github')?.skipped, true)
-  assert.equal(syncAll.totalFragments, 4)
+  assert.equal((await app.runSensor('slack-mentions')).insertedCount, 1)
+  const jiraFirst = await app.runSensor('jira-assigned')
+  assert.equal(jiraFirst.error, null)
+  assert.equal(jiraFirst.insertedCount, 3) // DEMO-101 issue + comment + DEMO-102 issue
+  assert.equal((await app.coldIndex()).totalFragments, 4)
 
   // Re-syncing Slack with one new message only ingests that message.
   slackMessages = [
@@ -481,13 +553,8 @@ test('Slack and Jira sync incrementally, secrets stay redacted and preserved, an
       text: 'DEMO-99 同步监控面板已就绪',
     },
   ]
-  const slackIncremental = await app.api<ConnectorSyncRunResult>('/connectors/sync', 200, {
-    body: { connector: 'slack' },
-  })
-  assert.equal(slackIncremental.results.length, 1)
-  assert.equal(slackIncremental.results[0]?.insertedCount, 1)
-  const jiraAgain = await app.api<ConnectorSyncRunResult>('/connectors/sync', 200, { body: { connector: 'jira' } })
-  assert.equal(jiraAgain.results[0]?.insertedCount, 0)
+  assert.equal((await app.runSensor('slack-mentions')).insertedCount, 1)
+  assert.equal((await app.runSensor('jira-assigned')).insertedCount, 0)
 
   const search = (query: string) => app.api<AmbientFragmentListPayload>(`/connectors/search?${query}`, 200)
   const allTicketHits = await search(`q=${encodeURIComponent('DEMO-101')}`)
@@ -501,36 +568,28 @@ test('Slack and Jira sync incrementally, secrets stay redacted and preserved, an
   assert.deepEqual((await search('q=DEMO&source=wechat')).items, [])
   await app.api('/connectors/search?q=DEMO&source=INVALID%20SOURCE', 400)
   await app.api('/connectors/search?q=DEMO&limit=0', 400)
-  await app.api('/connectors/sync', 400, { body: { connector: 'wechat' } })
-
-  const synced = Schema.decodeUnknownSync(ConnectorsStatusSnapshot)(await app.api('/connectors/status', 200))
-  assert.deepEqual(synced.countsBySource, { slack: 2, jira: 3, github: 0 })
+  const synced = Schema.decodeUnknownSync(ColdIndexSnapshot)(await app.coldIndex())
+  assert.deepEqual(synced.countsBySource, { slack: 2, jira: 3 })
   assert.equal(synced.totalFragments, 5)
   assert.equal('openJiraIssueCount' in synced, false)
-  assert.equal(synced.config.slack.token, REDACTED_SECRET_PLACEHOLDER)
-  assert.deepEqual(
-    synced.connectors.map(({ connector, enabled, ingestedCount, lastError }) => [connector, enabled, ingestedCount, lastError]),
-    [['slack', true, 2, null], ['jira', true, 3, null], ['github', false, 0, null]],
-  )
-  assert.ok(synced.connectors.slice(0, 2).every(({ lastSyncedAt, baselineEstablished }) => lastSyncedAt !== null && baselineEstablished === true))
+  const sensors = await app.api<SensorsListPayload>('/sensors', 200)
+  assert.ok(sensors.items.every(({ config, lastSuccessAt, baselineEstablished }) =>
+    config.enabled && lastSuccessAt !== null && baselineEstablished))
 
   jiraIssueStatus = 'Done'
   jiraCategoryKey = 'done'
-  const resolvedSync = await app.api<ConnectorSyncRunResult>('/connectors/sync', 200, { body: { connector: 'jira' } })
-  assert.equal(resolvedSync.results[0]?.changeCount, 1, 'Transitioning DEMO-101 to Done after baseline emits a single folded change')
+  const resolvedSync = await app.runSensor('jira-assigned')
+  assert.equal(resolvedSync.changeCount, 1, 'Transitioning DEMO-101 to Done after baseline emits a single folded change')
 
-  const cleared = await app.api<ConnectorsConfig>('/connectors/config', 200, { method: 'PUT', body: { slack: { token: null } } })
-  assert.deepEqual([cleared.slack.token, cleared.slack.hasToken, cleared.jira.hasApiToken], [null, false, true])
+  const cleared = await app.patchConnector('slack', { config: { token: null } })
+  assert.deepEqual([cleared.config.config.token, cleared.config.hasSecrets?.token], [null, false])
 })
 
 test('natural unspaced Chinese recall and immediate maxFragments eviction', async (context) => {
   const harness = await createSa604Harness(context)
   const app = await harness.boot()
 
-  await app.api<ConnectorsConfig>('/connectors/config', 200, {
-    method: 'PUT',
-    body: { maxFragments: 100 },
-  })
+  await app.setCapacity(100)
 
   await app.daemon.runtime.runPromise(app.store.write((tx) => ingestAmbientFragmentsInTx(tx, [
     {
@@ -565,20 +624,18 @@ test('natural unspaced Chinese recall and immediate maxFragments eviction', asyn
 
   // 2. Lowering maxFragments evicts the overflow immediately.
   const batch = Array.from({ length: 56 }, (_, index) => ({
-    source: 'github',
+    source: 'custom:repo',
     sender: 'GitHub',
     threadId: 'github:acme/app',
     timestamp: new Date(Date.parse('2026-11-24T03:00:00.000Z') + (index + 1) * 1_000).toISOString(),
     content: `配置缩容淘汰测试片段 #${index + 1}`,
   }))
   await app.daemon.runtime.runPromise(app.store.write((tx) => ingestAmbientFragmentsInTx(tx, batch, 100)))
-  const beforeShrink = await app.api<ConnectorsStatusSnapshot>('/connectors/status', 200)
+  const beforeShrink = await app.coldIndex()
   assert.equal(beforeShrink.totalFragments, 58)
+  assert.deepEqual(beforeShrink.countsBySource, { slack: 1, jira: 1, 'custom:repo': 56 })
 
-  await app.api<ConnectorsConfig>('/connectors/config', 200, {
-    method: 'PUT',
-    body: { maxFragments: 50 },
-  })
-  const afterShrink = await app.api<ConnectorsStatusSnapshot>('/connectors/status', 200)
+  const afterShrink = await app.setCapacity(50)
   assert.equal(afterShrink.totalFragments, 50, 'Lowering maxFragments must immediately evict overflow rows')
+  assert.deepEqual(afterShrink.countsBySource, { 'custom:repo': 50 })
 })

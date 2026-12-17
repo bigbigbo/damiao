@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -52,7 +52,7 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
   t.after(async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void))
     await app.stop()
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, { recursive: true, force: true, maxRetries: 3 })
   })
   const store = app.runtime.runSync(SqliteStore)
   const state = app.runtime.runSync(ProactiveService)
@@ -111,7 +111,7 @@ async function fixture(t: TestContext, overrides: Partial<ProactiveWorkerOptions
     setNoon: () => { ms = new Date(ms).setHours(12, 0, 0, 0) },
     setActiveTurns: (count: number) => { activeTurns = count },
     setDecision: (value: DecisionPort['decide']) => { decide = value }, setDraft: (value: TextModel['generate']) => { draft = value },
-    state, operate, addFeed, presence, read, write, runs, progress, recorded, synced, app,
+    state, operate, addFeed, presence, read, write, runs, progress, recorded, synced, app, directory, ambient,
     wake: async () => { await eventually(async () => (await progress()).wakeAt !== null); ms += 200 },
     expectWake: (at: number) => eventually(async () => (await progress()).wakeAt === new Date(at).toISOString()),
     hold: () => read((db) => gate(db, now(), { presence, activeTurns: () => activeTurns })),
@@ -141,9 +141,8 @@ test('PR #2386 at +6s waits out main protection, then a different repo with the 
     tx.db.prepare('UPDATE messages SET created_at = ?').run(f.now().toISOString())
   })
   f.advance(6000)
-  const blueState = { number: 2386, state: 'OPEN', ci: 'SUCCESS' }
-  await f.addFeed('red', 'The submitted review', 'red/repo#2386', 0, false, { number: 2386, state: 'OPEN' })
-  await f.addFeed('blue', 'Use the blue release channel', 'blue/repo#2386', 0, false, blueState)
+  await f.addFeed('red', 'The submitted review', 'red/repo#2386')
+  await f.addFeed('blue', 'Use the blue release channel', 'blue/repo#2386')
   f.setDecision(async (shared, groups) => {
     assert.match(JSON.stringify(shared), /Review delivered for red\/repo#2386/)
     const red = groups.find(({ summary }) => summary.includes('red/repo#2386'))!
@@ -160,9 +159,9 @@ test('PR #2386 at +6s waits out main protection, then a different repo with the 
   assert.match((await f.sent())[0]!.content, /blue\/repo#2386/)
   assert.equal(f.synced.length, 1)
   assert.equal((await f.snapshot()).groups.length, 0)
-  await f.addFeed('blue-rename', 'Release on the blue channel', 'blue/repo#2386', 0, true, blueState)
+  await f.addFeed('blue-rename', ' Use the blue release channel ', 'blue/repo#2386', 0, true)
   assert.equal((await f.snapshot()).groups.length, 0)
-  await f.addFeed('blue-failed', 'Blue release checks failed', 'blue/repo#2386', 0, true, { ...blueState, ci: 'FAILURE' })
+  await f.addFeed('blue-failed', 'Blue release checks failed', 'blue/repo#2386', 0, true)
   assert.equal((await f.snapshot()).groups[0]?.feed?.id, 'blue-failed')
 })
 
@@ -243,7 +242,7 @@ test('muting blocks verified ring/report; resume does not dispatch until a norma
       assert.equal(purpose, 'report')
       verifications++
       return { status: 'resolved', subject: item.subject, intentKey: item.intentKey, materialKey: item.materialKey,
-        authoritative: true, proof: 'Release was signed.', validUntil: new Date(Date.now() + DAY).toISOString() }
+        authoritative: true, canProveCompletion: true, proof: 'Release was signed.', validUntil: new Date(Date.now() + DAY).toISOString() }
     } })
   const dueAt = new Date(f.now().getTime() + DAY).toISOString()
   const todo = await f.operate(f.state.createTodo({ title: 'Sign the release', reportRequired: true, dueAt }))
@@ -291,6 +290,233 @@ test('a report-required Todo stays open when no strong verifier exists', async (
   await eventually(async () => (await f.runs()).at(-1)?.reason === 'unsupported')
   assert.equal((await f.operate(f.state.state())).todos[0]?.state, 'open')
   assert.deepEqual(await f.sent(), [])
+})
+
+const ticketSource = SourceId.make('acme-tickets')
+const ticketSensor = SourceId.make('acme-ticket-pull')
+type Replay = Awaited<ReturnType<typeof fixture>>
+const ticketNotice = 'Ticket AC-7 is awaiting deployment.'
+const verifiedTicket = 'Ticket AC-7 has a pending deployment.'
+
+async function ticketFixture(f: Replay, { mcp = false, historical = false } = {}) {
+  const connectorId = mcp ? SourceId.make('mcp:acme-tickets') : ticketSource
+  await Promise.all(['connectors', 'sensors'].map((name) => mkdir(join(f.directory, name), { recursive: true })))
+  const resultPath = join(f.directory, 'connectors', 'fixture-result.json')
+  const setProof = (status: string, revision = 'r1', proof = verifiedTicket) =>
+    writeFile(resultPath, JSON.stringify({ status, revision, proof }))
+  const toolCalls: unknown[] = []
+  let toolDelay: Promise<void> | undefined
+  if (mcp) {
+    f.ambient.connectorRegistry.register({ id: connectorId, name: 'Acme', description: 'MCP tickets', kind: 'mcp',
+      tools: [{ name: 'read_ticket', description: 'Read one ticket', readOnly: true }],
+      callTool: async (name, args) => {
+        toolCalls.push({ name, args })
+        await toolDelay
+        return { structuredContent: { status: 'confirmed', objectKey: 'AC-7', revision: 'r1', proof: verifiedTicket } }
+      } })
+  } else {
+    await writeFile(join(f.directory, 'connectors', 'acme.mjs'), `
+      import { readFile } from 'node:fs/promises'
+      export default {
+        id: 'acme-tickets', kind: 'local-plugin', name: 'Acme', description: 'Fixture tickets', configSchema: [],
+        probe() { throw new Error('Verification must not call probe') },
+        readOnlyNativeMethods: ['ticket'],
+        createReadOnlyClient() {
+          return { async ticket(id, signal) {
+            if (id !== 'AC-7') throw new Error('Unexpected ticket')
+            return JSON.parse(await readFile(new URL('./fixture-result.json', import.meta.url), { signal, encoding: 'utf8' }))
+          } }
+        },
+        verification: {
+          locatorKinds: ['ticket'], canProveCompletion: true,
+          parseLocator(locator) {
+            return this.locatorKinds.includes(locator.kind) && locator.version === 1 && locator.args.id === 'AC-7' ? locator : null
+          },
+          async verify(target, client, signal) {
+            if (!this.canProveCompletion || target.objectKey !== 'AC-7') return { status: 'unknown' }
+            return client.native.ticket(target.locator.args.id, signal)
+          }
+        }
+      }
+    `)
+  }
+  await writeFile(join(f.directory, 'sensors', 'acme.mjs'), `
+    export default {
+      id: 'acme-ticket-pull', connectorId: ${JSON.stringify(connectorId)}, name: 'Acme tickets',
+      description: 'Ticket sensor', mode: 'pull', configSchema: [],
+      async poll({ now }) {
+        return { baselineEstablished: true, nextCursor: {}, events: [], fragments: [{
+          source: 'acme-tickets', threadId: 'AC-7', sender: 'Acme', timestamp: now.toISOString(),
+          content: ${JSON.stringify(ticketNotice)}, metadata: ${JSON.stringify(historical ? {} : { observation: {
+            objectKey: 'AC-7', materialKey: 'pending', revision: 'r1', locator: { kind: mcp ? 'mcp' : 'ticket', version: 1, args: { id: 'AC-7' } },
+          } })},
+        }] }
+      }
+    }
+  `)
+  await setProof('confirmed')
+  await f.operate(f.ambient.reloadUserPlugins())
+  if (mcp) await f.ambient.connectorRegistry.updateConfig(connectorId, { enabled: true })
+  else await f.operate(f.ambient.updateConnectorV2(connectorId, { enabled: true }))
+  await f.operate(f.ambient.updateSensor(ticketSensor, { enabled: true }))
+  assert.equal((await f.operate(f.ambient.runSensor(ticketSensor))).insertedCount, 1)
+  f.advance(1000)
+  const feedId = (await f.operate(f.state.feeds({ limit: 1 }))).feeds[0]!.id
+  return { setProof, feedId, connectorId, toolCalls, delayTool: (promise: Promise<void>) => { toolDelay = promise } }
+}
+
+for (const status of ['confirmed', 'changed', 'withdrawn', 'unknown', 'resolved', 'stale-revision'] as const) {
+  test(`installed acme-tickets ${status}: only fresh confirmed state may speak`, async (t) => {
+    const f = await fixture(t)
+    const { setProof, feedId } = await ticketFixture(f)
+    await setProof(status === 'stale-revision' ? 'confirmed' : status, status === 'stale-revision' ? 'r2' : 'r1')
+    f.setDecision(async (_shared, groups) => proposal((groups as Candidate[]).find(({ feed }) => feed?.id === feedId)!.id))
+    f.setDraft(async (prompt) => {
+      const { id, evidence, anchor } = JSON.parse(prompt.split('\n').at(-1)!)
+      assert.equal(anchor, undefined, 'A mutable observation cannot downgrade to historical speech')
+      return JSON.stringify({ kind: 'say', text: evidence, claimIds: [id] })
+    })
+    await f.start()
+    await f.operate(f.state.setFocus({ label: 'AC-7' }))
+    await f.wake()
+    await eventually(async () => ['sent', 'quiet'].includes((await f.runs()).at(-1)?.status ?? ''))
+    assert.deepEqual((await f.sent()).map(({ content }) => content), status === 'confirmed' ? [verifiedTicket] : [])
+  })
+}
+
+test('bound completion, authoritative reopening and seven-day undo never re-close on the same proof', async (t) => {
+  const f = await fixture(t, { patrolMs: 2000 })
+  const { setProof, feedId } = await ticketFixture(f)
+  const todo = await f.operate(f.state.createTodo({
+    title: 'Deploy AC-7', completionCondition: 'Connector confirms the rollout completed', completionFeedId: feedId,
+  }))
+  const current = async () => (await f.operate(f.state.state())).todos.find(({ id }) => id === todo.id)!
+  f.setDecision(async (_shared, groups) => {
+    const item = (groups as Candidate[]).find(({ todo: entry }) => entry?.id === todo.id)
+    return item ? { ...quiet, updates: [{ id: item.id, action: 'check_done', evidenceIds: [item.id] }] } : quiet
+  })
+  await setProof('withdrawn', 'r2')
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.runs()).at(-1)?.reason === 'unverified')
+  assert.equal((await current()).state, 'open')
+  await setProof('resolved', 'r2')
+  await f.operate(f.state.setFocus({ label: 'Check deployment' }))
+  await f.wake()
+  await eventually(async () => (await current()).state === 'done')
+  const closed = await current()
+  assert.equal(Date.parse(closed.undoUntil!) - Date.parse(closed.closedAt!), 7 * DAY)
+  await setProof('confirmed', 'r3')
+  f.advance(2100)
+  await eventually(async () => (await current()).state === 'open')
+  await setProof('resolved', 'r4')
+  await f.operate(f.state.setFocus({ label: 'Recheck deployment' }))
+  await f.wake()
+  await eventually(async () => (await current()).state === 'done')
+  await f.operate(f.state.updateTodo(todo.id, { version: (await current()).version, undoVerified: true }))
+  await f.wake()
+  await eventually(async () => (await f.runs()).at(-1)?.reason === 'no_candidate')
+  assert.equal((await current()).state, 'open')
+  assert.deepEqual(await f.sent(), [])
+})
+
+test('a report closes only with an atomic verified delivery from the bound ticket', async (t) => {
+  const f = await fixture(t)
+  const { setProof, feedId } = await ticketFixture(f)
+  const todo = await f.operate(f.state.createTodo({
+    title: 'Send the AC-7 result', completionCondition: 'Connector confirms deployment', completionFeedId: feedId, reportRequired: true,
+  }))
+  const proof = 'Ticket AC-7 deployment completed.'
+  await setProof('resolved', 'r2', proof)
+  f.setDecision(async (_shared, groups) => proposal((groups as readonly Candidate[]).find((group) => group.todo?.id === todo.id)!.id, 'quiet', 'current'))
+  f.setDraft(async (prompt) => {
+    const { id, evidence } = JSON.parse(prompt.split('\n').at(-1)!)
+    return JSON.stringify({ kind: 'say', text: evidence, claimIds: [id] })
+  })
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.sent()).length === 1)
+  assert.deepEqual(await f.read((db) => db.prepare(`SELECT t.state, t.undo_until AS undoUntil, m.content, d.verified_at AS verifiedAt
+    FROM todos t JOIN deliveries d ON d.todo_id = t.id JOIN messages m ON m.id = d.message_id WHERE t.id = ?`).get(todo.id)),
+  { state: 'done', undoUntil: new Date(f.now().getTime() + 7 * DAY).toISOString(), content: proof, verifiedAt: f.now().toISOString() })
+  await f.stop()
+  f.advance(7 * DAY)
+  await assert.rejects(f.operate(f.state.updateTodo(todo.id, { version: todo.version + 1, undoVerified: true })), /无法撤销/)
+})
+
+for (const mode of ['historical', 'current', 'ring'] as const) {
+  test(`MCP without a verifier: ${mode} ${mode === 'historical' ? 'may quote a lead quietly' : 'must not send'}`, async (t) => {
+    const f = await fixture(t, { allowRing: true })
+    const { feedId, toolCalls } = await ticketFixture(f, { mcp: true, historical: true })
+    await assert.rejects(f.operate(f.state.createTodo({ title: 'No authoritative binding', completionCondition: 'Done', completionFeedId: feedId })))
+    f.setDecision(async (_shared, groups) => proposal(groups[0]!.id, mode === 'ring' ? 'ring' : 'quiet',
+      mode === 'current' ? 'current' : 'historical'))
+    await f.start()
+    await f.operate(f.state.setFocus({ label: 'AC-7 notice' }))
+    await f.wake()
+    await eventually(async () => ['sent', 'quiet'].includes((await f.runs()).at(-1)?.status ?? ''))
+    const sent = await f.sent()
+    if (mode === 'historical') assert.match(sent[0]!.content, /acme-tickets\/AC-7 \(.+\) wrote: "Ticket AC-7 is awaiting deployment\."/)
+    else assert.deepEqual(sent, [])
+    assert.deepEqual(toolCalls, [])
+  })
+}
+
+test('declared MCP verification forwards only explicit mapped read-only arguments and honors revoked generation', async (t) => {
+  const f = await fixture(t)
+  const { connectorId, toolCalls, delayTool } = await ticketFixture(f, { mcp: true })
+  const mapping = { toolName: 'read_ticket', argMap: { ticket: 'id' } }
+  await assert.rejects(f.ambient.connectorRegistry.updateConfig(connectorId, { config: { verifyTool: mapping } }))
+  await f.ambient.connectorRegistry.updateConfig(connectorId, { config: { verifyTool: mapping, readOnlyTools: ['read_ticket'] } })
+  const { sources } = await f.operate(authorizedFeeds(f.ambient))
+  const active = sources.find((pair) => pair.sensorId === ticketSensor)!
+  const target = {
+    sensorId: ticketSensor, connectorId, bindingId: active.bindingId!, generation: active.generation,
+    purpose: 'speak' as const, objectKey: 'AC-7', materialKey: 'pending', revision: 'r1',
+    locator: { kind: 'mcp', version: 1, args: { id: 'AC-7', ignored: 'unmapped' } },
+  }
+  const signal = new AbortController().signal
+  assert.equal((await f.ambient.verify(target, signal)).status, 'confirmed')
+  assert.deepEqual(await f.ambient.verify({ ...target, purpose: 'complete' }, signal), { status: 'unknown', reason: 'unsupported' })
+  let release!: () => void
+  delayTool(new Promise<void>((resolve) => { release = resolve }))
+  const inFlight = f.ambient.verify(target, signal)
+  try {
+    await eventually(() => toolCalls.length === 2)
+    await f.operate(f.ambient.updateSensor(ticketSensor, { enabled: false }))
+    await f.operate(f.ambient.updateSensor(ticketSensor, { enabled: true }))
+  } finally { release() }
+  assert.deepEqual(await inFlight, { status: 'unknown', reason: 'stale' })
+  assert.deepEqual(await f.ambient.verify(target, signal), { status: 'unknown', reason: 'stale' })
+  assert.deepEqual(toolCalls, Array.from({ length: 2 }, () => ({ name: 'read_ticket', args: { ticket: 'AC-7' } })))
+})
+
+test('excluding an installed source hides its facts and prevents even an attributed historical send', async (t) => {
+  const f = await fixture(t)
+  const { feedId } = await ticketFixture(f, { mcp: true, historical: true })
+  await f.operate(f.state.upsertFact({ factKey: 'ticket', summary: 'Rollout is scheduled', impact: 'normal' }, `feed:${feedId}`))
+  assert.ok((await f.snapshot()).groups.some(({ fact }) => fact?.factKey === 'ticket'))
+  await f.operate(f.state.updatePreferences({ excludedSources: [ticketSource] }))
+  assert.deepEqual((await f.snapshot()).groups, [])
+  await f.start()
+  await f.wake()
+  await eventually(async () => (await f.runs()).at(-1)?.reason === 'empty')
+  assert.deepEqual(await f.sent(), [])
+})
+
+test('changing connector identity cannot verify the prior account’s locator; sensor tuning preserves it', async (t) => {
+  const f = await fixture(t)
+  const { connectorId, feedId } = await ticketFixture(f)
+  const before = (await f.snapshot()).groups[0]!.binding
+  assert.ok(before)
+  await f.operate(f.ambient.updateSensor(ticketSensor, { intervalSec: 300 }))
+  assert.deepEqual((await f.snapshot()).groups[0]!.binding, before)
+  await f.operate(f.ambient.updateConnectorV2(connectorId, { config: { endpointAccount: 'second-account' } }))
+  assert.deepEqual((await f.snapshot()).groups, [])
+  assert.equal((await f.operate(f.state.feeds({ limit: 1 }))).feeds[0]?.id, feedId)
+  await assert.rejects(f.operate(f.state.createTodo({
+    title: 'Forbidden old binding', completionCondition: 'Closed', completionFeedId: feedId,
+  })))
 })
 
 test('diagnostics are authenticated, sanitized and do not prepare Pi on native polls', async (t) => {

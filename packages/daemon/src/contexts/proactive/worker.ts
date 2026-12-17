@@ -10,9 +10,11 @@ import { abortable, object, parse } from './decision-validation.js'
 import { gate, logicalDay, type GatePorts } from './gate.js'
 import { accountFor, beginRun, diagnostics, finishRun, HoldRun } from './ledger.js'
 import { readPreferences } from './preferences.js'
-import { applyOrganized, closeVerifiedTodo, fadeEligibleTodos, hasOrganizedTodo, type Organized } from './reducer.js'
+import { applyOrganized, closeVerifiedTodo, fadeEligibleTodos, hasOrganizedTodo, reopenVerifiedTodo, type Organized } from './reducer.js'
 import { authorizedFeeds, type ProactiveService } from './service.js'
 import { commitSpeech, notifySpeech, pendingPiSync, prepareSpeech, strongProof, type VerifyPort } from './speech.js'
+import { boundTarget, todoEvidence } from './evidence.js'
+import { readFeedPage } from './feeds.js'
 
 const PATROL = 2 * 60 * 60_000
 const RETRY = [60_000, 5 * 60_000, 20 * 60_000] as const
@@ -132,12 +134,20 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
     try {
       if (initial.hold) throw new HoldRun(initial.hold.reason)
       const auth = await authorization(signal)
+      const exclusions = await read((db) => readPreferences(db, now()).excludedSources)
+      const verify: VerifyPort = options.verify ?? (async (candidate, purpose, deadline) => {
+        const target = boundTarget(candidate.binding, auth.sources, exclusions, purpose)
+        if (!target) return { status: 'unsupported' }
+        const result = await ambient.verify(target, deadline)
+        if (result.status !== 'confirmed' && result.status !== 'resolved') {
+          return { status: result.status === 'unknown' && result.reason === 'unsupported' ? 'unsupported' : 'unknown' }
+        }
+        return { status: result.status, subject: candidate.subject, intentKey: candidate.intentKey, materialKey: candidate.materialKey,
+          authoritative: true, proof: result.proof, validUntil: result.validUntil, revision: result.revision,
+          canProveCompletion: result.canProveCompletion }
+      })
       const snapshot = await read((db) => readSnapshot(db, now(), auth))
       const prepareMain = prepareRoundMain(signal)
-      const engine = snapshot.groups.length ? await selectEngine(await read((db) => readPreferences(db, now()).engine), prepareMain) : null
-      run = await record(engine?.id ?? 'none', snapshot)
-      if (!snapshot.groups.length) throw new HoldRun('empty')
-      if (!engine) throw new HoldRun('unavailable')
       const check = (db: Connection, identity: string, candidate?: Candidate, mode?: string) => {
         const time = now()
         const hold = gate(db, time, ports, candidate, mode)
@@ -146,8 +156,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         if (mainStatus(db).seq !== snapshot.mainSeq) throw new HoldRun('stale_main', time.getTime() + delay)
         if (!sameWatermarks(snapshot.watermarks, dirtyVector(db)) || currentWorkKey(db) !== snapshot.workKey
           || identity !== snapshot.authorization) throw new HoldRun('stale_snapshot', time.getTime() + delay)
-        if (candidate?.feed && !db.prepare(`SELECT 1 FROM ambient_fragments WHERE id = ? AND sensor_id = ?
-          AND connector_id IS ? AND expires_at > ?`).get(candidate.feed.id, candidate.feed.sensorId, candidate.feed.connectorId, time.toISOString())) {
+        if (candidate?.feed && !readFeedPage(db, time, auth.sources, { limit: 1 }, snapshot.snapshotMaxSeq, candidate.feed.id).feeds.length) {
           throw new HoldRun('stale_evidence')
         }
         if (candidate?.fact && candidate.fact.expiresAt <= time.toISOString()) throw new HoldRun('stale_evidence')
@@ -156,6 +165,44 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         const { identity } = await authorization(signal)
         await read((db) => check(db, identity, candidate, mode))
       }
+      const closed = await read((db) => {
+        const { feedSeq } = readProgress(db).consumed
+        const updatedObjects = snapshot.groups.flatMap(({ feed, binding }) =>
+          feed && !feed.baseline && feed.seq > feedSeq && binding
+            ? [{ sensor: binding.sensorId, connector: binding.connectorId, object: binding.observation.objectKey }] : [])
+        if (!patrol && !updatedObjects.length) return []
+        return db.prepare<[string | null, string], { id: string; version: number }>(`SELECT id, version FROM todos
+          WHERE state = 'done' AND close_reason = 'verified'
+            AND json_extract(evidence_json, '$.completionRevision') IS NOT NULL
+            AND (undo_until > ? OR EXISTS (SELECT 1 FROM json_each(?) x
+              WHERE x.value ->> '$.sensor' = binding_json ->> '$.sensorId'
+                AND x.value ->> '$.connector' = binding_json ->> '$.connectorId'
+                AND x.value ->> '$.object' = binding_json ->> '$.observation.objectKey'))
+          ORDER BY closed_at DESC LIMIT 3`)
+          .all(patrol ? now().toISOString() : null, JSON.stringify(updatedObjects))
+          .map((todo) => ({ ...todo, target: boundTarget(todoEvidence(db, todo.id), auth.sources, exclusions, 'reopen') }))
+      })
+      if (closed.length) {
+        for (const { id, version, target } of closed) {
+          if (!target) continue
+          const proof = await ambient.verify(target, signal)
+          if (proof.status !== 'confirmed' || !proof.canProveCompletion) continue
+          const applied = await withAuthorization(signal, (tx, identity) =>
+            !gate(tx.db, now(), ports) && identity === snapshot.authorization
+            && sameWatermarks(snapshot.watermarks, dirtyVector(tx.db)) && mainStatus(tx.db).seq === snapshot.mainSeq
+            && Date.parse(proof.validUntil) > now().getTime() && reopenVerifiedTodo(tx, id, version, proof.revision, now()))
+          if (applied) {
+            run = await record('none', snapshot)
+            await write(({ db }) => finishRun(db, run!, now(), 'applied', 'counterevidence'))
+            await Effect.runPromise(ports.project()).catch(() => undefined)
+            return
+          }
+        }
+      }
+      const engine = snapshot.groups.length ? await selectEngine(await read((db) => readPreferences(db, now()).engine), prepareMain) : null
+      run = await record(engine?.id ?? 'none', snapshot)
+      if (!snapshot.groups.length) throw new HoldRun('empty')
+      if (!engine) throw new HoldRun('unavailable')
       await recheck()
       const account = accountFor((f) => write(({ db }) => f(db)), run, now)
       const plan = await engine.decide(snapshot.shared, snapshot.groups, account, signal)
@@ -179,15 +226,15 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       for (const update of plan.updates) {
         const item = candidates.get(update.id)
         if (!item || plan.coveredIds.includes(update.id) || update.evidenceIds.length !== 1 || update.evidenceIds[0] !== item.id) continue
-        if (update.action === 'check_done' && item.todo && (!options.verify || item.todo.completion !== 'verified')) {
+        if (update.action === 'check_done' && item.todo && (item.todo.completion !== 'verified' || !item.binding && !options.verify)) {
           unsupportedUpdate = true
           continue
         }
-        if (update.action === 'check_done' && item.todo?.completion === 'verified' && !item.todo.reportRequired && options.verify) {
-          const proof = await strongProof(options.verify, item, 'complete', now, signal)
+        if (update.action === 'check_done' && item.todo?.completion === 'verified' && !item.todo.reportRequired) {
+          const proof = await strongProof(verify, item, 'complete', now, signal)
           const applied = await finish('completion', (tx, identity) => {
             check(tx.db, identity, item)
-            return proof.until > now().getTime() && closeVerifiedTodo(tx, item.todo!, proof.key, now(), false)
+            return proof.until > now().getTime() && closeVerifiedTodo(tx, item.todo!, proof.key, now(), false, proof.revision)
           })
           if (applied) {
             await Effect.runPromise(ports.project()).catch(() => undefined)
@@ -197,11 +244,11 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         if (item.feed && (update.action === 'add_todo' || update.action === 'upsert_fact')) {
           const action = update.action
           if (action === 'add_todo' && await read((db) => hasOrganizedTodo(db, item))) continue
-          if (action === 'upsert_fact' && !options.verify) {
+          if ((action === 'upsert_fact' || item.mutable) && !item.binding && !options.verify) {
             unsupportedUpdate = true
             continue
           }
-          const proof = action === 'upsert_fact' ? await strongProof(options.verify, item, 'speak', now, signal) : undefined
+          const proof = action === 'upsert_fact' || item.mutable ? await strongProof(verify, item, 'speak', now, signal) : undefined
           const main = await prepareMain()
           if (!main) continue
           await recheck(item)
@@ -226,7 +273,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         return
       }
       await recheck(candidate, proposal.urgency)
-      const draft = await prepareSpeech({ candidate, proposal, verify: options.verify, prepareMain, soul: await ports.soul(),
+      const draft = await prepareSpeech({ candidate, proposal, verify, prepareMain, soul: await ports.soul(),
         now, account, recheck: () => recheck(candidate, proposal.urgency), signal, allowRing: options.allowRing ?? false })
       const saved = await withAuthorization(signal, (tx, identity) => commitSpeech(tx, now(), run!, draft,
         (db) => check(db, identity, candidate, draft.mode), covered, ports.hasStreams))

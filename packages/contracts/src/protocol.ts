@@ -40,9 +40,6 @@ export const defaultAssistantSoul: AssistantSoul = {
 }
 const Timestamp = Schema.String
 const IsoTimestamp = NonBlank.check(Schema.makeFilter((value) => !Number.isNaN(Date.parse(value))))
-export const FocusSnoozeTimestamp = IsoTimestamp.check(
-  Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/u),
-)
 const MessageRole = Schema.Literals(['user', 'assistant', 'system'])
 const quoteExcerptLimit = 240
 export const QuoteRef = Schema.Struct({
@@ -373,115 +370,23 @@ export type AnswerDecision = typeof AnswerDecision.Type
 export const AdvanceLastSeen = commandSchema({ seq: EventSeq })
 export type AdvanceLastSeen = typeof AdvanceLastSeen.Type
 
-export const FocusWaitingOn = Schema.Literals(['user', 'external', 'self'])
-export type FocusWaitingOn = typeof FocusWaitingOn.Type
-
-export const FocusGoal = Schema.Struct({
-  title: NonBlank,
-  summary: Schema.String,
-})
-export type FocusGoal = typeof FocusGoal.Type
-
 // --- Connectors & Cold Index Contracts (Connector-agnostic Kernel) ---
 
 export const AmbientConnectorSource = SourceId
 export type AmbientConnectorSource = SourceId
 
-export const AmbientConnectorKind = Schema.Literals(['slack', 'jira', 'github'])
-export type AmbientConnectorKind = typeof AmbientConnectorKind.Type
-
-export const SlackConnectorConfig = Schema.Struct({
-  enabled: Schema.Boolean,
-  pollIntervalSec: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 86_400 })),
-  endpointUrl: Schema.NullOr(NonBlank),
-  token: Schema.NullOr(NonBlank),
-  hasToken: Schema.optionalKey(Schema.Boolean),
-  channelAllowlist: Schema.Array(NonBlank),
-  mentionHandles: Schema.Array(NonBlank),
-})
-export type SlackConnectorConfig = typeof SlackConnectorConfig.Type
-
-export const JiraConnectorConfig = Schema.Struct({
-  enabled: Schema.Boolean,
-  pollIntervalSec: Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 86_400 })),
-  baseUrl: Schema.NullOr(NonBlank),
-  email: Schema.NullOr(NonBlank),
-  apiToken: Schema.NullOr(NonBlank),
-  hasApiToken: Schema.optionalKey(Schema.Boolean),
-  jql: NonBlank,
-  projectAllowlist: Schema.Array(NonBlank),
-})
-export type JiraConnectorConfig = typeof JiraConnectorConfig.Type
-
-const GithubRepository = NonBlank.check(Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9_.-]{1,100}$/i))
-export const GithubConnectorConfig = Schema.Struct({
-  enabled: Schema.Boolean,
-  pollIntervalSec: Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 86_400 })),
-  repositories: Schema.Array(GithubRepository),
-})
-export type GithubConnectorConfig = typeof GithubConnectorConfig.Type
-export const defaultGithubConnectorConfig: GithubConnectorConfig = { enabled: false, pollIntervalSec: 120, repositories: [] }
-
-export const ConnectorsConfig = Schema.Struct({
+export const UpdateColdIndexCapacity = Schema.Struct({
   maxFragments: Schema.Int.check(Schema.isBetween({ minimum: 50, maximum: 100_000 })),
-  slack: SlackConnectorConfig,
-  jira: JiraConnectorConfig,
-  github: Schema.optionalKey(GithubConnectorConfig),
-  updatedAt: Schema.NullOr(Timestamp),
 })
-export type ConnectorsConfig = typeof ConnectorsConfig.Type
+export type UpdateColdIndexCapacity = typeof UpdateColdIndexCapacity.Type
 
-export const defaultConnectorsConfig: ConnectorsConfig = {
-  maxFragments: 5000,
-  github: defaultGithubConnectorConfig,
-  slack: {
-    enabled: false,
-    pollIntervalSec: 60,
-    endpointUrl: null,
-    token: null,
-    hasToken: false,
-    channelAllowlist: [],
-    mentionHandles: [],
-  },
-  jira: {
-    enabled: false,
-    pollIntervalSec: 120,
-    baseUrl: null,
-    email: null,
-    apiToken: null,
-    hasApiToken: false,
-    jql: 'assignee = currentUser() AND resolution = Unresolved ORDER BY priority DESC, updated DESC',
-    projectAllowlist: [],
-  },
-  updatedAt: null,
-}
-
-export const UpdateConnectorsConfig = Schema.Struct({
-  github: Schema.optionalKey(Schema.Struct({
-    enabled: Schema.optionalKey(Schema.Boolean),
-    pollIntervalSec: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 86_400 }))),
-    repositories: Schema.optionalKey(Schema.Array(GithubRepository)),
-  })),
-  maxFragments: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 50, maximum: 100_000 }))),
-  slack: Schema.optionalKey(Schema.Struct({
-    enabled: Schema.optionalKey(Schema.Boolean),
-    pollIntervalSec: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 86_400 }))),
-    endpointUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    token: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    channelAllowlist: Schema.optionalKey(Schema.Array(NonBlank)),
-    mentionHandles: Schema.optionalKey(Schema.Array(NonBlank)),
-  })),
-  jira: Schema.optionalKey(Schema.Struct({
-    enabled: Schema.optionalKey(Schema.Boolean),
-    pollIntervalSec: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 10, maximum: 86_400 }))),
-    baseUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    email: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    apiToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    jql: Schema.optionalKey(NonBlank),
-    projectAllowlist: Schema.optionalKey(Schema.Array(NonBlank)),
-  })),
+export const ColdIndexSnapshot = Schema.Struct({
+  ...UpdateColdIndexCapacity.fields,
+  totalFragments: Version,
+  countsBySource: Schema.Record(SourceId, Version),
+  latestBySource: Schema.Record(SourceId, Schema.NullOr(Timestamp)),
 })
-export type UpdateConnectorsConfig = typeof UpdateConnectorsConfig.Type
+export type ColdIndexSnapshot = typeof ColdIndexSnapshot.Type
 
 export const AmbientFragment = Schema.Struct({
   id: AmbientFragmentId,
@@ -502,70 +407,6 @@ export const AmbientFragmentListPayload = Schema.Struct({
   items: Schema.Array(AmbientFragment),
 })
 export type AmbientFragmentListPayload = typeof AmbientFragmentListPayload.Type
-
-export const ConnectorSyncStatus = Schema.Struct({
-  connector: AmbientConnectorKind,
-  enabled: Schema.Boolean,
-  baselineEstablished: Schema.optionalKey(Schema.Boolean),
-  lastSyncedAt: Schema.NullOr(Timestamp),
-  lastError: Schema.NullOr(Schema.String),
-  ingestedCount: Version,
-  cursorSummary: Schema.NullOr(Schema.String),
-})
-export type ConnectorSyncStatus = typeof ConnectorSyncStatus.Type
-
-export const ConnectorProbe = Schema.Struct({
-  connector: AmbientConnectorKind,
-  tool: Schema.String,
-  path: Schema.NullOr(Schema.String),
-  version: Schema.NullOr(Schema.String),
-  installUrl: Schema.NullOr(Schema.String),
-  status: Schema.Literals(['ready', 'missing', 'needs_login', 'permission_denied', 'unconfigured', 'error']),
-  detail: Schema.String,
-})
-export type ConnectorProbe = typeof ConnectorProbe.Type
-
-export const ConnectorsStatusSnapshot = Schema.Struct({
-  probes: Schema.optionalKey(Schema.Array(ConnectorProbe)),
-  config: ConnectorsConfig,
-  totalFragments: Version,
-  countsBySource: Schema.Struct({
-    slack: Version,
-    jira: Version,
-    github: Schema.optionalKey(Version),
-  }),
-  latestBySource: Schema.Struct({
-    slack: Schema.NullOr(Timestamp),
-    jira: Schema.NullOr(Timestamp),
-    github: Schema.optionalKey(Schema.NullOr(Timestamp)),
-  }),
-  connectors: Schema.Array(ConnectorSyncStatus),
-})
-export type ConnectorsStatusSnapshot = typeof ConnectorsStatusSnapshot.Type
-
-export const ConnectorSyncRunInput = Schema.Struct({
-  connector: Schema.optionalKey(AmbientConnectorKind),
-})
-export type ConnectorSyncRunInput = typeof ConnectorSyncRunInput.Type
-
-export const ConnectorSyncRunItem = Schema.Struct({
-  connector: AmbientConnectorKind,
-  skipped: Schema.Boolean,
-  baselineEstablished: Schema.optionalKey(Schema.Boolean),
-  changeCount: Schema.optionalKey(Version),
-  insertedCount: Version,
-  deduplicatedCount: Version,
-  evictedCount: Version,
-  error: Schema.NullOr(Schema.String),
-  syncedAt: Timestamp,
-})
-export type ConnectorSyncRunItem = typeof ConnectorSyncRunItem.Type
-
-export const ConnectorSyncRunResult = Schema.Struct({
-  results: Schema.Array(ConnectorSyncRunItem),
-  totalFragments: Version,
-})
-export type ConnectorSyncRunResult = typeof ConnectorSyncRunResult.Type
 
 // --- Live Activity Telemetry Contracts (Damiao Live Desk) ---
 

@@ -1,8 +1,7 @@
-import { defaultConnectorsConfig, type JiraConnectorConfig, type JsonValue } from '@damiao/contracts'
-import { Effect } from 'effect'
+import { createHash } from 'node:crypto'
+import { type JsonValue } from '@damiao/contracts'
 import { safeHttpUrl } from '../../platform/safe-http-url.js'
 import {
-  AmbientConnectorError,
   type ConnectorChange,
   type ConnectorPollResult,
   type NewAmbientFragmentInput,
@@ -85,6 +84,43 @@ export function isJiraDone(status: string, category?: string | null): boolean {
     || /^(?:done|closed|resolved|cancelled|canceled|已关闭|已完成|已解决)$/i.test(status.trim())
 }
 
+export const DEFAULT_JIRA_JQL = 'assignee = currentUser() AND resolution = Unresolved ORDER BY priority DESC, updated DESC'
+export const JIRA_ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/
+
+export function jiraIssueObservation(raw: unknown) {
+  const issue = asRecord(raw)
+  const key = issue && strField(issue, 'key')?.toUpperCase()
+  if (!issue || !key || !JIRA_ISSUE_KEY.test(key)) return null
+  const fields = asRecord(issue.fields) ?? issue
+  const statusObj = asRecord(fields.status)
+  const status = statusObj ? strField(statusObj, 'name') : strField(fields, 'status')
+  const category = strField(asRecord(statusObj?.statusCategory) ?? {}, 'key')
+  const date = Date.parse(strField(fields, 'updated') ?? '')
+  if (!status || !Number.isFinite(date)) return null
+  const summary = strField(fields, 'summary') ?? key
+  const priority = strField(asRecord(fields.priority) ?? fields, asRecord(fields.priority) ? 'name' : 'priority') ?? 'Medium'
+  const user = asRecord(fields.assignee)
+  const assignee = user
+    ? strField(user, 'displayName') ?? strField(user, 'name') ?? strField(user, 'accountId')
+    : strField(fields, 'assignee')
+  const assigneeId = user && (strField(user, 'accountId') ?? strField(user, 'name') ?? strField(user, 'key'))
+  const resolution = strField(asRecord(fields.resolution) ?? {}, 'name') ?? strField(fields, 'resolution')
+  const dueAt = strField(fields, 'duedate')
+  const description = clipExcerpt(extractJiraText(fields.description), 400)
+  const materialKey = createHash('sha256').update(JSON.stringify([
+    summary, status, category, priority, assignee, assigneeId, dueAt, description, resolution,
+  ])).digest('hex')
+  return {
+    summary, status, category, priority, assignee, dueAt, resolution,
+    observation: {
+      objectKey: `jira:${key.toLowerCase()}`,
+      materialKey,
+      revision: `${new Date(date).toISOString()}:${materialKey}`,
+      locator: { kind: 'jira_issue', version: 1, args: { key } },
+    },
+  }
+}
+
 export async function fetchJiraIssuesJson(
   fetchImpl: typeof fetch,
   baseUrl: string,
@@ -106,7 +142,7 @@ export async function fetchJiraIssuesJson(
   const params = new URLSearchParams({
     jql,
     maxResults: String(pageSize),
-    fields: options?.fields ?? 'summary,status,priority,assignee,reporter,description,comment,updated,duedate',
+    fields: options?.fields ?? 'summary,status,priority,assignee,reporter,description,comment,updated,duedate,resolution',
   })
 
   const timeout = AbortSignal.timeout(60_000)
@@ -177,14 +213,6 @@ interface StoredJiraIssueState {
   readonly updatedAt: string
 }
 
-export interface PollJiraOptions {
-  readonly config: JiraConnectorConfig
-  readonly previousCursor: Readonly<Record<string, JsonValue>>
-  readonly initialized: boolean
-  readonly fetchImpl?: typeof fetch
-  readonly now?: Date
-}
-
 export interface ProcessJiraIssuesPollOptions {
   readonly baseUrl: string
   readonly rawIssues: readonly unknown[]
@@ -195,7 +223,6 @@ export interface ProcessJiraIssuesPollOptions {
   readonly missingIssues?: readonly unknown[]
   readonly inaccessibleKeys?: readonly string[]
   readonly selfName?: string | null
-  readonly assignedToSelf?: boolean
   readonly now?: Date
 }
 
@@ -253,7 +280,7 @@ export async function pollJiraWithClient(
 
 /**
  * Pure incremental diffing and baseline construction for Jira issues + comments.
- * Shared by both the built-in `jira-assigned` Sensor and legacy `pollJiraConnector`.
+ * Converts Jira reads into cursor updates, events and cold-index fragments.
  */
 export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): ConnectorPollResult {
   const { baseUrl, rawIssues, projectAllowlist, previousCursor, initialized, now = new Date() } = options
@@ -300,7 +327,6 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
   const missing = new Set(options.missingKeys)
   const sourceDetails = (key: string) => ({
     url: safeHttpUrl(`${baseUrl}/browse/${encodeURIComponent(key)}`),
-    probe: { kind: 'jira', args: { key } },
   })
 
   const supplemental = (options.missingIssues ?? []).filter((raw) => missing.has(strField(asRecord(raw) ?? {}, 'key')?.toUpperCase() ?? ''))
@@ -336,6 +362,9 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
       : strField(fields, 'reporter')
     const descriptionText = clipExcerpt(extractJiraText(fields.description), 400)
     const updatedIso = normalizeIsoTimestamp(strField(fields, 'updated'), now)
+    const observed = jiraIssueObservation(issue)?.observation ?? {
+      objectKey: `jira:${key.toLowerCase()}`, materialKey: 'incomplete', revision: updatedIso,
+    }
 
     const commentContainer = asRecord(fields.comment)
     const rawComments = Array.isArray(commentContainer?.comments)
@@ -358,7 +387,7 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
         fragments.push({
           source: 'jira', threadId: `jira:${key}`, threadTitle: `${key} ${summary}`, sender: assignee ?? 'Jira',
           timestamp: updatedIso, content: `${key} ${changeSummary}`,
-          metadata: { ...sourceDetails(key), issueKey: key, isOpen, assignee, actorRole: 'observer', courtHint: 'them', changeSummary },
+          metadata: { ...sourceDetails(key), issueKey: key, isOpen, assignee, changeSummary, observation: observed },
         })
       }
       delete nextIssues[key]
@@ -381,6 +410,7 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
       )
       if (!prevWatermark || commentIso > prevWatermark) {
         const clipped = clipExcerpt(bodyText, 240) ?? bodyText
+        const materialKey = createHash('sha256').update(JSON.stringify([author, clipped])).digest('hex')
         newComments.push({ author, text: clipped, iso: commentIso })
         fragments.push({
           source: 'jira',
@@ -389,7 +419,8 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
           sender: author,
           timestamp: commentIso,
           content: `${key} 评论（${author}）：${clipped}`,
-          metadata: { ...sourceDetails(key), issueKey: key, kind: 'comment', changeSummary: clipped.slice(0, 240) },
+          metadata: { ...sourceDetails(key), issueKey: key, kind: 'comment', changeSummary: clipped.slice(0, 240),
+            observation: { objectKey: `jira:${key.toLowerCase()}`, materialKey, revision: `${commentIso}:${materialKey}` } },
         })
       }
       if (!maxCommentIso || commentIso > maxCommentIso) {
@@ -445,15 +476,11 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
     }
 
     if (issueChanged || missing.has(key) && !isOpen) {
-      const courtHint = isOpen && !missing.has(key)
-        ? options.assignedToSelf || isSelf === true ? 'you' : isSelf === false ? 'them' : undefined
-        : undefined
       fragments.push({
         source: 'jira', threadId: `jira:${key}`, threadTitle: `${key} ${summary}`, sender: assignee ?? reporter ?? 'Jira',
         timestamp: updatedIso, content: `${key} [${statusName} · ${priorityName}] ${summary}${descriptionText ? ` — ${descriptionText}` : ''}`,
         metadata: { ...sourceDetails(key), issueKey: key, status: statusName, priority: priorityName, isOpen, assignee,
-          assigned: reassigned === true, dueAt: strField(fields, 'duedate'), actorRole: 'assignee',
-          ...(courtHint ? { courtHint } : {}),
+          assigned: reassigned === true, dueAt: strField(fields, 'duedate'), observation: observed,
           changeSummary: (fieldDiffs.join('，') || (isOpen ? `状态为 ${statusName}` : `状态变为 ${statusName}`)).slice(0, 240),
         },
       })
@@ -496,7 +523,8 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
     fragments.push({
       source: 'jira', threadId: `jira:${key}`, threadTitle: `${key} ${summary}`, sender: 'Jira',
       timestamp: now.toISOString(), content: `${key} ${changeSummary}`,
-      metadata: { ...sourceDetails(key), issueKey: key, isOpen: false, changeSummary },
+      metadata: { ...sourceDetails(key), issueKey: key, isOpen: false, changeSummary,
+        observation: { objectKey: `jira:${key.toLowerCase()}`, materialKey: 'inaccessible', revision: now.toISOString() } },
     })
     delete nextIssues[key]
     delete nextCommentWatermarks[key]
@@ -512,48 +540,4 @@ export function processJiraIssuesPoll(options: ProcessJiraIssuesPollOptions): Co
       lastSyncedIso: now.toISOString(),
     },
   }
-}
-
-/**
- * Jira connector following the uniform fact-source contract:
- * - First connection (`initialized === false`) builds baseline only and returns 0 changes.
- * - Subsequent polls compare against Jira's own cursor snapshots and return folded per-issue changes.
- */
-export function pollJiraConnector(
-  options: PollJiraOptions,
-): Effect.Effect<ConnectorPollResult, AmbientConnectorError> {
-  return Effect.tryPromise({
-    try: async (signal): Promise<ConnectorPollResult> => {
-      const { config, previousCursor, initialized, fetchImpl = fetch, now = new Date() } = options
-      const baseUrl = config.baseUrl?.trim().replace(/\/+$/, '')
-      if (!config.enabled) {
-        return {
-          changes: [],
-          baselineEstablished: false,
-          nextCursor: { ...previousCursor },
-        }
-      }
-      if (!baseUrl) throw new Error('请配置 Jira HTTP 站点')
-
-      const authHeader = buildJiraAuthHeader(config)
-      const rawIssues = await fetchJiraIssuesJson(fetchImpl, baseUrl, config.jql, authHeader, { signal })
-      return pollJiraWithClient({
-        baseUrl,
-        rawIssues,
-        projectAllowlist: config.projectAllowlist,
-        previousCursor,
-        initialized,
-        now,
-        isCompletePage: true,
-        assignedToSelf: config.jql === defaultConnectorsConfig.jira.jql,
-        signal,
-      }, (jql, count, signal) => fetchJiraIssuesJson(fetchImpl, baseUrl, jql, authHeader, {
-        maxResults: count, limit: count, fields: 'summary,status,priority,assignee,updated', signal,
-      }))
-    },
-    catch: (error) => new AmbientConnectorError({
-      connector: 'jira',
-      message: error instanceof Error ? error.message : String(error),
-    }),
-  })
 }

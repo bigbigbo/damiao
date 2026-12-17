@@ -1,5 +1,5 @@
 import { Schema, SchemaGetter } from 'effect'
-import { HttpUrl, NonBlank, Version } from './ids.js'
+import { NonBlank, Version } from './ids.js'
 
 const Timestamp = Schema.String
 
@@ -87,6 +87,7 @@ export const ConnectorInstanceConfig = Schema.Struct({
   id: SourceId,
   kind: ConnectorKind,
   enabled: Schema.Boolean,
+  bindingId: Schema.optionalKey(NonBlank),
   config: Schema.Record(Schema.String, Schema.Json),
   secretKeys: Schema.optionalKey(Schema.Array(NonBlank)),
   hasSecrets: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
@@ -161,34 +162,6 @@ export const SensorStatusSnapshot = Schema.Struct({
 })
 export type SensorStatusSnapshot = typeof SensorStatusSnapshot.Type
 
-export const SensorActorRole = Schema.Literals(['author', 'assignee', 'reviewer', 'requester', 'participant', 'observer'])
-export type SensorActorRole = typeof SensorActorRole.Type
-export const SensorCourtHint = Schema.Literals(['you', 'me', 'them', 'time'])
-export const SensorProbeBinding = Schema.Struct({ kind: NonBlank, args: Schema.Record(Schema.String, Schema.Json) })
-export type SensorProbeBinding = typeof SensorProbeBinding.Type
-const SensorSourceDetails = Schema.Struct({
-  actorRole: Schema.optionalKey(SensorActorRole),
-  courtHint: Schema.optionalKey(SensorCourtHint),
-  initialMisclassification: Schema.optionalKey(Schema.Boolean),
-  changeSummary: Schema.optionalKey(NonBlank.check(Schema.isMaxLength(240))),
-  url: Schema.optionalKey(HttpUrl),
-  probe: Schema.optionalKey(SensorProbeBinding),
-})
-
-export const SensorFact = Schema.Struct({
-  object: NonBlank,
-  state: Schema.Literals(['open', 'progressed', 'done', 'reopened']),
-  firsthand: Schema.Boolean,
-  summary: NonBlank,
-  actor: Schema.optionalKey(NonBlank),
-  ...SensorSourceDetails.fields,
-  request: Schema.optionalKey(Schema.Struct({ toSelf: Schema.Boolean, what: NonBlank })),
-  startsAt: Schema.optionalKey(Timestamp),
-  endsAt: Schema.optionalKey(Timestamp),
-  dueAt: Schema.optionalKey(Timestamp),
-})
-export type SensorFact = typeof SensorFact.Type
-
 export const SensorFragmentInput = Schema.Struct({
   source: Schema.optionalKey(SourceId),
   threadId: NonBlank,
@@ -198,8 +171,6 @@ export const SensorFragmentInput = Schema.Struct({
   content: NonBlank,
   workspaceHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
   metadata: Schema.optionalKey(Schema.Json),
-  facts: Schema.optionalKey(Schema.Array(SensorFact)),
-  directed: Schema.optionalKey(Schema.Boolean),
 })
 export type SensorFragmentInput = typeof SensorFragmentInput.Type
 

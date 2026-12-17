@@ -14,7 +14,7 @@ import {
   slackTsToIso,
   type SlackReadOnlyApi,
 } from '../slack-connector.js'
-import { asString, asStringList, validateHttpBaseUrl } from './shared.js'
+import { asString, asStringList, validateHttpBaseUrl } from '../connector-utils.js'
 
 const DEFAULT_SLACK_API_BASE = 'https://slack.com/api'
 
@@ -373,9 +373,6 @@ export function createSlackMentionsSensorPlugin(): SensorPlugin {
         content: f.content,
         workspaceHint: f.workspaceHint ?? null,
         metadata: f.metadata ?? {},
-        directed: asRecord(f.metadata)?.mentioned === true || /^slack:D[A-Z0-9]+(?:$|:)/i.test(f.threadId),
-        facts: [{ object: f.threadId, state: 'progressed', firsthand: false,
-          summary: f.content.slice(0, 240), actor: f.sender }],
       }))
 
       return {

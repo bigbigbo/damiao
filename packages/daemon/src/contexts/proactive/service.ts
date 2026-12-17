@@ -27,11 +27,14 @@ export function changed(tx: WriteTransaction, scope: 'todos' | 'focus' | 'facts'
 
 export const authorizedFeeds = (ambient: AmbientContextService['Service']) => Effect.gen(function* () {
   const [{ items }, connectors] = yield* Effect.all([ambient.listSensors(), ambient.listConnectorsV2()], { concurrency: 'unbounded' })
-  const enabled = new Map(connectors.filter(({ config }) => config.enabled).map(({ descriptor, config }) => [descriptor.id, config.updatedAt]))
+  const enabled = new Map(connectors.filter(({ config }) => config.enabled).map(({ descriptor, config }) => [descriptor.id, config]))
   const sources = items.flatMap(({ config, descriptor }) => {
     const connectorId = (config.connectorId === undefined ? descriptor.connectorId : config.connectorId) ?? null
     return config.enabled && (!connectorId || enabled.has(connectorId)) ? [{
-      sensorId: descriptor.id, connectorId, revision: [config.updatedAt, connectorId ? enabled.get(connectorId) : null],
+      sensorId: descriptor.id, connectorId,
+      bindingId: connectorId ? enabled.get(connectorId)?.bindingId ?? connectorId : undefined,
+      generation: JSON.stringify([ambient.sensorRuntime.bindingGeneration(descriptor.id, connectorId),
+        config.updatedAt, connectorId ? enabled.get(connectorId)?.updatedAt ?? null : null]),
     }] : []
   }).sort((a, b) => a.sensorId.localeCompare(b.sensorId))
   return { sources, identity: JSON.stringify(sources) }
@@ -71,11 +74,14 @@ const make = (clock: () => Date) => Effect.gen(function* () {
     feeds: (query: typeof ProactiveFeedQuery.Type) => authorizedFeeds(ambient).pipe(
       Effect.flatMap(({ sources }) => store.read((db) => readFeedPage(db, clock(), sources, query))),
     ),
-    createTodo: (input: typeof CreateProactiveTodo.Type, sourceRef = 'desk:todo') => writeProjected((tx, now) => {
-      const result = createTodo(tx.db, input, now, sourceRef)
-      changed(tx, 'todos', result.version)
-      return result
-    }),
+    createTodo: (input: typeof CreateProactiveTodo.Type, sourceRef = 'desk:todo') => {
+      const create = (sources: Effect.Success<ReturnType<typeof authorizedFeeds>>['sources']) => writeProjected((tx, now) => {
+        const result = createTodo(tx.db, input, now, sourceRef, sources)
+        changed(tx, 'todos', result.version)
+        return result
+      })
+      return input.completionFeedId ? authorizedFeeds(ambient).pipe(Effect.flatMap(({ sources }) => create(sources))) : create([])
+    },
     updateTodo: (id: string, input: typeof UpdateProactiveTodo.Type) => writeProjected((tx, now) => {
       const previousFocus = currentFocus(tx.db)
       const result = updateTodo(tx.db, id, input, now)

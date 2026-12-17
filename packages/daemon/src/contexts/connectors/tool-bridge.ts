@@ -1,111 +1,9 @@
 import { createHash } from 'node:crypto'
 import { JsonValue, type ConnectorToolDescriptor, type SourceId } from '@damiao/contracts'
 import { Schema } from 'effect'
-import type { CommandRunner } from '../../../platform/command-runner.js'
-import type { BrainTool } from '../../brain/domain.js'
-import { LEGACY_MIGRATED_SENSOR_IDS } from '../migration.js'
-import type { ConnectorPlugin, ConnectorRegistry } from '../registry.js'
-import type { SensorPlugin, SensorRuntime } from '../sensor-runtime.js'
-import { isPlainObject, runWithTimeout } from '../store-utils.js'
-import { createFsWatchSensorPlugin } from './fs-watch-sensor.js'
-import { createGithubBuiltinConnectorPlugin, createGithubPrsSensorPlugin } from './github.js'
-import { createJiraAssignedSensorPlugin, createJiraBuiltinConnectorPlugin } from './jira.js'
-import { asString, asStringList } from './shared.js'
-import { createSlackBuiltinConnectorPlugin, createSlackMentionsSensorPlugin } from './slack.js'
-
-export * from './fs-watch-sensor.js'
-export * from './github.js'
-export * from './jira.js'
-export * from './shared.js'
-export * from './slack.js'
-
-export interface BuiltinCatalogOptions {
-  readonly runner: CommandRunner['Service']
-  readonly fetchImpl?: typeof fetch
-  readonly sensorRuntime?: SensorRuntime
-  readonly findGhExecutable?: () => string | null
-}
-
-export interface BuiltinCatalogBundle {
-  readonly connectors: readonly ConnectorPlugin[]
-  readonly sensors: readonly SensorPlugin[]
-}
-
-/**
- * Creates the 3 built-in optional Connector + Sensor presets (github, jira, slack).
- * All presets are disabled by default until explicitly enabled or migrated from legacy config.
- */
-export function createBuiltinConnectorsAndSensors(options: BuiltinCatalogOptions): BuiltinCatalogBundle {
-  const { runner, fetchImpl, sensorRuntime, findGhExecutable } = options
-
-  const githubConnector = createGithubBuiltinConnectorPlugin({
-    runner,
-    findGhExecutable,
-    getConfiguredRepositories: async () => {
-      if (!sensorRuntime) return []
-      try {
-        const cfg = await sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.github)
-        return asStringList(cfg.config.repositories)
-      } catch {
-        return []
-      }
-    },
-  })
-
-  const jiraConnector = createJiraBuiltinConnectorPlugin({
-    fetchImpl,
-    getDefaultJql: async () => {
-      if (!sensorRuntime) return ''
-      try {
-        const cfg = await sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.jira)
-        return asString(cfg.config.jql) ?? ''
-      } catch {
-        return ''
-      }
-    },
-  })
-
-  const slackConnector = createSlackBuiltinConnectorPlugin({
-    fetchImpl,
-    getChannelAllowlist: async () => {
-      if (!sensorRuntime) return []
-      try {
-        const cfg = await sensorRuntime.getRawConfig(LEGACY_MIGRATED_SENSOR_IDS.slack)
-        return asStringList(cfg.config.channelAllowlist)
-      } catch {
-        return []
-      }
-    },
-  })
-
-  return {
-    connectors: [githubConnector, jiraConnector, slackConnector],
-    sensors: [
-      createGithubPrsSensorPlugin(),
-      createJiraAssignedSensorPlugin(),
-      createSlackMentionsSensorPlugin(),
-      createFsWatchSensorPlugin(),
-    ],
-  }
-}
-
-export function registerBuiltinConnectorsAndSensors(
-  registry: ConnectorRegistry,
-  sensorRuntime: SensorRuntime,
-  options: Omit<BuiltinCatalogOptions, 'sensorRuntime'>,
-): BuiltinCatalogBundle {
-  const bundle = createBuiltinConnectorsAndSensors({
-    ...options,
-    sensorRuntime,
-  })
-  for (const connector of bundle.connectors) {
-    registry.register(connector)
-  }
-  for (const sensor of bundle.sensors) {
-    sensorRuntime.register(sensor)
-  }
-  return bundle
-}
+import type { BrainTool } from '../brain/domain.js'
+import type { ConnectorRegistry } from './registry.js'
+import { isPlainObject, runWithTimeout } from './store-utils.js'
 
 const AnyRecordArgsSchema = Schema.Record(Schema.String, JsonValue)
 const mcpDiscoveryTimeoutMs = 3_000
@@ -126,7 +24,7 @@ function uniqueMcpToolName(prefix: string, connectorId: SourceId, toolName: stri
   }
 }
 
-function mcpBrainTool(
+function connectorBrainTool(
   tool: ConnectorToolDescriptor,
   name: string,
   callReadOnly: (args: Readonly<Record<string, JsonValue>>, signal?: AbortSignal) => Promise<unknown>,
@@ -197,26 +95,10 @@ export async function collectEnabledConnectorBrainTools(
     for (const tool of connectorTools) {
       if (tool.readOnly !== true || !tool.execute || seenNames.has(tool.name)) continue
       seenNames.add(tool.name)
-      const jsonSchema =
-        tool.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)
-          ? (tool.inputSchema as Record<string, unknown>)
-          : { type: 'object', additionalProperties: true, properties: {} }
-
-      tools.push({
-        name: tool.name,
-        description: tool.description,
-        parameters: AnyRecordArgsSchema,
-        jsonSchema,
-        async execute(input, signal) {
-          signal?.throwIfAborted()
-          const recordInput =
-            input && typeof input === 'object' && !Array.isArray(input)
-              ? (input as Readonly<Record<string, JsonValue>>)
-              : {}
-          const result = await tool.execute!(recordInput, signal)
-          return (result ?? null) as JsonValue
-        },
-      })
+      tools.push(connectorBrainTool(tool, tool.name, async (args, signal) => {
+        const client = await registry.getReadOnlyClient(descriptor.id, undefined, signal)
+        return await client.callReadOnly(tool.name, args)
+      }))
     }
   }
 
@@ -247,8 +129,8 @@ export async function collectEnabledConnectorBrainTools(
       added.add(tool.name)
       seenNames.add(name)
       mcpToolCount += 1
-      tools.push(mcpBrainTool(tool, name, async (args, signal) => {
-        const client = await registry.getReadOnlyClient(id)
+      tools.push(connectorBrainTool(tool, name, async (args, signal) => {
+        const client = await registry.getReadOnlyClient(id, undefined, signal)
         signal?.throwIfAborted()
         return await client.callReadOnly(tool.name, args)
       }, connectorName))
@@ -343,7 +225,7 @@ export async function collectReadOnlyPatrolBrainTools(
       continue
     }
     seenNames.add(tool.name)
-    tools.push(mcpBrainTool(tool, tool.name, (args) => readOnlyClient.callReadOnly(tool.name, args)))
+    tools.push(connectorBrainTool(tool, tool.name, (args) => readOnlyClient.callReadOnly(tool.name, args)))
   }
 
   return tools

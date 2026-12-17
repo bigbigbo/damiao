@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { defaultConnectorsConfig, EventSeq, SourceId, type AgentEvent, type ComposioManagedAccount, type ConfigFieldSchema, type ConnectorsStatusSnapshot } from '@damiao/contracts'
+import { EventSeq, SourceId, type AgentEvent, type ColdIndexSnapshot, type ComposioManagedAccount, type ConfigFieldSchema } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { queryKeys } from '../src/queries/keys.js'
@@ -103,21 +103,16 @@ function backend() {
       return json({ items: connectors })
     }
     if (path === '/v1/sensors') return json({ items: sensors, maxFragments })
-    if (path === '/v1/connectors/status') {
+    if (path === '/v1/v2/cold-index') {
+      if (method === 'PATCH' && typeof body?.maxFragments === 'number') maxFragments = body.maxFragments
       if (statusFailure) return json({ error: '冷索引用量不可用' }, 500)
-      const status: ConnectorsStatusSnapshot = {
-        config: { ...defaultConnectorsConfig, maxFragments },
+      const status: ColdIndexSnapshot = {
+        maxFragments,
         totalFragments,
-        countsBySource: { slack: 10, jira: 12, github: 20 },
-        latestBySource: { slack: stamp, jira: stamp, github: stamp },
-        connectors: [],
+        countsBySource: { slack: 10, jira: 12, 'user:wiki': 20 },
+        latestBySource: { slack: stamp, jira: stamp, 'user:wiki': stamp },
       }
       return json(status)
-    }
-    if (path === '/v1/connectors/config') {
-      assert.equal(method, 'PUT')
-      if (typeof body?.maxFragments === 'number') maxFragments = body.maxFragments
-      return json({ ...defaultConnectorsConfig, maxFragments })
     }
     if (path.startsWith('/v1/v2/connectors/')) {
       const id = decodeURIComponent(path.split('/')[4]!)
@@ -588,11 +583,11 @@ test('sensor warning distinguishes unprobed vs probed unhealthy connectors, avoi
   await h.type(input, '30')
   await h.act(async () => { input.form!.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true })); await delay(35) })
   assert.match(h.text(), /60 至 86400 秒的整数/)
-  // Cold-index capacity card displays total/cap & source counts, validates bounds, and updates maxFragments via PUT /v1/connectors/config
+  // Cold-index capacity card displays dynamic source counts, validates bounds, and updates capacity.
   const capCard = h.find('[data-testid="cold-index-capacity-card"]')
   assert.match(capCard.textContent!, /42 \/ 1000/)
   assert.match(capCard.textContent!, /已占用 4%/)
-  assert.match(capCard.textContent!, /GitHub 片段/)
+  assert.match(capCard.textContent!, /user:wiki 片段/)
   const capInput = h.find<HTMLInputElement>('[aria-label="冷索引容量上限"]', capCard)
   await h.type(capInput, '10')
   await h.act(async () => { capInput.form!.dispatchEvent(new h.window.Event('submit', { bubbles: true, cancelable: true })); await delay(35) })
@@ -659,7 +654,7 @@ test('sensor timestamps stay relative, highlighted cards open their config, sche
   assert.equal(h.find('[role=progressbar]', capCard).hasAttribute('aria-valuenow'), false)
   b.failStatus(false)
   b.setTotalFragments(950)
-  await h.act(async () => { await h.client.invalidateQueries({ queryKey: queryKeys.connectorsStatus }); await delay(35) })
+  await h.act(async () => { await h.client.invalidateQueries({ queryKey: queryKeys.coldIndex }); await delay(35) })
   assert.match(capCard.textContent!, /已占用 95%/)
   const bar = h.find('[role=progressbar]', capCard)
   assert.equal(bar.getAttribute('aria-valuenow'), '95')
@@ -763,11 +758,11 @@ test('real connector SSE events invalidate V2 caches without issuing inactive re
   const b = backend()
   for (const type of ['connectors.synced', 'connectors.config_updated']) {
     const client = new QueryClient()
-    for (const key of [queryKeys.connectorsStatus, queryKeys.v2Connectors, queryKeys.v2Sensors, queryKeys.proactiveState, queryKeys.proactiveFeeds]) client.setQueryData(key, {})
+    for (const key of [queryKeys.coldIndex, queryKeys.v2Connectors, queryKeys.v2Sensors, queryKeys.proactiveState, queryKeys.proactiveFeeds]) client.setQueryData(key, {})
     client.setQueryData(queryKeys.composioStatus, composio)
     const event: AgentEvent = { seq: EventSeq.make(2), type, entityId: 'github', version: 1, summary: {}, createdAt: stamp }
     await applySseEvent(client, b.api, event, null)
-    for (const key of [queryKeys.connectorsStatus, queryKeys.v2Connectors, queryKeys.v2Sensors]) assert.equal(client.getQueryState(key)?.isInvalidated, true)
+    for (const key of [queryKeys.coldIndex, queryKeys.v2Connectors, queryKeys.v2Sensors]) assert.equal(client.getQueryState(key)?.isInvalidated, true)
     assert.equal(client.getQueryState(queryKeys.composioStatus)?.isInvalidated, true)
     assert.equal(client.getQueryState(queryKeys.proactiveFeeds)?.isInvalidated, true)
     assert.equal(client.getQueryState(queryKeys.proactiveState)?.isInvalidated, false)

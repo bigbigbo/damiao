@@ -4,11 +4,11 @@ import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
 import {
   AdvanceLastSeen, AmbientConnectorSource, AnswerDecision, AssistantSoul, Command, ComposioManagedAccount, ConflictError,
-  ConnectorSyncRunInput, CreateMessage, CreateProactiveTodo, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
+  CreateMessage, CreateProactiveTodo, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
   ConversationSearchInput,
   GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
   ProactiveFeedQuery, ProactivePresenceInput, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
-  ThreadId, ThreadListQuery, UpdateBrainModelConfig, UpdateCapabilities, UpdateConnectorsConfig, UpdateConnectorV2Input,
+  ThreadId, ThreadListQuery, UpdateBrainModelConfig, UpdateCapabilities, UpdateColdIndexCapacity, UpdateConnectorV2Input,
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
@@ -564,24 +564,13 @@ export function createGateway(
     collectLiveActivitySnapshot({ schedules: options?.schedules, proactive }),
   )))
 
-  // --- Connectors Endpoints ---
-  app.get('/connectors/config', async (context) => context.json(await runtime.runPromise(
-    AmbientContextService.use((service) => service.getConfig()),
+  // --- Cold Index Endpoints ---
+  app.get('/v2/cold-index', async (context) => context.json(await runtime.runPromise(
+    AmbientContextService.use((service) => service.getColdIndex()),
   )))
-  app.put('/connectors/config', async (context) => context.json(await runtime.runPromise(
-    jsonBody(context, UpdateConnectorsConfig).pipe(
-      Effect.flatMap((input) => AmbientContextService.use((service) => service.updateConfig(input))),
-    ),
-  )))
-  app.get('/connectors/status', async (context) => context.json(await runtime.runPromise(
-    AmbientContextService.use((service) => service.getStatus()),
-  )))
-  app.post('/connectors/probe', async (context) => context.json(await runtime.runPromise(
-    AmbientContextService.use((service) => service.probe()),
-  )))
-  app.post('/connectors/sync', async (context) => context.json(await runtime.runPromise(
-    optionalJsonBody(context, ConnectorSyncRunInput).pipe(
-      Effect.flatMap(({ connector }) => AmbientContextService.use((service) => service.syncConnectors(connector))),
+  app.patch('/v2/cold-index', async (context) => context.json(await runtime.runPromise(
+    jsonBody(context, UpdateColdIndexCapacity).pipe(
+      Effect.flatMap((input) => AmbientContextService.use((service) => service.updateColdIndex(input))),
     ),
   )))
   const decodeSourceParam = Schema.decodeUnknownEffect(AmbientConnectorSource)

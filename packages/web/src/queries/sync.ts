@@ -767,7 +767,7 @@ export async function applySseEvent(
     if (event.type === 'connectors.synced' || event.type === 'connectors.config_updated') {
       void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveFeeds })
     }
-    void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.coldIndex })
     void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
     void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
     void queryClient.invalidateQueries({ queryKey: queryKeys.composioStatus })

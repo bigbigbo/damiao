@@ -1,19 +1,5 @@
-import type { JsonValue, SensorFact, SensorFragmentInput, SourceId } from '@damiao/contracts'
+import type { JsonValue, SensorFragmentInput, SourceId } from '@damiao/contracts'
 import { safeHttpUrl } from '../../platform/safe-http-url.js'
-
-export function calendarFragmentFacts(thread: string, content: string, meta: Record<string, unknown>): SensorFact[] {
-  const cancelled = meta.status === 'cancelled'
-  const stamp = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value))
-    ? new Date(value).toISOString() : undefined
-  const startsAt = stamp(meta.startsAt ?? meta.start)
-  const endsAt = stamp(meta.endsAt ?? meta.end)
-  const summary = asText(meta.title ?? meta.summary) ?? content.split('\n', 1)[0]?.trim()
-  const url = safeHttpUrl(meta.url ?? meta.htmlLink)
-  if (!summary || !cancelled && !startsAt && !endsAt) return []
-  return [{ object: thread, state: cancelled ? 'done' : 'open', firsthand: true, summary,
-    ...(url ? { url } : {}),
-    ...(cancelled ? {} : { startsAt, endsAt }) }]
-}
 import type { SensorPlugin } from './sensor-runtime.js'
 import { isPlainObject } from './store-utils.js'
 
@@ -168,14 +154,7 @@ export function createComposioCalendarSensorPlugin(
           timestamp,
           content: `${cancelled ? '已取消：' : ''}${event.title}\n${event.startsAt} - ${event.endsAt}${event.url ? `\n${event.url}` : ''}`,
           metadata: { eventId, status: event.status, title: event.title, startsAt: event.startsAt, endsAt: event.endsAt,
-            ...(event.url ? { url: event.url } : {}) },
-          directed,
-          facts: [{ object: `calendar:${connectorId}:${eventId}`, state: cancelled ? 'done' : 'open',
-            firsthand: true, summary: event.title, actor: sender,
-            ...(event.url ? { url: event.url } : {}),
-            ...(cancelled ? {} : { startsAt: event.startsAt, endsAt: event.endsAt }),
-            ...(directed ? { request: { toSelf: true, what: '回复会议邀请' } } : {}),
-          }],
+            directed, ...(event.url ? { url: event.url } : {}) },
         })
       }
       const listed = events.slice(0, limit)

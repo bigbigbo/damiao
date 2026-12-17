@@ -16,17 +16,18 @@ export const ProactiveTodo = Schema.Struct({
   reportRequired: Schema.Boolean, needsReconfirmation: Schema.optionalKey(Schema.Boolean),
   dueAt: timeOrNull, snoozedUntil: timeOrNull, fadeAt: timeOrNull,
   closedAt: timeOrNull, closeReason: Schema.NullOr(Schema.String), version,
+  undoUntil: optional(timeOrNull),
   createdAt: Timestamp, updatedAt: Timestamp,
 })
 export type ProactiveTodo = typeof ProactiveTodo.Type
 export const CreateProactiveTodo = Schema.Struct({
   title: text(300), owner: optional(TodoOwner), dueAt: optional(timeOrNull),
-  reportRequired: optional(Schema.Boolean), completionCondition: optional(text(500)),
+  reportRequired: optional(Schema.Boolean), completionCondition: optional(text(500)), completionFeedId: optional(NonBlank),
 })
 export const UpdateProactiveTodo = Schema.Struct({
   version, title: optional(text(300)), owner: optional(TodoOwner), dueAt: optional(timeOrNull),
   state: optional(Schema.Literals(['open', 'done', 'dismissed'])), snoozedUntil: optional(timeOrNull),
-  claim: optional(Schema.Boolean),
+  claim: optional(Schema.Boolean), undoVerified: optional(Schema.Boolean),
 })
 
 export const ProactiveFocus = Schema.Struct({

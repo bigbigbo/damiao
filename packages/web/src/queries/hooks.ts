@@ -3,7 +3,7 @@ import type {
   AssetRecord,
   AssetUpdateInput,
   AssistantSoul,
-  ConnectorsStatusSnapshot,
+  ColdIndexSnapshot,
   ConnectorsV2ListPayload,
   Decision,
   DecisionId,
@@ -25,7 +25,7 @@ import type {
   ThreadPage,
   UpdateBrainModelConfig,
   UpdateComposioConfigInput,
-  UpdateConnectorsConfig,
+  UpdateColdIndexCapacity,
   UpdateConnectorV2Input,
   UpdateProactivePreferences,
   UpdateCapabilities,
@@ -139,6 +139,15 @@ export function useProactiveState(api: ApiClient, enabled: boolean) {
   })
 }
 
+export function useUndoProactiveCompletion(api: ApiClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, version }: Pick<ProactiveState['todos'][number], 'id' | 'version'>) =>
+      Effect.runPromise(api.undoProactiveCompletion(id, version)),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveState }) },
+  })
+}
+
 export function useProactiveRuns(api: ApiClient) {
   return useQuery({
     queryKey: queryKeys.proactiveRuns,
@@ -181,10 +190,10 @@ export function useLiveActivity(api: ApiClient, enabled: boolean) {
   })
 }
 
-export function useConnectorsStatus(api: ApiClient, enabled: boolean) {
-  return useQuery<ConnectorsStatusSnapshot>({
-    queryKey: queryKeys.connectorsStatus,
-    queryFn: ({ signal }) => Effect.runPromise(api.getConnectorsStatus(signal)),
+export function useColdIndex(api: ApiClient, enabled: boolean) {
+  return useQuery<ColdIndexSnapshot>({
+    queryKey: queryKeys.coldIndex,
+    queryFn: ({ signal }) => Effect.runPromise(api.getColdIndex(signal)),
     enabled,
     staleTime: 8_000,
   })
@@ -211,7 +220,7 @@ export function useUpdateCapabilities(api: ApiClient) {
       if (input.action !== 'skill') {
         void client.invalidateQueries({ queryKey: queryKeys.v2Connectors })
         void client.invalidateQueries({ queryKey: queryKeys.v2Sensors })
-        void client.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+        void client.invalidateQueries({ queryKey: queryKeys.coldIndex })
       }
     },
   })
@@ -239,7 +248,7 @@ export function useComposioStatus(api: ApiClient, enabled: boolean) {
 export function invalidateComposioConnections(client: QueryClient) {
   for (const queryKey of [
     queryKeys.composioStatus, queryKeys.v2Connectors, queryKeys.v2Sensors,
-    queryKeys.connectorsStatus, queryKeys.capabilities,
+    queryKeys.coldIndex, queryKeys.capabilities,
   ]) {
     void client.invalidateQueries({ queryKey })
   }
@@ -300,7 +309,7 @@ export function useUpdateV2Connector(api: ApiClient) {
       )
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.coldIndex })
       void queryClient.invalidateQueries({ queryKey: queryKeys.capabilities })
     },
   })
@@ -319,7 +328,7 @@ export function useProbeV2Connector(api: ApiClient) {
           : prev,
       )
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.coldIndex })
     },
   })
 }
@@ -350,7 +359,7 @@ export function useUpdateV2Sensor(api: ApiClient) {
       })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.coldIndex })
       void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveFeeds })
     },
   })
@@ -371,7 +380,7 @@ export function useRunV2Sensor(api: ApiClient) {
           : prev,
       )
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.coldIndex })
     },
   })
 }
@@ -401,22 +410,19 @@ export function useReloadV2Plugins(api: ApiClient) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Plugins })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Connectors })
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.coldIndex })
       void queryClient.invalidateQueries({ queryKey: queryKeys.capabilities })
     },
   })
 }
 
-export function useUpdateConnectorsConfig(api: ApiClient) {
+export function useUpdateColdIndex(api: ApiClient) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (input: UpdateConnectorsConfig) =>
-      Effect.runPromise(api.updateConnectorsConfig(input)),
-    onSuccess: (savedConfig) => {
-      queryClient.setQueryData<ConnectorsStatusSnapshot>(queryKeys.connectorsStatus, (prev) =>
-        prev ? { ...prev, config: savedConfig, probes: [] } : prev,
-      )
-      void queryClient.invalidateQueries({ queryKey: queryKeys.connectorsStatus })
+    mutationFn: (input: UpdateColdIndexCapacity) => Effect.runPromise(api.updateColdIndex(input)),
+    onSuccess: async (snapshot) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.coldIndex })
+      queryClient.setQueryData(queryKeys.coldIndex, snapshot)
       void queryClient.invalidateQueries({ queryKey: queryKeys.v2Sensors })
     },
   })
