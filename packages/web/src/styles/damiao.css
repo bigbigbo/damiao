@@ -13,7 +13,7 @@
 .damiao-composer-shell {
   position: relative;
   isolation: isolate;
-  border-radius: 18px;
+  border-radius: 10px;
   backdrop-filter: blur(16px) saturate(1.15);
   border: 1px solid var(--damiao-border-default);
   box-shadow: var(--damiao-shadow-composer);
@@ -38,7 +38,7 @@
 
 .damiao-composer-shell::before {
   inset: -3px;
-  border-radius: 21px;
+  border-radius: 13px;
   filter: blur(12px);
   z-index: -2;
 }
@@ -56,7 +56,7 @@
 
 .damiao-composer-shell::after {
   inset: -1px;
-  border-radius: 19px;
+  border-radius: 11px;
   padding: 1.5px;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;

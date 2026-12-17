@@ -21,7 +21,7 @@
 .share-card-paper {
   padding: 32px;
   border: 1px solid var(--share-border);
-  border-radius: 20px;
+  border-radius: 12px;
   background-color: var(--share-surface);
   box-shadow: var(--share-shadow);
 }
@@ -163,7 +163,7 @@
 .share-card-markdown pre {
   padding: 12px 14px;
   border: 1px solid var(--share-border);
-  border-radius: 9px;
+  border-radius: 6px;
   white-space: pre-wrap;
   line-height: 1.6;
   tab-size: 4;

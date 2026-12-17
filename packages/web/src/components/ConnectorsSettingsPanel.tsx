@@ -315,7 +315,7 @@ export function ConnectorsSettingsPanel({
               ))}
               <DirectoryCard
                 title="更多 Composio 应用…"
-                icon={<span className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-dashed border-[var(--damiao-border-strong)]"><Plus aria-hidden="true" className="size-4" /></span>}
+                icon={<span className="grid size-9 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--damiao-border-strong)]"><Plus aria-hidden="true" className="size-4" /></span>}
                 onClick={() => setDialog({ type: 'auth', target: { name: '其他 Composio 应用' } })}
               >
                 输入应用标识连接

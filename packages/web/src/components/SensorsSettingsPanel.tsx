@@ -360,7 +360,7 @@ function SensorCard({
       <div className="flex items-start gap-2.5 p-3">
         <span
           aria-hidden="true"
-          className="grid size-8 shrink-0 place-items-center rounded-[10px] border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-[var(--damiao-text-secondary)]"
+          className="grid size-8 shrink-0 place-items-center rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-[var(--damiao-text-secondary)]"
         >
           <ModeIcon className="size-4" strokeWidth={1.5} />
         </span>

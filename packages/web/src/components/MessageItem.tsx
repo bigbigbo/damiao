@@ -289,7 +289,7 @@ export function MessageItem({
       >
         <div
           className={cn(
-            'damiao-user-bubble ml-auto min-w-0 max-w-[88%] rounded-[20px] rounded-tr-sm px-3.5 py-3 text-zinc-50 sm:max-w-[80%] sm:px-4.5',
+            'damiao-user-bubble ml-auto min-w-0 max-w-[88%] rounded-2xl rounded-tr-sm px-3.5 py-3 text-zinc-50 sm:max-w-[80%] sm:px-4.5',
             isActiveThreadAnchor ? 'ring-2 ring-[var(--damiao-focus-color)] ring-offset-2 ring-offset-[var(--damiao-bg-canvas)]' : '',
           )}
         >
@@ -403,7 +403,7 @@ export function MessageItem({
 
       {meta.attentionPs?.options.length === 0 ? null : <div
         className={cn(
-          'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-[20px] rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
+          'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
           isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
         )}
       >

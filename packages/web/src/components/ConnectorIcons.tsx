@@ -80,7 +80,7 @@ export function ConnectorIcon({ icon, id, toolkit, managedBy, kind, className }:
       data-connector-icon={brand}
       aria-hidden="true"
       className={cn(
-        'inline-grid size-9 shrink-0 place-items-center rounded-[10px] border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)] text-[var(--damiao-text-primary)]',
+        'inline-grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)] text-[var(--damiao-text-primary)]',
         brand === 'linear' && 'text-[#5453c7] dark:text-[#aaa9ff]',
         brand === 'composio' && 'text-[#994219] dark:text-[#f3a575]',
         className,
