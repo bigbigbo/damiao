@@ -125,7 +125,7 @@ export function ProactiveSettings({ api }: { api: ApiClient }) {
     <Card>
       <CardHeader>
         <CardTitle>主动偏好</CardTitle>
-        <CardDescription>全局静音不会影响明确设置的时间约定。</CardDescription>
+        <CardDescription>全局静音不会影响明确设置的定时任务。</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {state.data ? <PreferencesForm api={api} preferences={state.data.preferences} /> : state.isError ? (

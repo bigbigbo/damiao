@@ -107,9 +107,10 @@ test('mini-app briefings disclose the full source summary', async (context) => {
   ]
 
   await act(() => root.render(createElement(MiniAppBrief, { brief })))
-  const detail = window.document.querySelector('details')!
-  assert.equal(detail.open, false)
-  await act(() => detail.querySelector('summary')!.click())
-  assert.equal(detail.open, true)
-  assert.equal(detail.querySelector('p')?.textContent, fullSummary)
+  const toggle = window.document.querySelector('button[aria-expanded]')!
+  const detail = window.document.getElementById(toggle.getAttribute('aria-controls')!)!
+  assert.equal(detail.hidden, true)
+  await act(() => toggle.click())
+  assert.equal(detail.hidden, false)
+  assert.equal(detail.textContent, fullSummary)
 })

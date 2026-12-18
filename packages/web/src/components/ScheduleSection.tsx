@@ -172,13 +172,13 @@ function ScheduleRow({ item, api }: { item: Schedule; api: ApiClient }) {
 export function ScheduleSection({ api, schedules }: { api: ApiClient; schedules: ReturnType<typeof useSchedules> }) {
   const { data, isLoading, error } = schedules
   return (
-    <section aria-labelledby="focus-schedules-title" className="space-y-2.5">
-      <h2 id="focus-schedules-title" className="flex items-center gap-2 text-sm font-semibold">
-        <CalendarClock className="size-4 text-[var(--damiao-text-secondary)]" strokeWidth={1.5} aria-hidden="true" />时间约定
+    <section aria-labelledby="schedules-title" className="space-y-2.5">
+      <h2 id="schedules-title" className="flex items-center gap-2 text-sm font-semibold">
+        <CalendarClock className="size-4 text-[var(--damiao-text-secondary)]" strokeWidth={1.5} aria-hidden="true" />定时任务
       </h2>
-      {isLoading ? <p className="text-sm text-[var(--damiao-text-secondary)]">正在读取时间约定…</p> : null}
+      {isLoading ? <p role="status" className="text-sm text-[var(--damiao-text-secondary)]">正在读取定时任务…</p> : null}
       {error ? <p role="alert" className="text-sm text-[var(--damiao-danger-text)]">{formatApiError(error)}</p> : null}
-      {data && !data.items.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">还没有时间约定。可以在对话中请助手按时提醒或核实状态。</p> : null}
+      {data && !data.items.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">还没有定时任务。可以在对话中请助手按时提醒或核实状态。</p> : null}
       {data?.items.length ? <ul className="divide-y divide-[var(--damiao-border-hairline)] rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
         {data.items.map((item) => <ScheduleRow key={item.id} api={api} item={item} />)}
       </ul> : null}

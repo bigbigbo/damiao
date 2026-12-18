@@ -4,7 +4,6 @@ import { ClientRequestId, EventSeq, MessageId, type Schedule, type ScheduleActio
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { createApiClient, type ApiClient } from '../src/services/api.js'
-import { queryKeys } from '../src/queries/keys.js'
 import { applySseEvent } from '../src/queries/sync.js'
 import { mountDom } from './workspace-dom.js'
 
@@ -109,11 +108,12 @@ test('ScheduleSection runs open schedules, shows pending and server-side running
   await waitFor(() => row('needs_attention')?.querySelector('[role="alert"]')?.textContent === '推理服务尚未就绪，暂无法立即运行')
 })
 
-test('FocusView schedules disclose instructions and runs, update via SSE, and can pause, resume and cancel', async (context) => {
+test('SchedulesView discloses instructions and runs, updates via SSE, and can pause, resume and cancel', async (context) => {
   const { window, restore } = mountDom()
   const { act, createElement } = await import('react')
   const { createRoot } = await import('react-dom/client')
-  const { FocusView } = await import('../src/components/FocusView.js')
+  const { SchedulesView } = await import('../src/components/SchedulesView.js')
+  const { useSchedules } = await import('../src/queries/hooks.js')
   const { document } = window
   const root = createRoot(document.getElementById('root')!)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -145,8 +145,6 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
   const legacy = [{ focusKey: 'F-15', title: '旧提醒', remindAt: when, status: 'needs_review', reason: '需要核实' }]
   const api = {
     listSchedules: () => Effect.sync(() => { reads++; return { items: [schedule, task, failed, ...history], legacy } }),
-    getProactiveState: () => Effect.succeed({ todos: [], focus: null, facts: [], preferences: { windowHours: 48 } }),
-    getProactiveFeeds: () => Effect.succeed({ feeds: [], nextBefore: null }),
     changeSchedule: (id: string, action: ScheduleAction, version: number) => Effect.sync(() => {
       assert.equal(id, schedule.id)
       assert.equal(version, schedule.version)
@@ -155,11 +153,10 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
       return schedule
     }),
   } as unknown as ApiClient
-  const render = () => act(() => root.render(createElement(QueryClientProvider, { client: queryClient, children: createElement(FocusView, {
-    api, brief: [],
-    onOpenThread() {},
-  }) })))
-  await render()
+  function Panel() {
+    return createElement(SchedulesView, { api, queriesEnabled: true, schedules: useSchedules(api) })
+  }
+  await act(() => root.render(createElement(QueryClientProvider, { client: queryClient, children: createElement(Panel) })))
   async function waitFor(text: RegExp) {
     for (let attempt = 0; attempt < 30; attempt += 1) {
       if (text.test(document.body.textContent ?? '')) return
@@ -169,13 +166,7 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
   }
   const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
   const detailsToggle = (id: string) => byId(`focus-schedule-details-${id}`)
-  const scheduleTab = byId('focus-tab-schedules')
-  await waitFor(/时间约定 3/)
-  assert.equal(scheduleTab.getAttribute('aria-selected'), 'false')
-  assert.match(scheduleTab.textContent ?? '', /有异常/)
-  assert.equal(document.querySelector('#focus-schedules-title'), null)
-  await act(() => scheduleTab.click())
-  assert.equal(scheduleTab.getAttribute('aria-selected'), 'true')
+  assert.equal(document.querySelector('#schedules-title')?.textContent, '定时任务')
   await waitFor(/提醒.*交周报.*下次触发.*周一至周五 09:00.*Asia\/Shanghai/s)
   await waitFor(/定时任务.*隔周 Handoff.*每 2 周 周四 10:00.*有变化才告知/s)
   assert.equal(byId('focus-schedule-s-2').querySelector('[data-tone="warning"]')?.textContent?.trim(), '待处理')
@@ -194,7 +185,7 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
   await waitFor(/任务指令.*汇总下个迭代.*最近一次运行/s)
   await act(() => detailsToggle('s-2').click())
   assert.doesNotMatch(document.body.textContent ?? '', /汇总下个迭代/)
-  assert.equal(document.querySelector('section[aria-labelledby="focus-schedules-title"] > details')?.hasAttribute('open'), false)
+  assert.equal(document.querySelector('section[aria-labelledby="schedules-title"] > details')?.hasAttribute('open'), false)
   const before = reads
   schedule = { ...schedule, version: 2, rule: { kind: 'weekly', weekday: 4, time: '10:00', intervalWeeks: 2, anchorDate: '2026-11-26' },
     runs: [run, { ...run, id: 'older', summary: '更早的送达回执' }] }
@@ -216,33 +207,12 @@ test('FocusView schedules disclose instructions and runs, update via SSE, and ca
   }
   await click('暂停')
   await waitFor(/已暂停.*恢复/s)
-  assert.match(document.body.textContent ?? '', /时间约定 3/)
   await click('恢复')
   await waitFor(/进行中.*暂停/s)
   await click('取消')
   assert.deepEqual(actions, ['pause', 'resume'])
   await click('确认取消')
-  await waitFor(/已取消/)
-  await waitFor(/时间约定 2/)
+  await waitFor(/交周报已取消/)
   assert.doesNotMatch(byId('focus-schedule-s-1').textContent ?? '', /下次触发/)
   assert.deepEqual(actions, ['pause', 'resume', 'cancel'])
-
-  await act(() => byId('focus-tab-overview').click())
-  await render()
-  assert.equal(byId('focus-tab-overview').getAttribute('aria-selected'), 'true')
-
-  async function setSchedules(items: Schedule[]) {
-    await act(async () => {
-      queryClient.setQueryData(queryKeys.schedules, { items, legacy })
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-  }
-  await setSchedules(history)
-  assert.doesNotMatch(scheduleTab.textContent ?? '', /有异常/)
-  await setSchedules([task])
-  assert.match(scheduleTab.textContent ?? '', /有异常/)
-  await setSchedules([{ ...failed, lastError: null }])
-  assert.match(scheduleTab.textContent ?? '', /有异常/)
-  await setSchedules([{ ...failed, status: 'cancelled', lastError: null, nextFireAt: null }])
-  assert.doesNotMatch(scheduleTab.textContent ?? '', /有异常/)
 })

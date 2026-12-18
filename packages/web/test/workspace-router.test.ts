@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type Bootstrap, type ConversationSearchHit, type Message, type Thread } from '@damiao/contracts'
+import { EventSeq, MessageId, ThreadId, type Bootstrap, type ConversationSearchHit, type Message, type Schedule, type Thread } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { queryKeys } from '../src/queries/keys.js'
@@ -567,7 +567,7 @@ test('a thread lookup failure keeps the route and supports in-place retry', asyn
   assert.match(query('header')?.textContent ?? '', /独立旁聊/)
 })
 
-test('/focus gates proactive and schedule queries until bootstrap completes', async (context) => {
+test('focus and schedules gate their queries until bootstrap completes', async (context) => {
   const boot = Promise.withResolvers<void>()
   const preBootstrapCalls: string[] = []
   let booted = false
@@ -586,17 +586,95 @@ test('/focus gates proactive and schedule queries until bootstrap completes', as
   assert.equal(history.location.pathname, '/focus')
   assert.equal(query('header h1')?.textContent, '在跟的事')
   assert.equal(query('main h1'), null)
-  assert.match(query('main')?.textContent ?? '', /时间约定/)
-  assert.deepEqual(preBootstrapCalls, [])
-  assert.equal(query('#focus-schedules-title'), null)
+  assert.equal(query('main [role="tablist"]'), null)
+  await click('[data-testid="sidebar-schedules-button"]')
+  await until(() => query('[data-testid="schedules-view"]')?.textContent?.includes('正在读取定时任务'))
+  assert.equal(history.location.pathname, '/schedules')
+  assert.equal(query('header h1')?.textContent, '定时任务')
 
   booted = true
   await act(() => boot.resolve())
-  await until(() => query('main')?.textContent?.includes('暂无来源消息'))
-  await click('[data-testid="focus-tab-schedules"]')
-  await until(() => query('#focus-schedules-title'))
-  await until(() => /时间约定 0/.test(query('main')?.textContent ?? ''))
+  await until(() => query('main')?.textContent?.includes('还没有定时任务'))
+  assert.equal(query('[data-testid="sidebar-schedules-button"] span.tabular-nums')?.textContent, '0')
+  await act(() => history.back())
+  await until(() => query('main')?.textContent?.includes('暂无动态'))
+  assert.equal(query('[data-testid="schedules-view"]'), null)
   assert.deepEqual(preBootstrapCalls, [])
+})
+
+test('sidebar schedules show shared live counts and attention, and the route reloads independently', async (context) => {
+  const at = active.updatedAt
+  const schedule: Schedule = {
+    id: 'check-1', title: '定期检查状态', kind: 'reminder', messageText: '检查状态', queryPrompt: null,
+    reportMode: 'always', originMessageId: MessageId.make('user'), threadId: null, focusId: null,
+    timezone: 'UTC', rule: { kind: 'daily', time: '09:00' }, nextFireAt: at,
+    status: 'active', version: 1, consecutiveFailures: 0, lastFiredAt: null, lastError: null,
+    createdAt: at, updatedAt: at, runs: [],
+  }
+  const paused: Schedule = { ...schedule, id: 'check-2', title: '暂停的任务', status: 'paused', nextFireAt: null }
+  const completed: Schedule = { ...schedule, id: 'check-3', title: '已完成的任务', status: 'completed', nextFireAt: null }
+  const failed: Schedule = {
+    ...schedule, version: 2, runs: [{
+      id: 'run-1', scheduleId: schedule.id, status: 'failed', scheduledAt: at, actualStartedAt: at,
+      finishedAt: at, missedCount: 0, deliveredMessageId: null, deliveredThreadId: null,
+      tokensUsed: 0, summary: null, error: '读取失败',
+    }],
+  }
+  let items = [schedule, paused, completed]
+  let reads = 0
+  const workspace = await mountWorkspace(context, ['/'], (url) => {
+    if (url.pathname === '/v1/schedules') {
+      reads++
+      return Response.json({ items, legacy: [] })
+    }
+  })
+  const { act, query, click, until, render, history, client } = workspace
+  const routeButton = '[data-testid="sidebar-schedules-button"]'
+  const view = '[data-testid="schedules-view"]'
+  const badge = () => query(`${routeButton} .tabular-nums`)?.textContent
+  const dot = () => query(`${routeButton} [data-schedule-indicator]`)?.dataset.scheduleIndicator
+  await until(() => badge() === '2')
+  assert.ok(query(`${routeButton} svg.lucide-calendar-clock`))
+  assert.equal(query(routeButton)?.previousElementSibling?.getAttribute('data-testid'), 'sidebar-focus-button')
+  assert.equal(query(routeButton)?.nextElementSibling?.getAttribute('data-testid'), 'sidebar-library-button')
+  assert.equal(dot(), undefined)
+  await click('[aria-label="收起侧栏"]')
+  assert.equal(badge(), undefined)
+  assert.equal(dot(), 'active')
+
+  const api = createApiClient({ getToken: () => 'test-token' })
+  async function updateSchedules(next: Schedule[], seq: number) {
+    items = next
+    await act(() => applySseEvent(client, api, {
+      type: 'schedule.updated', entityId: schedule.id, seq: EventSeq.make(seq), version: seq, summary: {}, createdAt: at,
+    }))
+  }
+  await updateSchedules([failed, paused, completed], 9)
+  await until(() => dot() === 'warning')
+  assert.match(query(routeButton)?.getAttribute('aria-label') ?? '', /2 项未结束，有异常/)
+  await click('[aria-label="展开侧栏"]')
+  assert.equal(badge(), '2')
+  assert.equal(dot(), 'warning')
+  const readsBeforeNavigation = reads
+  await click(routeButton)
+  await until(() => query(view)?.textContent?.includes('定期检查状态'))
+  assert.equal(reads, readsBeforeNavigation)
+  assert.equal(history.location.pathname, '/schedules')
+  assert.equal(query(routeButton)?.getAttribute('aria-current'), 'page')
+  assert.equal(query('[data-testid="focus-view"]'), null)
+  await act(() => history.back())
+  await until(() => query(main))
+  assert.equal(query(routeButton)?.getAttribute('aria-current'), null)
+  await act(() => history.forward())
+  await until(() => query(view))
+
+  await updateSchedules([{ ...failed, status: 'cancelled', nextFireAt: null }, completed], 10)
+  await until(() => badge() === '0')
+  assert.equal(dot(), undefined)
+  await render(['/schedules'])
+  await until(() => query(view)?.textContent?.includes('已完成的任务'))
+  assert.equal(workspace.history.location.pathname, '/schedules')
+  assert.equal(query('header h1')?.textContent, '定时任务')
 })
 
 test('cat opens the Focus route without a separate desk modal', async (context) => {
@@ -608,29 +686,33 @@ test('cat opens the Focus route without a separate desk modal', async (context) 
   assert.equal(query('[role="dialog"]'), null)
 })
 
-test('Focus renders four read-only state areas, pages source records, and refreshes the affected areas', async (context) => {
+test('Focus renders social feed cards, filters loaded sources, expands messages and refreshes affected data', async (context) => {
   const at = active.updatedAt
   const newer = '2026-12-05T00:00:00.000Z'
   let title = '核对发布'
   let latest = '最近的来源消息'
   let stateReads = 0
   const cursors: (string | null)[] = []
+  const fresh = new Date(Date.now() - 7 * 60_000).toISOString()
+  const longMessage = '一段用于验证折叠的动态内容。'.repeat(22)
+  const multiline = '第一行\n第二行\n第三行\n第四行\n第五行'
   const todo = {
     id: 'todo-1', legacyRef: null, title: '明确交办发布', subject: 'release',
     intentKey: 'review', materialKey: 'v1', origin: 'explicit', state: 'open', owner: 'user',
-    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    completion: 'manual', reportRequired: false, dueAt: at, snoozedUntil: null, fadeAt: null,
     closedAt: null, closeReason: null, version: 1, createdAt: at, updatedAt: at,
   }
   const feed = { source: 'source-a', sensorId: 'sensor-a', connectorId: 'connector-a', channelId: null,
     sender: 'Pat', occurredAt: at, expiresAt: newer, baseline: false }
+  const firstMore = Promise.withResolvers<Response>()
   const { act, query, until, client } = await mountWorkspace(context, ['/focus'], (url, init) => {
     if (url.pathname === '/v1/proactive/state') {
       assert.equal(init.method, 'GET')
       stateReads++
       return Response.json({
         ...emptyProactiveState,
-        todos: [todo, { ...todo, id: 'todo-2', title: '旧的推断事项', origin: 'inferred', state: 'faded', closedAt: at }],
-        focus: { id: 'focus-1', todoId: 'todo-1', subject: 'release', label: title, startedAt: at, endedAt: null, version: 1 },
+        todos: [{ ...todo, needsReconfirmation: true }, { ...todo, id: 'todo-2', title: '旧的推断事项', origin: 'inferred', state: 'faded', closedAt: at }],
+        focus: { id: 'focus-1', todoId: 'todo-1', subject: 'release', label: title, startedAt: fresh, endedAt: null, version: 1 },
         facts: [{ id: 'fact-1', factKey: 'freeze', summary: '周五封版', impact: 'global', scopeTags: [], deadlineAt: null,
           expiresAt: newer, sourceRef: null, observedAt: at, status: 'active', createdAt: at, updatedAt: at, version: 1 }],
       })
@@ -638,19 +720,74 @@ test('Focus renders four read-only state areas, pages source records, and refres
     if (url.pathname === '/v1/proactive/feeds') {
       assert.equal(init.method, 'GET')
       const before = url.searchParams.get('before')
+      const firstOlderRequest = before !== null && !cursors.includes(before)
       cursors.push(before)
+      if (firstOlderRequest) return firstMore.promise
       return Response.json(before
-        ? { feeds: [{ ...feed, seq: 1, id: 'feed-1', content: '更早的来源消息' }], nextBefore: null }
-        : { feeds: [{ ...feed, seq: 2, id: 'feed-2', content: latest }], nextBefore: 2 })
+        ? { feeds: [{ ...feed, seq: 1, id: 'feed-1', content: multiline, source: 'source-c' }], nextBefore: null }
+        : { feeds: [
+          { ...feed, seq: 3, id: 'feed-3', content: latest, occurredAt: fresh, channelId: 'room-a' },
+          { ...feed, seq: 2, id: 'feed-2', content: longMessage, source: 'source-b', sender: '' },
+        ], nextBefore: 2 })
     }
   })
   const text = () => query('main')?.textContent ?? ''
+  const button = (label: string) => [...query('main')!.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
+  const article = (index: number) => query('main')!.querySelectorAll('article')[index]
+  const pill = (source: string) => query<HTMLButtonElement>(`[aria-label="按来源筛选"] button[title="${source}"]`)!
   await until(() => text().includes(latest))
-  assert.match(text(), /正在办.*核对发布.*态势.*周五封版.*待办.*明确交办发布.*待办历史.*旧的推断事项.*已消融.*来源消息/)
-  const more = [...query('main')!.querySelectorAll('button')].find((button) => button.textContent === '更多来源消息')!
-  await act(() => more.click())
-  await until(() => text().includes('更早的来源消息'))
-  assert.ok(cursors.includes('2'))
+  assert.match(query('[aria-label="正在办"]')?.textContent ?? '', /核对发布.*7 分钟前/)
+  assert.match(query('main aside')?.textContent ?? '', /待办.*明确交办发布.*明确交办.*旧续跑待重新确认.*截止/)
+  const factsCard = [...query('main aside')!.querySelectorAll('section')].find((section) => section.querySelector('h2')?.textContent === '态势')
+  assert.equal(factsCard?.querySelector('li')?.textContent, '周五封版全局')
+  assert.match(text(), /动态近 48 小时/)
+  assert.equal(query('main details'), null)
+  assert.equal(article(0)?.querySelector('h3')?.textContent, 'Pat')
+  assert.equal(article(0)?.querySelector('header [aria-hidden]')?.textContent, 'P')
+  assert.equal(article(0)?.querySelector('time')?.dateTime, fresh)
+  assert.match(article(0)?.querySelector('time')?.title ?? '', /\d{2}:\d{2}:\d{2}/)
+  assert.equal(article(0)?.querySelector('footer span')?.title, 'room-a')
+  assert.equal(article(0)?.querySelector('button'), null)
+  assert.equal(article(1)?.querySelector('h3')?.textContent, 'source-b')
+  assert.match(article(1)?.querySelector('time')?.textContent ?? '', /\d{1,2}月\d{1,2}日 \d{2}:\d{2}/)
+  assert.equal(pill('全部').getAttribute('aria-pressed'), 'true')
+  assert.equal(pill('全部').textContent, '全部2')
+  assert.equal(pill('source-a').textContent, 'source-a1')
+  assert.equal(pill('source-b').textContent, 'source-b1')
+  await act(() => pill('source-b').click())
+  assert.equal(pill('source-b').getAttribute('aria-pressed'), 'true')
+  assert.doesNotMatch(text(), /最近的来源消息/)
+  assert.equal(article(1), undefined)
+  const toggle = button('展开全文')!
+  const body = query('main')!.ownerDocument.getElementById(toggle.getAttribute('aria-controls')!)!
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.ok(body.classList.contains('line-clamp-4'))
+  await act(() => toggle.click())
+  assert.equal(toggle.textContent, '收起')
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(body.classList.contains('line-clamp-4'), false)
+  assert.equal(body.textContent, longMessage)
+  await act(() => toggle.click())
+  assert.ok(body.classList.contains('line-clamp-4'))
+  assert.equal(toggle.textContent, '展开全文')
+  await act(() => button('加载更多动态')!.click())
+  await until(() => button('正在加载更多动态…')?.disabled)
+  await act(() => firstMore.resolve(Response.json({ error: 'Unavailable' }, { status: 503 })))
+  await until(() => button('重试加载更多动态'))
+  assert.match(query('main [role="alert"]')?.textContent ?? '', /暂时加载不了更多动态/)
+  await act(() => button('重试加载更多动态')!.click())
+  await until(() => pill('source-c'))
+  assert.equal(cursors.filter((cursor) => cursor === '2').length, 2)
+  assert.equal(pill('全部').textContent, '全部3')
+  assert.doesNotMatch(text(), /第五行/)
+  await act(() => pill('source-c').click())
+  assert.equal(article(0)?.querySelector('p')?.textContent, multiline)
+  assert.ok(button('展开全文'))
+  await act(() => pill('全部').click())
+
+  assert.doesNotMatch(text(), /旧的推断事项/)
+  await act(() => button('待办历史（1）')!.click())
+  assert.match(text(), /旧的推断事项.*推断.*已消融/)
 
   const api = createApiClient({ getToken: () => 'test-token' })
   const event = { seq: EventSeq.make(12), version: 2, summary: {}, createdAt: at }
@@ -664,6 +801,88 @@ test('Focus renders four read-only state areas, pages source records, and refres
   await act(() => applySseEvent(client, api, { ...event, type: 'connectors.synced', entityId: 'source-a' }))
   await until(() => text().includes(latest))
   assert.equal(stateReads, beforeFeed)
+})
+
+test('Focus expands only visibly clipped feed cards after layout, with a fallback before layout', async (context) => {
+  const ascii = 'A sample message that fits at desktop widths. '.repeat(6).trimEnd()
+  const fourLines = 'one\ntwo\nthree\nfour\n'
+  const at = active.updatedAt
+  const feed = { source: 'source-a', sensorId: null, connectorId: null, channelId: null,
+    occurredAt: at, expiresAt: at, baseline: false }
+  const observers = new Map<Element, () => void>()
+  let overflow = 0
+  const { act, query, until } = await mountWorkspace(context, ['/focus'], (url) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json(emptyProactiveState)
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({
+      feeds: [
+        { ...feed, seq: 2, id: 'measured', sender: 'Measured', content: ascii },
+        { ...feed, seq: 1, id: 'unlaid', sender: 'Unlaid', content: fourLines },
+      ],
+      nextBefore: null,
+    })
+  }, true, ({ window }) => {
+    Object.defineProperties(window.HTMLParagraphElement.prototype, {
+      clientHeight: { get(this: HTMLParagraphElement) { return this.textContent === ascii ? 96 : 0 } },
+      scrollHeight: { get(this: HTMLParagraphElement) { return this.textContent === ascii ? 96 + overflow : 0 } },
+    })
+    globalThis.ResizeObserver = class {
+      private readonly callback: () => void
+      private target?: Element
+      constructor(callback: () => void) { this.callback = callback }
+      observe(target: Element) { this.target = target; observers.set(target, this.callback) }
+      unobserve(target: Element) { observers.delete(target) }
+      disconnect() { if (this.target) this.unobserve(this.target) }
+    } as typeof ResizeObserver
+  })
+
+  await until(() => query('main article:nth-child(2) p'))
+  const measured = query('main article:first-child')!
+  const body = measured.querySelector('p')!
+  assert.equal(measured.querySelector('button'), null)
+  assert.equal(query('main article:nth-child(2) button'), null)
+
+  for (const [pixels, toggleLabel] of [[1, undefined], [2, '展开全文'], [0, undefined]] as const) {
+    await act(() => {
+      overflow = pixels
+      observers.get(body)!()
+    })
+    assert.equal(measured.querySelector('button')?.textContent, toggleLabel)
+  }
+})
+
+test('Focus todo history keeps verified completion undo retryable', async (context) => {
+  const at = active.updatedAt
+  let todo = {
+    id: 'todo-verified', legacyRef: null, title: '已核实的待办', subject: 'release',
+    intentKey: 'review', materialKey: 'v1', origin: 'inferred', state: 'done', owner: 'assistant',
+    completion: 'verified', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: at as string | null, closeReason: 'verified' as string | null, version: 1, createdAt: at, updatedAt: at,
+    undoUntil: new Date(Date.now() + 60_000).toISOString(),
+  }
+  const updates: unknown[] = []
+  const { act, query, until } = await mountWorkspace(context, ['/focus'], (url, init) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json({ ...emptyProactiveState, todos: [todo] })
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/proactive/todos/todo-verified' && init.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)))
+      if (updates.length === 1) return Response.json({ error: 'Conflict' }, { status: 409 })
+      todo = { ...todo, state: 'open', closedAt: null, closeReason: null, version: 2 }
+      return Response.json(todo)
+    }
+  })
+  const button = (label: string) => [...query('main aside')!.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
+  await until(() => query('main [aria-label="0 项开放待办"]'))
+  assert.equal(query('main aside')?.querySelectorAll('section').length, 1)
+  assert.doesNotMatch(query('main aside')?.textContent ?? '', /态势/)
+  assert.equal(button('撤销自动结案'), undefined)
+  await act(() => button('待办历史（1）')!.click())
+  await act(() => button('撤销自动结案')!.click())
+  await until(() => button('撤销自动结案')?.disabled === false && query('main aside [role="alert"]'))
+  assert.match(query('main aside [role="alert"]')?.textContent ?? '', /未能撤销自动结案/)
+  await act(() => button('撤销自动结案')!.click())
+  await until(() => query('main [aria-label="1 项开放待办"]'))
+  assert.equal(button('撤销自动结案'), undefined)
+  assert.deepEqual(updates, [{ version: 1, undoVerified: true }, { version: 1, undoVerified: true }])
 })
 
 test('unfocused sidechat reload preserves read cursor until focus and keeps main unread intact', async (context) => {
@@ -822,7 +1041,7 @@ test('a stream 401 disables proactive queries until reauthentication', async (co
   })
   await click('form button[type="submit"]')
   await until(() => stateCalls > beforeReset)
-  assert.equal(query('[data-testid="focus-tab-overview"]')!.getAttribute('aria-selected'), 'true')
+  await until(() => query('#focus-feeds-title')?.textContent === '动态')
 })
 
 test('sidechat, focus, and mini-app navigation use history and reload the split view', async (context) => {

@@ -1,6 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { defaultAssistantName, maxThreadTitleLength, type Bootstrap, type LiveActivitySnapshot, type Thread, type ThreadId } from '@damiao/contracts'
-import { AppWindow, ChevronDown, ChevronRight, Library, ListTodo, MessageSquare, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings, Sun, X } from 'lucide-react'
+import { AppWindow, CalendarClock, ChevronDown, ChevronRight, Library, ListTodo, MessageSquare, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings, Sun, X } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useInlineRename } from '../hooks/useInlineRename.js'
 import { threadConversation } from '../services/conversationStorage.js'
@@ -136,6 +136,8 @@ export interface SidebarProps {
   readonly activeThreadId?: ThreadId | null
   readonly activeMiniAppId: string | null
   readonly unreadCounts?: UnreadCounts
+  readonly openScheduleCount?: number
+  readonly hasScheduleAttention?: boolean
   readonly threads?: ReadonlyArray<Thread>
   readonly archivedThreads?: ReadonlyArray<Thread>
   readonly miniApps: Bootstrap['enabledMiniApps']
@@ -143,6 +145,7 @@ export interface SidebarProps {
   readonly connectionLabel: string
   readonly onSelectMain: () => void
   readonly onSelectFocus?: () => void
+  readonly onSelectSchedules?: () => void
   readonly onSelectLibrary?: () => void
   readonly onSelectThread?: (threadId: ThreadId) => void
   readonly onCreateSideChat?: (title?: string) => Promise<void> | void
@@ -166,6 +169,8 @@ export function Sidebar({
   activeThreadId = null,
   activeMiniAppId,
   unreadCounts = {},
+  openScheduleCount,
+  hasScheduleAttention = false,
   threads = [],
   archivedThreads = [],
   miniApps,
@@ -173,6 +178,7 @@ export function Sidebar({
   connectionLabel,
   onSelectMain,
   onSelectFocus,
+  onSelectSchedules,
   onSelectLibrary,
   onSelectThread,
   onCreateSideChat,
@@ -205,7 +211,9 @@ export function Sidebar({
   const mainUnread = unreadCounts.main ?? 0
   const isMainActive = layoutState === 'mainOnly'
   const isFocusActive = layoutState === 'focusView'
+  const isSchedulesActive = layoutState === 'schedulesView'
   const isLibraryActive = layoutState === 'libraryView'
+  const schedulesLabel = `定时任务${openScheduleCount === undefined ? '' : `，${openScheduleCount} 项未结束`}${hasScheduleAttention ? '，有异常' : ''}`
   const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏'
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose
   const iconEntry = collapsed && 'relative h-9 justify-center px-0'
@@ -282,6 +290,36 @@ export function Sidebar({
                 <ListTodo className="h-4 w-4 shrink-0" strokeWidth={1.5} />
                 <span className={collapsed ? 'sr-only' : 'truncate'}>在跟的事</span>
               </span>
+            </button>
+          ) : null}
+
+          {onSelectSchedules ? (
+            <button
+              type="button"
+              data-testid="sidebar-schedules-button"
+              onClick={onSelectSchedules}
+              title={schedulesLabel}
+              aria-label={schedulesLabel}
+              aria-current={isSchedulesActive ? 'page' : undefined}
+              className={cn(
+                'flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
+                iconEntry, isSchedulesActive ? selectedEntry : idleEntry,
+              )}
+            >
+              <CalendarClock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-left'}>定时任务</span>
+              {!collapsed && openScheduleCount !== undefined ? (
+                <span aria-hidden="true" className="shrink-0 rounded-full bg-[var(--damiao-surface-chip)] px-1.5 py-0.5 text-[10px] leading-3 text-[var(--damiao-text-secondary)] tabular-nums">
+                  {openScheduleCount}
+                </span>
+              ) : null}
+              {hasScheduleAttention || (collapsed && Boolean(openScheduleCount)) ? (
+                <span aria-hidden="true" data-schedule-indicator={hasScheduleAttention ? 'warning' : 'active'} className={cn(
+                  'size-1.5 shrink-0 rounded-full',
+                  hasScheduleAttention ? 'bg-[var(--damiao-warning-text)]/75' : 'bg-[var(--damiao-success-text)]/70',
+                  collapsed && 'absolute right-2 top-1.5 ring-2 ring-[var(--damiao-bg-sidebar)]',
+                )} />
+              ) : null}
             </button>
           ) : null}
 
