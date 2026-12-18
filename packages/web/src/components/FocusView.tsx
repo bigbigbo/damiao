@@ -53,21 +53,28 @@ function FeedCard({ item, now }: { item: ProactiveFeed; now: number }) {
   for (const character of sender) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0
   const initial = String.fromCodePoint(sender.codePointAt(0)!).toLocaleUpperCase()
   const [expanded, setExpanded] = useState(false)
-  const [wrapsPastPreview, setWrapsPastPreview] = useState(false)
+  const [canExpand, setCanExpand] = useState(false)
   const bodyRef = useRef<HTMLParagraphElement>(null)
   const bodyId = useId()
-  const longMessage = item.content.length > 220 || item.content.split(/\r\n?|\n/, 5).length > 4
 
   useLayoutEffect(() => {
     const body = bodyRef.current
-    if (!body || expanded || longMessage) return
-    const measure = () => setWrapsPastPreview(body.scrollHeight > body.clientHeight)
+    if (!body || expanded) return
+    const measure = () => {
+      const { clientHeight, scrollHeight } = body
+      if (clientHeight > 0) {
+        setCanExpand(scrollHeight - clientHeight > 1)
+      } else {
+        const content = item.content.trimEnd()
+        setCanExpand(content.length > 220 || content.split(/\r\n?|\n/, 5).length > 4)
+      }
+    }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(body)
     return () => observer.disconnect()
-  }, [expanded, item.content, longMessage])
+  }, [expanded, item.content])
 
   return (
     <article className="min-w-0 rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] p-3.5 shadow-[var(--damiao-shadow-card)] sm:p-5">
@@ -82,7 +89,7 @@ function FeedCard({ item, now }: { item: ProactiveFeed; now: number }) {
         <RelativeTime value={item.occurredAt} now={now} />
       </header>
       <p ref={bodyRef} id={bodyId} className={cn('mt-2.5 whitespace-pre-wrap wrap-anywhere text-sm leading-6', !expanded && 'line-clamp-4')}>{item.content}</p>
-      {longMessage || wrapsPastPreview || expanded ? (
+      {canExpand || expanded ? (
         <Button size="xs" variant="ghost" className="-ml-2 mt-1" aria-expanded={expanded} aria-controls={bodyId} onClick={() => setExpanded(!expanded)}>
           {expanded ? '收起' : '展开全文'}
           <ChevronDown className={cn('size-3', expanded && 'rotate-180')} aria-hidden="true" />
@@ -299,8 +306,8 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
                     </div>
                   ) : null}
                 </StateSection>
-                <StateSection title="态势" icon={Activity}>
-                  {data.facts.length ? (
+                {data.facts.length ? (
+                  <StateSection title="态势" icon={Activity}>
                     <ul className="divide-y divide-[var(--damiao-border-hairline)] text-sm">
                       {data.facts.map((fact) => (
                         <li key={fact.id} className="flex items-start gap-2 py-1.5">
@@ -309,8 +316,8 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
                         </li>
                       ))}
                     </ul>
-                  ) : <p className={muted}>当前没有态势记录。</p>}
-                </StateSection>
+                  </StateSection>
+                ) : null}
               </>
             ) : null}
             <MiniAppBrief brief={brief} onOpenMiniApp={onOpenMiniApp} onOpenThread={onOpenThread} />

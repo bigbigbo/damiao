@@ -737,7 +737,9 @@ test('Focus renders social feed cards, filters loaded sources, expands messages 
   const pill = (source: string) => query<HTMLButtonElement>(`[aria-label="按来源筛选"] button[title="${source}"]`)!
   await until(() => text().includes(latest))
   assert.match(query('[aria-label="正在办"]')?.textContent ?? '', /核对发布.*7 分钟前/)
-  assert.match(query('main aside')?.textContent ?? '', /待办.*明确交办发布.*明确交办.*旧续跑待重新确认.*截止.*态势.*周五封版.*全局/)
+  assert.match(query('main aside')?.textContent ?? '', /待办.*明确交办发布.*明确交办.*旧续跑待重新确认.*截止/)
+  const factsCard = [...query('main aside')!.querySelectorAll('section')].find((section) => section.querySelector('h2')?.textContent === '态势')
+  assert.equal(factsCard?.querySelector('li')?.textContent, '周五封版全局')
   assert.match(text(), /动态近 48 小时/)
   assert.equal(query('main details'), null)
   assert.equal(article(0)?.querySelector('h3')?.textContent, 'Pat')
@@ -801,6 +803,53 @@ test('Focus renders social feed cards, filters loaded sources, expands messages 
   assert.equal(stateReads, beforeFeed)
 })
 
+test('Focus expands only visibly clipped feed cards after layout, with a fallback before layout', async (context) => {
+  const ascii = 'A sample message that fits at desktop widths. '.repeat(6).trimEnd()
+  const fourLines = 'one\ntwo\nthree\nfour\n'
+  const at = active.updatedAt
+  const feed = { source: 'source-a', sensorId: null, connectorId: null, channelId: null,
+    occurredAt: at, expiresAt: at, baseline: false }
+  const observers = new Map<Element, () => void>()
+  let overflow = 0
+  const { act, query, until } = await mountWorkspace(context, ['/focus'], (url) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json(emptyProactiveState)
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({
+      feeds: [
+        { ...feed, seq: 2, id: 'measured', sender: 'Measured', content: ascii },
+        { ...feed, seq: 1, id: 'unlaid', sender: 'Unlaid', content: fourLines },
+      ],
+      nextBefore: null,
+    })
+  }, true, ({ window }) => {
+    Object.defineProperties(window.HTMLParagraphElement.prototype, {
+      clientHeight: { get(this: HTMLParagraphElement) { return this.textContent === ascii ? 96 : 0 } },
+      scrollHeight: { get(this: HTMLParagraphElement) { return this.textContent === ascii ? 96 + overflow : 0 } },
+    })
+    globalThis.ResizeObserver = class {
+      private readonly callback: () => void
+      private target?: Element
+      constructor(callback: () => void) { this.callback = callback }
+      observe(target: Element) { this.target = target; observers.set(target, this.callback) }
+      unobserve(target: Element) { observers.delete(target) }
+      disconnect() { if (this.target) this.unobserve(this.target) }
+    } as typeof ResizeObserver
+  })
+
+  await until(() => query('main article:nth-child(2) p'))
+  const measured = query('main article:first-child')!
+  const body = measured.querySelector('p')!
+  assert.equal(measured.querySelector('button'), null)
+  assert.equal(query('main article:nth-child(2) button'), null)
+
+  for (const [pixels, toggleLabel] of [[1, undefined], [2, '展开全文'], [0, undefined]] as const) {
+    await act(() => {
+      overflow = pixels
+      observers.get(body)!()
+    })
+    assert.equal(measured.querySelector('button')?.textContent, toggleLabel)
+  }
+})
+
 test('Focus todo history keeps verified completion undo retryable', async (context) => {
   const at = active.updatedAt
   let todo = {
@@ -823,6 +872,8 @@ test('Focus todo history keeps verified completion undo retryable', async (conte
   })
   const button = (label: string) => [...query('main aside')!.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
   await until(() => query('main [aria-label="0 项开放待办"]'))
+  assert.equal(query('main aside')?.querySelectorAll('section').length, 1)
+  assert.doesNotMatch(query('main aside')?.textContent ?? '', /态势/)
   assert.equal(button('撤销自动结案'), undefined)
   await act(() => button('待办历史（1）')!.click())
   await act(() => button('撤销自动结案')!.click())
