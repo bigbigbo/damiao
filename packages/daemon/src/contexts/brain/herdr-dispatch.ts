@@ -54,7 +54,12 @@ const decodeCleanup = Schema.decodeUnknownSync(cleanupSchema, strict)
 type Dispatch = typeof dispatchSchema.Type
 type Cleanup = typeof cleanupSchema.Type
 type Worker = Dispatch['workers'][number]
-type Scope = { originMessageId: MessageId; threadId: ThreadId | null; onChange(): void }
+type Scope = {
+  originMessageId: MessageId
+  threadId: ThreadId | null
+  onChange(): void
+  onDispatched?: (event: { sessionId: string; goal: string }) => Promise<void> | void
+}
 const CLEANUP_CONFIRMATION_MS = 5 * 60_000
 
 type CleanupConfirmation = {
@@ -353,8 +358,12 @@ export class HerdrOrchestration {
     })
     scope.onChange()
     const ready = results.filter(({ status }) => status === 'dispatched' || status === 'adopted').length
-    return { status: ready === results.length ? 'active' : ready ? 'partial_failure'
-      : results.some(({ state }) => state === 'starting' || state === 'needs_input') ? 'waiting_for_worker' : 'dispatch_failed',
+    const status = ready === results.length ? 'active' : ready ? 'partial_failure'
+      : results.some(({ state }) => state === 'starting' || state === 'needs_input') ? 'waiting_for_worker' : 'dispatch_failed'
+    if (!allRefused && status !== 'dispatch_failed' && scope.onDispatched) {
+      await Promise.resolve(scope.onDispatched({ sessionId: id, goal: input.goal })).catch(() => undefined)
+    }
+    return { status,
     sessionId: allRefused ? null : id, workers: results.map(({ agent: _agent, completionBaseline: _baseline, promptRefused: _refused, ...result }) => result) }
   }
 
