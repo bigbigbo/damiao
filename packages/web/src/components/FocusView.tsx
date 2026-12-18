@@ -35,6 +35,9 @@ const todoStates = { done: '已完成', faded: '已消融', dismissed: '已搁�
 
 function RelativeTime({ value, now }: { value: string; now: number }) {
   const date = new Date(value)
+  if (Number.isNaN(date.getTime())) {
+    return <span className={cn(muted, 'shrink-0 whitespace-nowrap tabular-nums')}>{value}</span>
+  }
   const minutes = Math.floor((now - date.getTime()) / 60_000)
   const today = new Date(now)
   const yesterday = new Date(now)
@@ -198,6 +201,12 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
   for (const { source } of feedItems) sources.set(source, (sources.get(source) ?? 0) + 1)
   const activeSource = selectedSource !== null && sources.has(selectedSource) ? selectedSource : null
   const visibleFeeds = activeSource === null ? feedItems : feedItems.filter(({ source }) => source === activeSource)
+
+  useEffect(() => {
+    if (selectedSource !== null && feeds.isSuccess && !sources.has(selectedSource)) {
+      setSelectedSource(null)
+    }
+  }, [selectedSource, feeds.isSuccess, feedItems])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
