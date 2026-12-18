@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -65,6 +66,11 @@ async function fixture(context: TestContext) {
         const [group, action, entity] = request.args
         const value = (flag: string) => request.args[request.args.indexOf(flag) + 1]!
         if (request.command === 'git') {
+          if (request.args.includes('--show-toplevel')) {
+            return reply(realGitStatus
+              ? execFileSync('git', [...request.args], { env: request.env, encoding: 'utf8' })
+              : `${action}\n`)
+          }
           if (request.args.includes('status')) {
             onGitStatus?.()
             if (!realGitStatus) return reply(dirty)
@@ -148,6 +154,11 @@ async function fixture(context: TestContext) {
         if (action === 'focus') return envelope({ type: 'focused' })
         if (group === 'workspace' && action === 'close') {
           workspaces.delete(entity!)
+          for (const paneId of panes.keys()) {
+            if (paneId.split(':')[0] !== entity) continue
+            panes.delete(paneId)
+            agents.delete(paneId)
+          }
           return envelope({ type: 'workspace_closed' })
         }
         if (group === 'worktree' && action === 'remove') {
@@ -428,7 +439,7 @@ test('chat cleanup and startup reconciliation preserve ownership boundaries', as
   await http(`${prefix}/focus`, 200, { target: paneId })
   assert.ok(rig.calls.some(({ args }) => args.join(' ') === `agent focus ${paneId}`))
   await cleanup.execute({ mode: 'stop', sessionId: result.sessionId })
-  assert.equal(rig.agents.size, 1, 'cancelling only affects the watch')
+  assert.equal(rig.agents.size, 1, 'cancelling preserves the worktree')
   rig.dirty(' M src.ts\n?? untracked.txt\n')
   const dirty = await cleanup.execute(clean) as HerdrCleanupResult
   assert.equal(dirty.status, 'dirty_worktree')
@@ -446,6 +457,7 @@ test('chat cleanup and startup reconciliation preserve ownership boundaries', as
 
   const gone = await dispatch.execute({ workers: [rig.spawn('gone')], goal: 'Close manually' }) as any
   await cleanup.execute({ mode: 'stop', sessionId: gone.sessionId })
+  await orch.withEndpoint(async () => {})
   rig.workspaces.clear()
   rig.agents.clear()
   rig.disconnect(true)
@@ -472,6 +484,258 @@ async function makeLinkedWorktree(rig: Awaited<ReturnType<typeof fixture>>) {
   return git
 }
 
+test('stop closes idle helpers and their tabs, but preserves worktrees, working agents and other active sessions', async (t) => {
+  const rig = await fixture(t)
+  const git = await makeLinkedWorktree(rig)
+  await writeFile(join(rig.checkout, 'tracked.txt'), 'Keep the changes')
+  const { orch, store, seed } = await rig.start()
+  const scope = await seed()
+  const dispatch = tool(orch, scope, 'herdr_dispatch')
+  const spawned = await dispatch.execute({ workers: [
+    rig.spawn('helper'), rig.spawn('busy'), rig.spawn('shared'),
+    rig.spawn('builder', 'task', { worktree: { repo: rig.repo, branch: 'cleanup-fixture' } }),
+  ], goal: 'Test stop cleanup' }) as { status: string; sessionId: string; workers: { paneId: string }[] }
+  assert.equal(spawned.status, 'active')
+  const [helper, busy, shared, builder] = spawned.workers.map(({ paneId }) => paneId.split(':')[0]!)
+  const tab = await dispatch.execute({ sessionId: spawned.sessionId, goal: 'Test stop cleanup',
+    workers: [rig.spawn('helper-tab', 'task', { tab: { workspaceId: helper, cwd: rig.repo } })],
+  }) as { status: string }
+  assert.equal(tab.status, 'active')
+  const watch = await dispatch.execute({ goal: 'A separate session in the shared workspace',
+    workers: [rig.spawn('shared-tab', 'task', { tab: { workspaceId: shared, cwd: rig.repo } })],
+  }) as { status: string; sessionId: string }
+  assert.equal(watch.status, 'active')
+  assert.notEqual(watch.sessionId, spawned.sessionId)
+  for (const agent of rig.agents.values()) if (agent.name !== 'busy') agent.agent_status = 'done'
+  assert.deepEqual(await tool(orch, scope, 'herdr_cleanup').execute({ mode: 'stop', sessionId: spawned.sessionId }),
+    { status: 'stopped', sessionId: spawned.sessionId })
+  await orch.withEndpoint(async () => {})
+
+  assert.deepEqual([...rig.workspaces.keys()].sort(), [busy, shared, builder].sort())
+  assert.equal(await readFile(join(rig.checkout, 'tracked.txt'), 'utf8'), 'Keep the changes')
+  assert.match(git('worktree', 'list', '--porcelain'), /branch refs\/heads\/cleanup-fixture/)
+  assert.ok(!rig.calls.some(({ args }) => args.includes('remove') || (args[0] === '-C' && args.includes('status'))))
+  assert.deepEqual(await Effect.runPromise(store.read((db) => db.prepare(
+    'SELECT agent_name, status FROM herdr_workers ORDER BY agent_name',
+  ).all())), [
+    { agent_name: 'builder', status: 'live' }, { agent_name: 'busy', status: 'live' },
+    { agent_name: 'helper', status: 'released' }, { agent_name: 'helper-tab', status: 'released' },
+    { agent_name: 'shared', status: 'live' }, { agent_name: 'shared-tab', status: 'live' },
+  ])
+})
+
+test('stop and explicit cleanup release missing worktrees without attempting Git removal', async (t) => {
+  for (const mode of ['stop', 'attached', 'detached'] as const) await t.test(mode, async (t) => {
+    const rig = await fixture(t)
+    const { orch, store, seed } = await rig.start()
+    const scope = await seed()
+    const spawned = await tool(orch, scope, 'herdr_dispatch').execute({
+      workers: [rig.spawn('ghost', 'task', { worktree: { repo: rig.repo, branch: 'ghost' } })], goal: 'Test missing checkout',
+    }) as { status: string; sessionId: string; workers: { paneId: string; workerId: string }[] }
+    assert.equal(spawned.status, 'active')
+    const { paneId, workerId } = spawned.workers[0]!
+    const workspaceId = paneId.split(':')[0]!
+    const agent = rig.agents.get(paneId)!
+    const cleanup = tool(orch, scope, 'herdr_cleanup')
+    const clean = (args: object) => cleanup.execute({ mode: 'release', workerId, ...args }) as Promise<HerdrCleanupResult>
+    const ledger = () => Effect.runPromise(store.read((db) => db.prepare('SELECT status FROM herdr_workers WHERE id = ?').pluck().get(workerId)))
+    await rm(rig.checkout, { recursive: true })
+    assert.equal((await clean({ dryRun: true })).status, 'agent_working')
+    agent.agent_status = 'done'
+    assert.equal((await clean({})).status, 'active_watch_exists')
+    if (mode !== 'stop') agent.agent_status = 'working'
+    assert.equal((await cleanup.execute({ mode: 'stop', workerId }) as { status: string }).status, 'stopped')
+    await orch.withEndpoint(async () => {})
+    if (mode !== 'stop') {
+      assert.equal(await ledger(), 'live')
+      assert.equal((await clean({})).status, 'agent_working')
+      agent.agent_status = 'done'
+      if (mode === 'detached') {
+        rig.workspaces.delete(workspaceId)
+        rig.agents.delete(paneId)
+      }
+      const preview = await clean({ dryRun: true })
+      assert.equal(preview.status, 'cleanable')
+      assert.match(preview.message, /目录已不存在/)
+      assert.equal(preview.confirmToken, undefined)
+      assert.equal(await ledger(), 'live')
+      assert.equal((await clean({ confirmToken: 'stale' })).status, 'invalid_confirmation')
+      if (mode === 'attached') {
+        let lists = 0
+        rig.onAgentList(() => { if (++lists === 2) mkdirSync(rig.checkout) })
+        assert.equal((await clean({})).status, 'unavailable', 'a reappearing checkout invalidates the ghost preflight')
+        assert.equal(await ledger(), 'live')
+        assert.ok(rig.workspaces.has(workspaceId))
+        await rm(rig.checkout, { recursive: true })
+      }
+      assert.equal((await clean({})).status, 'cleaned')
+    }
+    assert.equal(await ledger(), 'released')
+    assert.equal(rig.workspaces.has(workspaceId), false)
+    assert.equal(rig.calls.filter(({ args }) => args[0] === 'workspace' && args[1] === 'close').length, mode === 'detached' ? 0 : 1)
+    assert.ok(!rig.calls.some(({ args }) => args.includes('remove') || (args[0] === '-C' && args.includes('status'))))
+  })
+})
+
+test('non-ENOENT filesystem errors do not authorize workspace cleanup', async (t) => {
+  const rig = await fixture(t)
+  const { orch, store, seed } = await rig.start()
+  const scope = await seed()
+  const spawned = await tool(orch, scope, 'herdr_dispatch').execute({
+    workers: [rig.spawn('inaccessible', 'task', { worktree: { repo: rig.repo, branch: 'inaccessible' } })], goal: 'Test filesystem failure',
+  }) as { sessionId: string; workers: { paneId: string; workerId: string }[] }
+  const { paneId, workerId } = spawned.workers[0]!
+  const workspaceId = paneId.split(':')[0]!
+  const file = join(rig.repo, 'not-a-directory')
+  await writeFile(file, '')
+  const badPath = join(file, 'worktree')
+  await assert.rejects(realpath(badPath), { code: 'ENOTDIR' })
+  rig.workspaces.get(workspaceId)!.worktree!.checkout_path = badPath
+  await Effect.runPromise(store.write(({ db }) => db.prepare('UPDATE herdr_workers SET worktree_path = ? WHERE id = ?').run(badPath, workerId)))
+  rig.agents.get(paneId)!.agent_status = 'done'
+  const cleanup = tool(orch, scope, 'herdr_cleanup')
+  await cleanup.execute({ mode: 'stop', sessionId: spawned.sessionId })
+  await orch.withEndpoint(async () => {})
+  assert.equal((await cleanup.execute({ workerId, dryRun: true }) as HerdrCleanupResult).status, 'cleanup_failed')
+  assert.equal((await cleanup.execute({ workerId }) as HerdrCleanupResult).status, 'cleanup_failed')
+  assert.ok(rig.workspaces.has(workspaceId))
+  assert.equal(await Effect.runPromise(store.read((db) => db.prepare('SELECT status FROM herdr_workers WHERE id = ?').pluck().get(workerId))), 'live')
+})
+
+test('dangling worktree symlinks are preserved by stop, delivery and explicit release', async (t) => {
+  for (const mode of ['stop', 'deliver_final'] as const) await t.test(mode, async (t) => {
+    const rig = await fixture(t)
+    rig.fast.add('linked')
+    const input = {
+      workers: [rig.spawn('linked', 'task', { worktree: { repo: rig.repo, branch: 'linked' } })], goal: 'Preserve an unresolved checkout',
+    }
+    const replaceCheckout = async () => {
+      await rm(rig.checkout, { recursive: true })
+      await symlink(join(rig.root, 'missing-target'), rig.checkout)
+      assert.equal((await lstat(rig.checkout)).isSymbolicLink(), true)
+      await assert.rejects(realpath(rig.checkout), { code: 'ENOENT' })
+    }
+    let spawned!: { status: string; sessionId: string; workers: { paneId: string; workerId: string }[] }
+    let delivered = false
+    const { http, orch, store, seed } = await rig.start(mode === 'stop' ? undefined : (request) => Effect.promise(async (signal) => {
+      const invoke = (name: string, args: object) => request.tools.find((item) => item.name === name)!.execute(args, signal)
+      if (request.coordinationPrompt) {
+        assert.equal((await invoke('deliver_final', { message: 'Task delivered' }) as { status: string }).status, 'delivered')
+        delivered = true
+      } else {
+        spawned = await invoke('herdr_dispatch', input) as typeof spawned
+        assert.equal(spawned.status, 'active')
+        await replaceCheckout()
+      }
+      return 'Dispatched'
+    }), mode === 'deliver_final')
+    if (mode === 'stop') {
+      const scope = await seed()
+      spawned = await tool(orch, scope, 'herdr_dispatch').execute(input) as typeof spawned
+      assert.equal(spawned.status, 'active')
+      await replaceCheckout()
+      assert.deepEqual(await tool(orch, scope, 'herdr_cleanup').execute({ mode: 'stop', sessionId: spawned.sessionId }),
+        { status: 'stopped', sessionId: spawned.sessionId })
+    } else {
+      await http('/messages', 201, { content: 'Dispatch a worktree', clientRequestId: randomUUID(), expectedVersion: 0 })
+      await waitUntil(() => delivered)
+    }
+    await orch.withEndpoint(async () => {})
+
+    const { paneId, workerId } = spawned.workers[0]!
+    const cleanup = tool(orch, await seed(), 'herdr_cleanup')
+    for (const dryRun of [true, false]) {
+      assert.equal((await cleanup.execute({ mode: 'release', workerId, dryRun }) as HerdrCleanupResult).status, 'cleanup_failed')
+    }
+    assert.ok(rig.workspaces.has(paneId.split(':')[0]!))
+    assert.ok(!rig.calls.some(({ args }) => args.includes('remove') || (args[0] === 'workspace' && args[1] === 'close')))
+    assert.equal(await Effect.runPromise(store.read((db) => db.prepare('SELECT status FROM herdr_workers WHERE id = ?').pluck().get(workerId))), 'live')
+  })
+})
+
+test('release rejects an ignored checkout nested in a parent Git repository when its own Git metadata is missing or invalid', async (t) => {
+  const rig = await fixture(t)
+  const git = (...args: string[]) => execFileSync('git', ['-C', rig.root, ...args], { encoding: 'utf8' })
+  git('init', '--quiet')
+  await writeFile(join(rig.root, '.git', 'info', 'exclude'), '/agent/\n/checkout/\n/repo/\n')
+  const note = join(rig.checkout, 'keep.txt')
+  await writeFile(note, 'Only in the checkout')
+  assert.equal(git('-C', rig.checkout, 'status', '--porcelain=v1'), '', 'the ignored checkout does not dirty the parent repo')
+  rig.useRealGitStatus()
+
+  const { orch, seed } = await rig.start()
+  const scope = await seed()
+  const spawned = await tool(orch, scope, 'herdr_dispatch').execute({
+    workers: [rig.spawn('nested', 'task', { worktree: { repo: rig.repo, branch: 'nested' } })], goal: 'Preserve an unverified checkout',
+  }) as { status: string; sessionId: string; workers: { paneId: string; workerId: string }[] }
+  assert.equal(spawned.status, 'active')
+  const { paneId, workerId } = spawned.workers[0]!
+  const cleanup = tool(orch, scope, 'herdr_cleanup')
+  rig.agents.get(paneId)!.agent_status = 'done'
+  await cleanup.execute({ mode: 'stop', sessionId: spawned.sessionId })
+  for (const malformed of [false, true]) {
+    if (malformed) await writeFile(join(rig.checkout, '.git'), 'invalid gitfile\n')
+    assert.equal((await cleanup.execute({ workerId, dryRun: true }) as HerdrCleanupResult).status, 'cleanup_failed')
+    assert.equal((await cleanup.execute({ workerId }) as HerdrCleanupResult).status, 'cleanup_failed')
+  }
+  assert.ok(rig.workspaces.has(paneId.split(':')[0]!))
+  assert.ok(!rig.calls.some(({ args }) => args.includes('remove') || args.includes('--porcelain=v1')))
+  assert.equal(await readFile(note, 'utf8'), 'Only in the checkout')
+})
+
+test('main chat can preview and release idle side-chat workspaces without changing side-chat or stop isolation', async (t) => {
+  const rig = await fixture(t)
+  const { orch, store, seed } = await rig.start()
+  const main = await seed()
+  const side = await seed('owner-thread' as ThreadId)
+  const other = await seed('borrower-thread' as ThreadId)
+  const dispatch = (scope: TestScope, worker: ReturnType<typeof rig.spawn>) =>
+    tool(orch, scope, 'herdr_dispatch').execute({ workers: [worker], goal: 'Test scope' }) as Promise<{
+      status: string; sessionId: string; workers: { paneId: string; workerId: string }[]
+    }>
+  const owned = await dispatch(side, rig.spawn('side-owner'))
+  const mainOwned = await dispatch(main, rig.spawn('main-owner'))
+  const { paneId, workerId } = owned.workers[0]!
+  const workspaceId = paneId.split(':')[0]!
+  const clean = (scope: TestScope, args: object) => tool(orch, scope, 'herdr_cleanup').execute(args)
+  const release = (scope: TestScope, args: object = { workerId }) =>
+    clean(scope, { mode: 'release', ...args }) as Promise<HerdrCleanupResult>
+  const preview = (scope: TestScope) =>
+    clean(scope, { dryRun: true }) as Promise<{ status: string; workspaces: (HerdrCleanupResult & { workerId: string })[] }>
+  assert.deepEqual((await preview(side)).workspaces.map((row) => row.workerId), [workerId])
+  assert.deepEqual((await preview(other)).workspaces, [])
+  assert.equal((await release(main, { workspaceId, dryRun: true })).status, 'agent_working')
+  assert.equal((await release(main)).status, 'agent_working')
+  for (const [scope, target] of [[side, mainOwned.workers[0]!.workerId], [other, workerId]] as const) {
+    assert.equal((await release(scope, { workerId: target, dryRun: true })).status, 'not_owned')
+    assert.equal((await release(scope, { workerId: target })).status, 'not_owned')
+  }
+  assert.deepEqual(await clean(main, { mode: 'stop', sessionId: owned.sessionId }), { status: 'not_found', sessions: [] })
+
+  // An idle owner can still share this workspace with another active session.
+  const borrower = await dispatch(other, rig.spawn('borrower', 'task', { tab: { workspaceId, cwd: rig.repo } }))
+  assert.equal(borrower.status, 'active')
+  rig.agents.get(paneId)!.agent_status = 'done'
+  rig.agents.get(borrower.workers[0]!.paneId)!.agent_status = 'done'
+  await clean(side, { mode: 'stop', sessionId: owned.sessionId })
+  await orch.withEndpoint(async () => {})
+  assert.ok(rig.workspaces.has(workspaceId))
+  assert.equal((await release(side)).status, 'not_owned')
+  assert.equal((await release(main, { workspaceId, dryRun: true })).status, 'active_watch_exists')
+  assert.equal((await release(main)).status, 'active_watch_exists')
+  await clean(other, { mode: 'stop', sessionId: borrower.sessionId })
+  const previews = (await preview(main)).workspaces.map(({ workerId, status }) => ({ workerId, status }))
+  assert.deepEqual(previews, [{ workerId, status: 'cleanable' }, { workerId: mainOwned.workers[0]!.workerId, status: 'agent_working' }])
+  assert.ok(rig.workspaces.has(workspaceId), 'preview does not close the workspace')
+  assert.equal((await release(main, { workspaceId })).status, 'cleaned')
+  assert.equal(rig.workspaces.has(workspaceId), false)
+  assert.deepEqual(await Effect.runPromise(store.read((db) => db.prepare(
+    'SELECT agent_name, status FROM herdr_workers ORDER BY agent_name',
+  ).all())), [
+    { agent_name: 'borrower', status: 'released' }, { agent_name: 'main-owner', status: 'live' }, { agent_name: 'side-owner', status: 'released' },
+  ])
+})
+
 test('dirty worktree cleanup requires a fresh same-chat user turn and consumes the token before force removal', async (t) => {
   const rig = await fixture(t)
   const git = await makeLinkedWorktree(rig)
@@ -482,7 +746,8 @@ test('dirty worktree cleanup requires a fresh same-chat user turn and consumes t
   const { orch, store, seed } = await rig.start()
   const older = await seed()
   const scope = await seed(null, 'Clean up this worktree')
-  const dispatch = tool(orch, scope, 'herdr_dispatch')
+  const side = await seed('worktree-owner' as ThreadId)
+  const dispatch = tool(orch, side, 'herdr_dispatch')
   const spawned = await dispatch.execute({ workers: [
     rig.spawn('dirty', 'task', { worktree: { repo: rig.repo, branch: 'cleanup-fixture' } }),
     rig.spawn('other'),
@@ -498,7 +763,8 @@ test('dirty worktree cleanup requires a fresh same-chat user turn and consumes t
   const input = { workerId: target.workerId }
   const clean = (origin = scope, args: object = input) =>
     tool(orch, origin, 'herdr_cleanup').execute(args) as Promise<HerdrCleanupResult>
-  await clean(scope, { mode: 'stop', sessionId: spawned.sessionId })
+  await clean(side, { mode: 'stop', sessionId: spawned.sessionId })
+  await orch.withEndpoint(async () => {})
   for (const { paneId } of [...spawned.workers, tab]) rig.agents.get(paneId)!.agent_status = 'done'
   rig.workspaces.delete(workspaceId)
   const preview = await clean(scope, { ...input, dryRun: true })
@@ -506,6 +772,10 @@ test('dirty worktree cleanup requires a fresh same-chat user turn and consumes t
   assert.equal(preview.confirmToken, undefined)
   let previewTime = Date.now()
   t.mock.method(Date, 'now', () => previewTime)
+  const sideProposal = await clean(side)
+  assert.equal(sideProposal.status, 'dirty_worktree')
+  assert.ok(sideProposal.confirmToken)
+  assert.equal((await clean(await seed(null, 'Confirm from main'), { ...input, confirmToken: sideProposal.confirmToken })).status, 'invalid_confirmation')
   const proposal = await clean()
   assert.equal(proposal.status, 'dirty_worktree')
   assert.deepEqual(proposal.dirtyFiles, [' M tracked.txt', '?? untracked.txt'])
@@ -515,7 +785,7 @@ test('dirty worktree cleanup requires a fresh same-chat user turn and consumes t
   const args = { ...input, confirmToken: proposal.confirmToken }
   assert.equal((await clean(scope, args)).status, 'invalid_confirmation')
   assert.equal((await clean(older, args)).status, 'invalid_confirmation')
-  assert.equal((await clean(await seed('side' as ThreadId, 'Confirm'), args)).status, 'invalid_confirmation')
+  assert.equal((await clean(await seed(side.threadId, 'Confirm'), args)).status, 'invalid_confirmation')
   const next = await seed(null, 'Confirm deletion')
   assert.equal((await clean(next, { ...args, workerId: other.workerId })).status, 'invalid_confirmation')
   for (const options of [{ dryRun: true }, { mode: 'stop' }]) {
@@ -789,18 +1059,22 @@ test('ready Herdr dispatch is absent from scheduled queries and memory consolida
   }
 })
 
-test('the live Brain yields to foreground chat, resumes startup and delivers via the same coordinator', async (t) => {
+test('the live Brain resumes startup and delivers, releasing the helper but retaining the worktree', async (t) => {
   const rig = await fixture(t)
+  const git = await makeLinkedWorktree(rig)
+  await writeFile(join(rig.checkout, 'tracked.txt'), 'Review after delivery')
   const initialScreen = '> 1. Continue\n  2. Stop'
   rig.setScreen(initialScreen)
   rig.blocked.add('startup')
   rig.reportBlockedAgent.add('startup')
+  rig.fast.add('builder')
+  const startup = () => [...rig.agents.values()].find(({ name }) => name === 'startup')!
   let firstInput = false
   let activated = false
   let reported = false
   let attempts = 0
   let runId = ''
-  const { http, store } = await rig.start((request) => Effect.promise(async (signal) => {
+  const { http, orch, store } = await rig.start((request) => Effect.promise(async (signal) => {
     if (request.coordinationPrompt) {
       const attempt = ++attempts
       const invoke = (name: string, input: object) => request.tools.find((tool) => tool.name === name)!.execute(input, signal)
@@ -815,7 +1089,7 @@ test('the live Brain yields to foreground chat, resumes startup and delivers via
         assert.match(request.coordinationPrompt.prompt, /本轮调整目标/)
         assert.match(JSON.stringify(await answer()), /可能已经送达/)
         rig.setScreen('可以接收任务')
-        rig.agents.values().next().value!.agent_status = 'idle'
+        startup().agent_status = 'idle'
         assert.deepEqual(await invoke('prompt_worker', { worker: 'startup' }), { status: 'working' })
         activated = true
       } else if (request.coordinationPrompt.prompt.includes('"type":"completed"')) {
@@ -831,9 +1105,10 @@ test('the live Brain yields to foreground chat, resumes startup and delivers via
       return '收到。'
     }
     const result = await request.tools.find(({ name }) => name === 'herdr_dispatch')!.execute({
-      workers: [rig.spawn('startup')], goal: '派工目标',
+      workers: [rig.spawn('startup'), rig.spawn('builder', 'task', { worktree: { repo: rig.repo, branch: 'cleanup-fixture' } })],
+      goal: '派工目标',
     }) as { sessionId: string; status: string }
-    assert.equal(result.status, 'waiting_for_worker')
+    assert.equal(result.status, 'partial_failure')
     runId = result.sessionId
     return '已派出。'
   }), true)
@@ -841,15 +1116,25 @@ test('the live Brain yields to foreground chat, resumes startup and delivers via
   await waitUntil(() => firstInput)
   await http('/messages', 201, { content: '最新用户补充', clientRequestId: randomUUID(), expectedVersion: 0 })
   await waitUntil(() => activated)
-  const agent = rig.agents.values().next().value!
+  const agent = startup()
   agent.agent_status = 'done'
   agent.completion_seq = 2
   await waitUntil(() => reported && Effect.runSync(store.read((db) =>
     db.prepare('SELECT status FROM herdr_sessions WHERE id = ?').pluck().get(runId))) === 'delivered')
-  agent.agent_status = 'blocked'
+  await orch.withEndpoint(async () => {})
+  assert.equal(rig.workspaces.has(agent.pane_id.split(':')[0]!), false)
+  assert.equal(await readFile(join(rig.checkout, 'tracked.txt'), 'utf8'), 'Review after delivery')
+  assert.match(git('worktree', 'list', '--porcelain'), /branch refs\/heads\/cleanup-fixture/)
+  assert.deepEqual(await Effect.runPromise(store.read((db) => db.prepare(
+    'SELECT agent_name, status FROM herdr_workers ORDER BY agent_name',
+  ).all())), [{ agent_name: 'builder', status: 'live' }, { agent_name: 'startup', status: 'released' }])
+  assert.ok(!rig.calls.some(({ args }) => args.includes('remove')))
+  const builder = [...rig.agents.values()].find(({ name }) => name === 'builder')!
+  assert.ok(rig.workspaces.has(builder.pane_id.split(':')[0]!))
+  builder.agent_status = 'blocked'
   const observer = new HerdrObserver(store, rig.gateway, () => true)
   const ended = await Effect.runPromise(store.read((db) => {
-    const id = db.prepare('SELECT id FROM herdr_workers WHERE session_id = ?').pluck().get(runId) as string
+    const id = db.prepare("SELECT id FROM herdr_workers WHERE session_id = ? AND agent_name = 'builder'").pluck().get(runId) as string
     return getSessionWorker(db, id)!
   }))
   const countEvents = () => Effect.runPromise(store.read((db) => db.prepare('SELECT count(*) FROM herdr_events').pluck().get()))
@@ -1054,6 +1339,7 @@ test('background launch inherits only scoped frontend flags and exact nonnegativ
   await assert.rejects(spawn('from-background', ['--auto-approve']), /未明确授权/)
   assert.ok(!r.calls.some(({ args }) => args[1] === 'start' && args[2] === 'from-background'))
   await tool(orch, scope, 'herdr_cleanup').execute({ mode: 'stop', sessionId: front.sessionId })
+  await orch.withEndpoint(async () => {})
   r.agents.get(front.workers[0].paneId)!.agent_status = 'idle'
   const moved = await tool(orch, await seed(), 'herdr_dispatch').execute({
     workers: [{ mode: 'prompt', name: 'front', prompt: 'New direction' }], goal: 'New session',

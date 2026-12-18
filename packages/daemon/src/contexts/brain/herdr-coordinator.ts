@@ -99,7 +99,7 @@ type CoordinatorOptions = {
   runInBackground(attempt: (signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void>
   infer(request: InferenceRequest, signal: AbortSignal): Promise<unknown>
   syncMessage(message: Message): Promise<unknown>
-  orchestration: Pick<HerdrOrchestration, 'spawnForCoordination'>
+  orchestration: Pick<HerdrOrchestration, 'spawnForCoordination' | 'releaseEphemeralSessionWorkspaces'>
 }
 
 export class HerdrCoordinator {
@@ -547,6 +547,7 @@ export class HerdrCoordinator {
             return reply
           })
           posted.push(delivery)
+          this.options.orchestration.releaseEphemeralSessionWorkspaces(session.id)
           return { status: 'delivered', messageId: delivery.id }
         }),
     ]

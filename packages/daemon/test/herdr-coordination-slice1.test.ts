@@ -810,6 +810,35 @@ test('deliver_final rechecks every unfinished phase and commits one sanitized re
     ['完成\nkey=value token=[REDACTED]'])
 })
 
+test('deliver_final returns and synchronizes even when best-effort workspace close is pending and then fails', { timeout: 5000 }, async (t) => {
+  const r = await rig(t)
+  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET owns_workspace = 1, workspace_id = 'w1'"))
+  await observeCompletion(r)
+  let markCloseStarted!: () => void
+  let failClose!: () => void
+  const closeStarted = new Promise<void>((resolve) => { markCloseStarted = resolve })
+  const pendingClose = new Promise<void>((resolve) => { failClose = resolve })
+  t.after(() => failClose())
+  t.mock.method(r.gateway, 'listWorkspaces', async () => [{ id: 'w1', label: 'Damiao worker', status: 'done', checkoutPath: null }])
+  t.mock.method(r.gateway, 'closeWorkspace', async (id: string) => {
+    assert.equal(id, 'w1')
+    markCloseStarted()
+    await pendingClose
+    throw new Error('fixture workspace close failure')
+  })
+  let delivered: unknown
+  await r.coordinator(async (request) => {
+    delivered = await r.apply(request, 'deliver_final', { message: '交付完成。' })
+  }).run('session')
+  await closeStarted
+  assert.match(JSON.stringify(delivered), /"status":"delivered"/)
+  assert.deepEqual(r.synchronized, ['交付完成。'])
+  failClose()
+  await r.orchestration.withEndpoint(async () => {})
+  assert.equal(await r.read((db) => db.prepare('SELECT status FROM herdr_sessions').pluck().get()), 'delivered')
+  assert.equal((await r.row()).status, 'live', 'failed close leaves the ledger available for retry')
+})
+
 test('spawn_worker enforces physical roots, quota, explicit permissions, trust and a fenced replacement', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] })
   const r = await rig(t)
