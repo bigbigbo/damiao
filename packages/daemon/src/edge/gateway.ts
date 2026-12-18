@@ -330,6 +330,11 @@ export function createGateway(
     const input = yield* jsonBody(context, Command)
     return yield* Conversation.use((service) => service.closeSideChat(id, input))
   }))))
+  app.post('/threads/:id/reopen', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
+    const id = yield* threadId(context.req.param('id'))
+    const input = yield* jsonBody(context, Command)
+    return yield* Conversation.use((service) => service.reopenSideChat(id, input))
+  }))))
   app.post('/threads/:id/messages', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
     const id = yield* threadId(context.req.param('id'))
     const input = yield* jsonBody(context, CreateMessage)

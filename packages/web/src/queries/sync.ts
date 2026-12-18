@@ -129,6 +129,17 @@ function sortArchivedThreadsByUpdatedAt(threads: ReadonlyArray<Thread>): Readonl
   )
 }
 
+export function filterArchivedThreads(threads: readonly Thread[], open: readonly Thread[] = []): readonly Thread[] {
+  const openVersions = new Map(open.map(({ id, version }) => [id, version]))
+  return threads.filter(({ id, status, version }) => status === 'closed' && version > (openVersions.get(id) ?? -1))
+}
+
+function applyOpenThreadSnapshot(queryClient: QueryClient, threads: readonly Thread[]) {
+  const open = sortThreadsByUpdatedAt(threads)
+  queryClient.setQueryData<readonly Thread[]>(queryKeys.threads, open)
+  queryClient.setQueryData<readonly Thread[]>(queryKeys.archivedThreads, (prev) => prev && filterArchivedThreads(prev, open))
+}
+
 export function upsertThread(queryClient: QueryClient, thread: Thread): void {
   queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, (prev = []) => {
     if (prev.some((item) => item.id === thread.id && item.version >= thread.version)) return prev
@@ -163,44 +174,60 @@ export function applyRenamedThread(
   })
 }
 
-export function applyClosedThread(
+export function getCachedThread(queryClient: QueryClient, id: ThreadId): Thread | undefined {
+  const open = queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.threads)?.find((item) => item.id === id)
+  const archived = queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.archivedThreads)?.find((item) => item.id === id)
+  const detail = queryClient.getQueryData<InfiniteData<ThreadPage>>(queryKeys.thread(id))?.pages[0]?.thread
+  return [open, archived, detail].reduce<Thread | undefined>(
+    (latest, thread) => thread && (!latest || thread.version > latest.version) ? thread : latest, undefined,
+  )
+}
+
+function applyThreadStatus(
   queryClient: QueryClient,
   id: ThreadId,
+  status: Thread['status'],
   version: number,
   updatedAt: string,
-  closedThread?: Thread,
+  committed?: Thread,
 ): void {
-  const existingOpen = queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.threads)?.find((item) => item.id === id)
-  const key = queryKeys.thread(id)
-  const existingDetail = queryClient.getQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(key)?.pages[0]?.thread
-  const source = closedThread ?? existingOpen ?? existingDetail
-  const archived: Thread | null = source
-    ? { ...source, status: 'closed', version: Math.max(source.version, version), updatedAt }
-    : null
+  const cached = getCachedThread(queryClient, id)
+  // An HTTP response can arrive after a newer SSE transition (and vice versa).
+  if (cached && cached.version > version && cached.status !== status) return
+  const thread = cached && cached.version > version ? cached
+    : committed ?? (cached && { ...cached, status, version, updatedAt })
+  const detailKey = queryKeys.thread(id)
+  const openKey = queryKeys.threads
+  const archivedKey = queryKeys.archivedThreads
+  const from = status === 'open' ? archivedKey : openKey
+  const to = status === 'open' ? openKey : archivedKey
 
-  void queryClient.cancelQueries({ queryKey: queryKeys.threads })
-  queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, (prev) => prev?.filter((item) => item.id !== id))
-  void queryClient.invalidateQueries({ queryKey: queryKeys.threads })
-
-  void queryClient.cancelQueries({ queryKey: queryKeys.archivedThreads })
-  if (archived) {
-    queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.archivedThreads, (prev) => {
-      const current = prev ?? []
-      const existing = current.find((item) => item.id === id)
-      if (existing && existing.version >= archived.version) return current
-      return sortArchivedThreadsByUpdatedAt([...current.filter((item) => item.id !== id), archived])
-    })
+  for (const queryKey of [from, to, detailKey]) void queryClient.cancelQueries({ queryKey })
+  queryClient.setQueryData<ReadonlyArray<Thread>>(from, (prev) => prev?.filter((item) => item.id !== id))
+  if (thread) {
+    const sort = status === 'open' ? sortThreadsByUpdatedAt : sortArchivedThreadsByUpdatedAt
+    queryClient.setQueryData<ReadonlyArray<Thread>>(to, (prev = []) =>
+      sort([...prev.filter((item) => item.id !== id), thread]),
+    )
+    queryClient.setQueryData<InfiniteData<ThreadPage>>(detailKey, (prev) => prev && ({
+      ...prev, pages: prev.pages.map((page) => ({ ...page, thread })),
+    }))
   }
-  void queryClient.invalidateQueries({ queryKey: queryKeys.archivedThreads })
+  for (const queryKey of [from, to, detailKey, queryKeys.conversationSearch]) {
+    void queryClient.invalidateQueries({ queryKey })
+  }
+}
 
-  void queryClient.cancelQueries({ queryKey: key })
-  queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(key, (prev) => prev && ({
-    ...prev,
-    pages: prev.pages.map((page) => ({
-      ...page, thread: { ...page.thread, status: 'closed', version: Math.max(page.thread.version, version), updatedAt },
-    })),
-  }))
-  void queryClient.invalidateQueries({ queryKey: key })
+export function applyClosedThread(
+  queryClient: QueryClient, id: ThreadId, version: number, updatedAt: string, closedThread?: Thread,
+): void {
+  applyThreadStatus(queryClient, id, 'closed', version, updatedAt, closedThread)
+}
+
+export function applyReopenedThread(
+  queryClient: QueryClient, id: ThreadId, version: number, updatedAt: string, reopenedThread?: Thread,
+): void {
+  applyThreadStatus(queryClient, id, 'open', version, updatedAt, reopenedThread)
 }
 
 export function applyBootstrapSnapshot(
@@ -232,9 +259,7 @@ export function applyBootstrapSnapshot(
   )
   queryClient.setQueryData<Record<string, MessageReadReceipt>>(queryKeys.readReceipts, initialReceipts)
 
-  if (snapshot.threads) {
-    queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, sortThreadsByUpdatedAt(snapshot.threads))
-  }
+  if (snapshot.threads) applyOpenThreadSnapshot(queryClient, snapshot.threads)
 
   if (activeThreadId !== null) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.thread(activeThreadId) })
@@ -429,8 +454,8 @@ export async function refreshWorkspaceMeta(
         ? prev.activeBrainMessages
         : snapshot.activeBrainMessages,
     }))
-    if (snapshot.threads) {
-      queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, sortThreadsByUpdatedAt(snapshot.threads))
+    if (snapshot.threads && (!previous || previous.cursorSeq <= snapshot.cursorSeq)) {
+      applyOpenThreadSnapshot(queryClient, snapshot.threads)
     }
     if (snapshot.readReceipts && snapshot.readReceipts.length > 0) {
       upsertReadReceipts(queryClient, snapshot.readReceipts)
@@ -697,6 +722,11 @@ export async function applySseEvent(
 
   if (event.type === 'thread.closed') {
     applyClosedThread(queryClient, ThreadId.make(event.entityId), event.version, event.createdAt)
+    return
+  }
+
+  if (event.type === 'thread.reopened') {
+    applyReopenedThread(queryClient, ThreadId.make(event.entityId), event.version, event.createdAt)
     return
   }
 

@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { defaultAssistantName, maxThreadTitleLength, type Bootstrap, type LiveActivitySnapshot, type Thread, type ThreadId } from '@damiao/contracts'
-import { AppWindow, CalendarClock, ChevronDown, ChevronRight, Library, ListTodo, MessageSquare, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings, Sun, X } from 'lucide-react'
-import { useEffect, useState, type FormEvent } from 'react'
+import { AppWindow, CalendarClock, Library, ListTodo, MessageSquare, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings, Sun, X } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
 import { useInlineRename } from '../hooks/useInlineRename.js'
 import { threadConversation } from '../services/conversationStorage.js'
 import type { UnreadCounts } from '../services/conversationUnread.js'
@@ -139,7 +139,6 @@ export interface SidebarProps {
   readonly openScheduleCount?: number
   readonly hasScheduleAttention?: boolean
   readonly threads?: ReadonlyArray<Thread>
-  readonly archivedThreads?: ReadonlyArray<Thread>
   readonly miniApps: Bootstrap['enabledMiniApps']
   readonly connectionTone: StatusDotTone
   readonly connectionLabel: string
@@ -172,7 +171,6 @@ export function Sidebar({
   openScheduleCount,
   hasScheduleAttention = false,
   threads = [],
-  archivedThreads = [],
   miniApps,
   connectionTone,
   connectionLabel,
@@ -191,18 +189,6 @@ export function Sidebar({
   const [creatingSideChat, setCreatingSideChat] = useState(false)
   const [sideChatTitle, setSideChatTitle] = useState('')
   const [submittingSideChat, setSubmittingSideChat] = useState(false)
-  const activeArchivedId = layoutState === 'focusedThread'
-    && activeThreadId !== null
-    && archivedThreads.some((thread) => thread.id === activeThreadId)
-    ? activeThreadId
-    : null
-  const [archivedExpanded, setArchivedExpanded] = useState(() => activeArchivedId !== null)
-  const archivedListId = mobile ? 'sidebar-archived-list-mobile' : 'sidebar-archived-list'
-  useEffect(() => {
-    if (activeArchivedId !== null) {
-      setArchivedExpanded(true)
-    }
-  }, [activeArchivedId])
   const { mode, cycleMode } = useTheme()
   const ThemeIcon = themeIcons[mode]
   const themeLabel = THEME_MODE_LABELS[mode]
@@ -428,61 +414,6 @@ export function Sidebar({
             </div>
           )}
 
-          {!collapsed && archivedThreads.length > 0 ? (
-            <div data-testid="sidebar-archived-section" className="mt-0.5 flex flex-col gap-0.5">
-              <button
-                type="button"
-                data-testid="sidebar-archived-toggle"
-                aria-expanded={archivedExpanded}
-                aria-controls={archivedExpanded ? archivedListId : undefined}
-                onClick={() => setArchivedExpanded((prev) => !prev)}
-                className="flex w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-[var(--damiao-text-muted)] transition-colors hover:text-[var(--damiao-text-secondary)]"
-              >
-                {archivedExpanded
-                  ? <ChevronDown className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                  : <ChevronRight className="size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
-                <span className="truncate">已归档 ({archivedThreads.length})</span>
-              </button>
-              {archivedExpanded ? (
-                <div
-                  id={archivedListId}
-                  data-testid="sidebar-archived-list"
-                  className="flex max-h-40 flex-col gap-0.5 overflow-y-auto"
-                >
-                  {archivedThreads.map((thread) => {
-                    const displayTitle = thread.title?.trim() || '新旁聊'
-                    const selected = layoutState === 'focusedThread' && activeThreadId === thread.id
-                    return (
-                      <button
-                        key={thread.id}
-                        type="button"
-                        data-testid={`sidebar-archived-thread-${thread.id}`}
-                        data-selected={selected ? 'true' : undefined}
-                        onClick={() => onSelectThread?.(thread.id)}
-                        title={displayTitle}
-                        className={cn(
-                          'flex w-full cursor-pointer items-center rounded-xl px-2.5 py-1 text-[11.5px] transition-colors',
-                          selected
-                            ? selectedEntry
-                            : 'text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-secondary)]',
-                        )}
-                      >
-                        <span className="min-w-0 flex-1 truncate text-left">{displayTitle}</span>
-                      </button>
-                    )
-                  })}
-                  {archivedThreads.length >= 100 ? (
-                    <div
-                      data-testid="sidebar-archived-cap-hint"
-                      className="px-2.5 py-1 text-[10.5px] text-[var(--damiao-text-muted)]/80"
-                    >
-                      仅显示最近 100 条
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
         </div>
 
         <div role="group" aria-label="我的应用" className={cn('flex flex-col gap-1', collapsed && miniApps.length > 0 && 'border-t border-[var(--damiao-border-hairline)] pt-2')}>

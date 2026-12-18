@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/r
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { JSDOM } from 'jsdom'
 import { queryKeys } from '../src/queries/keys.js'
-import { applyClosedThread, applySseEvent } from '../src/queries/sync.js'
+import { applyBootstrapSnapshot, applyClosedThread, applyReopenedThread, applySseEvent, refreshWorkspaceMeta } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { threadConversation } from '../src/services/conversationStorage.js'
 
@@ -71,15 +71,24 @@ function mountDom() {
   }
 }
 
-test('applyClosedThread and SSE thread.closed synchronize open and archived thread caches', async () => {
+test('close and reopen synchronize both lists and preserve cached detail pages across SSE and HTTP races', async () => {
   const queryClient = new QueryClient()
-  const api = createApiClient({ getToken: () => 'test-token', fetchImpl: () => assert.fail('no fetch expected') })
+  const bootstrap: Bootstrap = {
+    messages: [], nextBefore: null, cursorSeq: EventSeq.make(10),
+    lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+    brief: [], pendingDecisions: [], enabledMiniApps: [], threads: [],
+  }
+  const api = createApiClient({ getToken: () => 'test-token', fetchImpl: async (url) => {
+    assert.match(String(url), /\/bootstrap\?/)
+    return Response.json(bootstrap)
+  } })
+  applyBootstrapSnapshot(queryClient, bootstrap)
   const pageA: ThreadPage = { thread: threadA, messages: [latestSideAMsg], nextBefore: null, readReceipts: [] }
   queryClient.setQueryData(queryKeys.threads, [threadA, threadB])
   queryClient.setQueryData(queryKeys.archivedThreads, [])
-  queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(
-    queryKeys.thread(sideA), { pages: [pageA], pageParams: [undefined] },
-  )
+  const detail = () => queryClient.getQueryData<InfiniteData<ThreadPage>>(queryKeys.thread(sideA))!
+  const olderPage = { ...pageA, messages: [olderSideAMsg] }
+  queryClient.setQueryData(queryKeys.thread(sideA), { pages: [pageA, olderPage], pageParams: [undefined, latestSideAMsg.seq] })
 
   applyClosedThread(queryClient, sideA, 3, '2026-12-02T03:00:00.000Z')
   assert.deepEqual(queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.threads)?.map(({ id }) => id), [sideB])
@@ -105,9 +114,50 @@ test('applyClosedThread and SSE thread.closed synchronize open and archived thre
     queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.archivedThreads)?.map(({ id }) => id),
     [sideB, sideA],
   )
+
+  const reopened: Thread = { ...threadA, version: 4, updatedAt: '2026-12-02T05:00:00.000Z' }
+  await applySseEvent(queryClient, api, {
+    seq: EventSeq.make(11), type: 'thread.reopened', entityId: sideA,
+    version: reopened.version, createdAt: reopened.updatedAt, summary: {},
+  })
+  applyClosedThread(queryClient, sideA, 3, '2026-12-02T03:00:00.000Z')
+  assert.deepEqual(queryClient.getQueryData(queryKeys.threads), [reopened])
+  assert.deepEqual(detail().pages, [{ ...pageA, thread: reopened }, { ...olderPage, thread: reopened }])
+  assert.deepEqual(detail().pageParams, [undefined, latestSideAMsg.seq])
+  assert.deepEqual(queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.archivedThreads)?.map(({ id }) => id), [sideB])
+  await refreshWorkspaceMeta(queryClient, api)
+  assert.deepEqual(queryClient.getQueryData(queryKeys.threads), [reopened])
+
+  applyClosedThread(queryClient, sideA, 5, '2026-12-02T06:00:00.000Z')
+  applyReopenedThread(queryClient, sideA, reopened.version, reopened.updatedAt, reopened)
+  assert.deepEqual(queryClient.getQueryData(queryKeys.threads), [])
+  assert.deepEqual(detail().pages.map(({ thread }) => [thread.status, thread.version]), [['closed', 5], ['closed', 5]])
 })
 
-test('side chat archive requires confirmation, handles failures/retry with freshest version, collapses archived list subtly, and opens archived threads read-only', async (context) => {
+test('bootstrap prunes obsolete archived entries immediately without removing newer closes', async () => {
+  const queryClient = new QueryClient()
+  const oldClose: Thread = { ...threadA, status: 'closed', version: 3 }
+  const newClose: Thread = { ...threadB, status: 'closed', version: 3 }
+  const reopened: Thread = { ...threadA, version: 4 }
+  const boot: Bootstrap = {
+    messages: [], nextBefore: null, cursorSeq: EventSeq.make(10),
+    lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+    brief: [], pendingDecisions: [], enabledMiniApps: [], threads: [reopened, threadB],
+  }
+  queryClient.setQueryData(queryKeys.archivedThreads, [oldClose, newClose])
+  applyBootstrapSnapshot(queryClient, boot)
+  assert.deepEqual(queryClient.getQueryData(queryKeys.archivedThreads), [newClose])
+
+  const latestB: Thread = { ...threadB, version: 4 }
+  const api = createApiClient({ getToken: () => 'test-token', fetchImpl: async () =>
+    Response.json({ ...boot, threads: [reopened, latestB], cursorSeq: 11 }),
+  })
+  await refreshWorkspaceMeta(queryClient, api)
+  assert.deepEqual(queryClient.getQueryData(queryKeys.archivedThreads), [])
+  assert.deepEqual(queryClient.getQueryData<Thread[]>(queryKeys.threads)?.find(({ id }) => id === sideB), latestB)
+})
+
+test('archived threads stay out of the sidebar and can be viewed or reopened from settings and the read-only banner', async (context) => {
   const { window, restore } = mountDom()
   window.localStorage.setItem('damiao.host-token', 'test-token')
   let openThreads: Thread[] = [threadA, threadB, threadUntitled, threadLong]
@@ -115,11 +165,22 @@ test('side chat archive requires confirmation, handles failures/retry with fresh
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined
   let failNextClose = false
   const closeRequests: Array<{ id: string; expectedVersion: number }> = []
+  const reopenRequests: Array<{ id: string; expectedVersion: number }> = []
+  let closeResult: Promise<Response> | undefined
+  let reopenResult: Promise<Response> | undefined
   let head = 3
 
   function emitEvent(event: AgentEvent) {
     head = event.seq
     stream!.enqueue(new TextEncoder().encode(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`))
+  }
+
+  function reopen(id: ThreadId, updatedAt = '2026-12-02T07:00:00.000Z') {
+    const target = archivedThreads.find((item) => item.id === id)!
+    const reopened: Thread = { ...target, status: 'open', version: target.version + 1, updatedAt }
+    archivedThreads = archivedThreads.filter((item) => item.id !== id)
+    openThreads = [reopened, ...openThreads]
+    return reopened
   }
 
   context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
@@ -163,7 +224,16 @@ test('side chat archive requires confirmation, handles failures/retry with fresh
         updatedAt: '2026-12-02T05:00:00.000Z',
       }
       archivedThreads = [closed, ...archivedThreads.filter((item) => item.id !== id)]
-      return Response.json(closed)
+      return closeResult ?? Response.json(closed)
+    }
+    const reopenMatch = /^\/v1\/threads\/([^/]+)\/reopen$/.exec(path)
+    if (reopenMatch && init.method === 'POST') {
+      const id = ThreadId.make(reopenMatch[1]!)
+      const body = JSON.parse(String(init.body)) as { clientRequestId: string; expectedVersion: number }
+      assert.ok(body.clientRequestId)
+      reopenRequests.push({ id, expectedVersion: body.expectedVersion })
+      if (reopenResult) return reopenResult
+      return Response.json(reopen(id))
     }
     const threadMatch = /^\/v1\/threads\/([^/]+)$/.exec(path)
     if (threadMatch) {
@@ -206,6 +276,14 @@ test('side chat archive requires confirmation, handles failures/retry with fresh
     for (let i = 0; i < 80 && !check(); i++) await act(() => delay(10))
     assert.ok(check())
   }
+  const deliver = (...events: AgentEvent[]) => act(async () => {
+    for (const event of events) emitEvent(event)
+    await delay(0)
+  })
+  const reply = (seq: number, threadId: ThreadId, preview: string): AgentEvent => ({
+    seq: EventSeq.make(seq), type: 'message.created', entityId: `reply-${seq}`,
+    version: 1, createdAt: stamp, summary: { threadId, role: 'assistant', preview },
+  })
 
   await act(() => root.render(createElement(StrictMode, null,
     createElement(QueryClientProvider, { client: queryClient }, createElement(RouterProvider, { router })))))
@@ -218,7 +296,7 @@ test('side chat archive requires confirmation, handles failures/retry with fresh
   await click('[aria-label="关闭旁聊：同步重试复盘"]')
   await until(() => query('[data-testid="archive-sidechat-dialog"]'))
   assert.match(window.document.body.textContent!, /归档旁聊「同步重试复盘」？/)
-  assert.match(window.document.body.textContent!, /归档后会从旁聊列表移出并转为只读，历史消息仍保留在已归档旁聊中。/)
+  assert.match(window.document.body.textContent!, /设置 › 数据和隐私.*搜索会话/)
   await click('[data-testid="archive-sidechat-cancel"]')
   await until(() => query('[data-testid="archive-sidechat-dialog"]') === null)
   assert.deepEqual(closeRequests, [])
@@ -272,32 +350,27 @@ test('side chat archive requires confirmation, handles failures/retry with fresh
   assert.equal(closeRequests.length, 2)
   assert.equal(closeRequests[1]?.expectedVersion, 4)
 
-  // 5. Archived section appears collapsed by default, hides completely when sidebar collapses, expands on click.
-  await until(() => query('[data-testid="sidebar-archived-toggle"]'))
-  const toggle = () => query<HTMLButtonElement>('[data-testid="sidebar-archived-toggle"]')!
-  assert.equal(toggle().textContent, '已归档 (1)')
-  assert.equal(toggle().getAttribute('aria-expanded'), 'false')
-  assert.equal(query('[data-testid="sidebar-archived-list"]'), null)
-
-  await click('[aria-label="收起侧栏"]')
-  assert.equal(query('[data-testid="sidebar-archived-section"]'), null)
-  await click('[aria-label="展开侧栏"]')
-  await until(() => query('[data-testid="sidebar-archived-toggle"]'))
-  assert.equal(query('[data-testid="sidebar-archived-list"]'), null)
-
-  await click('[data-testid="sidebar-archived-toggle"]')
-  await until(() => query('[data-testid="sidebar-archived-list"]'))
-  assert.equal(toggle().getAttribute('aria-expanded'), 'true')
-  const archivedBtn = query<HTMLButtonElement>(`[data-testid="sidebar-archived-thread-${sideA}"]`)!
-  assert.equal(archivedBtn.textContent, '同步重试复盘')
-  // Archived list items have no rename or close buttons inside archived section.
-  assert.equal(query('[data-testid="sidebar-archived-list"] [aria-label^="重命名旁聊"]'), null)
-  assert.equal(query('[data-testid="sidebar-archived-list"] [aria-label^="关闭旁聊"]'), null)
-
-  // 6. Clicking an archived thread opens it in read-only mode with archived badge, no rename, no composer, pagination works.
-  await click(`[data-testid="sidebar-archived-thread-${sideA}"]`)
+  // Open the archive in settings, not the sidebar. Selecting a title closes settings.
+  assert.equal(query('[data-testid^="sidebar-archived-"]'), null)
+  const settings = '[data-testid="sidebar-settings-button"]'
+  const titleA = '[role="tabpanel"] button[title="同步重试复盘"]'
+  const titleB = '[role="tabpanel"] button[title="缓存淘汰讨论"]'
+  const sidebarB = `[data-testid="sidebar-thread-${sideB}"]`
+  const toast = '[data-testid="conversation-toast"]'
+  const readB = () => JSON.parse(window.localStorage.getItem('damiao.conversation-read.v1')!).read[threadConversation(sideB)]
+  const banner = '[data-testid="thread-readonly-banner"]'
+  const row = (title: string) => query(title)?.closest('li')
+  const rowAction = (title: string) => row(title)?.querySelector<HTMLButtonElement>('button:not([title])')
+  await click(settings)
+  await until(() => query('[data-testid="settings-tab-privacy"]'))
+  await click('[data-testid="settings-tab-privacy"]')
+  await until(() => query(titleA))
+  assert.equal(row(titleA)?.querySelector('time')?.dateTime, archivedThreads[0]?.updatedAt)
+  await click(titleA)
   await until(() => query('[data-testid="thread-readonly-banner"]'))
-  assert.equal(query(`[data-testid="sidebar-archived-thread-${sideA}"]`)?.getAttribute('data-selected'), 'true')
+  await until(() => query('[role="dialog"]') === null)
+  assert.equal(query('[data-testid^="sidebar-archived-"]'), null)
+  assert.equal(query(`[data-testid="sidebar-thread-${sideA}"]`), null)
   assert.equal(query('h1')?.textContent, '同步重试复盘')
   assert.equal(query('[data-testid="topbar-archived-badge"]')?.textContent, '已归档')
   assert.doesNotMatch(query('header')!.textContent!, /独立旁聊/)
@@ -326,24 +399,116 @@ test('side chat archive requires confirmation, handles failures/retry with fresh
   assert.equal(query('[data-unread="count"]'), null)
   assert.equal(query('[data-unread="dot"]'), null)
 
-  // 7. Remote SSE thread.closed moves sideB into archived list in real time.
+  // A remote archive appears in settings but never in the sidebar.
   openThreads = openThreads.filter((item) => item.id !== sideB)
   archivedThreads = [{ ...threadB, status: 'closed', version: 2, updatedAt: '2026-12-02T06:00:00.000Z' }, ...archivedThreads]
+  await deliver({
+    seq: EventSeq.make(head + 1),
+    type: 'thread.closed',
+    entityId: sideB,
+    version: 2,
+    summary: {},
+    createdAt: '2026-12-02T06:00:00.000Z',
+  })
+  await until(() => !query(sidebarB))
+  await deliver(reply(head + 1, sideB, '归档期间不通知'))
+  assert.equal(query(toast), null)
+  await click(settings)
+  await until(() => query(titleB))
+  assert.equal(query('[data-testid^="sidebar-archived-"]'), null)
+
+  const pending = Promise.withResolvers<Response>()
+  reopenResult = pending.promise
   await act(async () => {
-    emitEvent({
-      seq: EventSeq.make(head + 1),
-      type: 'thread.closed',
-      entityId: sideB,
-      version: 2,
-      summary: {},
-      createdAt: '2026-12-02T06:00:00.000Z',
-    })
+    const button = rowAction(titleB)!
+    button.click()
+    button.click()
     await delay(0)
   })
-  await until(() => query('[data-testid="sidebar-archived-toggle"]')?.textContent === '已归档 (2)')
-  assert.equal(query(`[data-testid="sidebar-thread-${sideB}"]`), null)
-  assert.ok(query(`[data-testid="sidebar-archived-thread-${sideB}"]`))
-  assert.equal(query('[data-testid="thread-readonly-banner"]')?.getAttribute('role'), null)
+  await until(() => rowAction(titleB)?.disabled)
+  assert.deepEqual(reopenRequests, [{ id: sideB, expectedVersion: 2 }])
+  assert.equal(rowAction(titleB)?.textContent, '取消归档中…')
+  assert.equal(rowAction(titleA)?.disabled, false)
+  archivedThreads = archivedThreads.map((thread) => thread.id === sideB ? { ...thread, version: 3 } : thread)
+  const longError = `版本已变化 ${'version-conflict'.repeat(30)}`
+  await act(async () => {
+    pending.resolve(Response.json({ error: longError }, { status: 409 }))
+    await delay(0)
+  })
+  await until(() => row(titleB)?.querySelector('[role="alert"]')?.textContent?.includes(longError))
+  assert.equal(row(titleB)?.querySelector('[role="alert"]')?.parentElement, row(titleB))
+  assert.ok(query(titleB))
+  await until(() => queryClient.getQueryData<Thread[]>(queryKeys.archivedThreads)?.find(({ id }) => id === sideB)?.version === 3)
+  reopenResult = undefined
+  await act(() => rowAction(titleB)!.click())
+  await until(() => !query(titleB) && query(sidebarB))
+  assert.ok(query(titleA))
+  assert.deepEqual(reopenRequests.slice(0, 2), [{ id: sideB, expectedVersion: 2 }, { id: sideB, expectedVersion: 3 }])
+  await click('[role="dialog"] button[aria-label="关闭"]')
+  await until(() => query('[role="dialog"]') === null)
+  await deliver(reply(head + 1, sideB, 'HTTP 恢复后的消息'))
+  await until(() => query(`${sidebarB} [data-unread="count"]`)?.textContent === '1')
+  assert.match(query(toast)!.textContent!, /HTTP 恢复后的消息/)
+  await click(sidebarB)
+  await until(() => readB() === head && query(toast) === null)
+  assert.equal(query(`${sidebarB} [data-unread="count"]`), null)
+
+  // Opening from a search result uses a history anchor. Local reopen goes to latest with the composer enabled.
+  await act(() => router.navigate({ to: '/threads/$threadId', params: { threadId: sideA }, search: { aroundSeq: latestSideAMsg.seq } }))
+  assert.equal(router.state.location.search.aroundSeq, latestSideAMsg.seq)
+  await click(`${banner} button`)
+  await until(() => query('[data-testid="thread-composer"] textarea:not(:disabled)') && !query(banner))
+  assert.equal(router.state.location.search.aroundSeq, undefined)
+  assert.deepEqual(reopenRequests.at(-1), { id: sideA, expectedVersion: 5 })
+  assert.ok(query(`[data-testid="sidebar-thread-${sideA}"]`))
+  assert.ok(query('[data-testid="topbar-rename-button"]'))
+
+  // SSE commits the archive first. A late HTTP response must not eject the read-only view.
+  await click(sidebarB)
+  const lateClose = Promise.withResolvers<Response>()
+  closeResult = lateClose.promise
+  await click('[aria-label="关闭旁聊：缓存淘汰讨论"]')
+  await until(() => query('[data-testid="archive-sidechat-dialog"]'))
+  await click('[data-testid="archive-sidechat-confirm"]')
+  await until(() => archivedThreads.some(({ id }) => id === sideB))
+  const closed = archivedThreads.find(({ id }) => id === sideB)!
+  await deliver({
+    seq: EventSeq.make(head + 1), type: 'thread.closed', entityId: sideB, version: closed.version,
+    createdAt: closed.updatedAt, summary: {},
+  })
+  await until(() => router.state.location.pathname === '/' && !query('[role="dialog"]'))
+  await click(settings)
+  await until(() => query(titleB))
+  await click(titleB)
+  await until(() => query(banner))
+  await act(async () => {
+    lateClose.resolve(Response.json(closed))
+    await delay(0)
+  })
+  await until(() => queryClient.isMutating() === 0)
+  assert.equal(router.state.location.pathname, `/threads/${sideB}`)
+  assert.ok(query(banner))
+
+  await click('header [aria-label="返回主对话"]')
+  const remoteOpen = reopen(sideB, '2026-12-02T09:00:00.000Z')
+  await deliver({
+    seq: EventSeq.make(head + 1), type: 'thread.reopened', entityId: sideB, version: remoteOpen.version,
+    createdAt: remoteOpen.updatedAt, summary: {},
+  }, reply(head + 2, sideB, 'SSE 恢复后的消息'))
+  await until(() => query(`${sidebarB} [data-unread="count"]`)?.textContent === '1')
+  assert.match(query(toast)!.textContent!, /SSE 恢复后的消息/)
+  assert.deepEqual(queryClient.getQueryData(queryKeys.archivedThreads), [])
+
+  // An obsolete list payload during reconnect must not win over the newer open entry or mute it again.
+  await act(async () => {
+    queryClient.setQueryData(queryKeys.archivedThreads, [closed])
+    await delay(0)
+  })
+  assert.ok(query(`${sidebarB} [data-unread="count"]`))
+  await click(sidebarB)
+  await until(() => query('[data-testid="thread-composer"]') && readB() === head && query(toast) === null)
+  assert.equal(router.state.location.pathname, `/threads/${sideB}`)
+  assert.equal(query(banner), null)
 })
 
 test('automatic 401 clears an open archive confirm dialog so it never reappears after re-authentication', async (context) => {
@@ -430,86 +595,73 @@ test('automatic 401 clears an open archive confirm dialog so it never reappears 
   assert.equal(query('[data-testid="archive-sidechat-dialog"]'), null)
 })
 
-test('desktop sidebar auto-expands archived list when active archived thread arrives asynchronously, still allows manual collapse, shows 100-item cap hint, and archive dialog disables close X while submitting', async (context) => {
+test('data and privacy shows loading, retry, the archive limit hint, and the empty state', async (context) => {
   const { window, restore } = mountDom()
-  const { act, createElement, StrictMode } = await import('react')
+  const { act, createElement } = await import('react')
   const { createRoot } = await import('react-dom/client')
-  const { Sidebar } = await import('../src/components/Sidebar.js')
-  const { ArchiveSideChatDialog } = await import('../src/components/ArchiveSideChatDialog.js')
+  const { DataPrivacySettingsPanel } = await import('../src/components/DataPrivacySettingsPanel.js')
+  const root = createRoot(window.document.getElementById('root')!)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
+  context.after(async () => {
+    await act(() => root.unmount())
+    client.clear()
+    restore()
+  })
 
-  const container = window.document.getElementById('root')!
-  const root = createRoot(container)
+  const pending = Promise.withResolvers<Response>()
+  let first = true
+  let items: Thread[] = Array.from({ length: 100 }, (_, idx) => ({
+    ...threadA, id: ThreadId.make(`archive-${idx}`), title: `历史旁聊 ${idx + 1}`, status: 'closed',
+  }))
+  const api = createApiClient({ getToken: () => 'test-token', fetchImpl: async (url) => {
+    assert.match(String(url), /\/threads\?status=closed$/)
+    if (first) {
+      first = false
+      return pending.promise
+    }
+    return Response.json(items)
+  } })
+  const body = () => window.document.body.textContent!
+  async function until(check: () => boolean) {
+    for (let i = 0; i < 80 && !check(); i++) await act(() => delay(10))
+    assert.ok(check())
+  }
+  await act(() => root.render(createElement(QueryClientProvider, { client },
+    createElement(DataPrivacySettingsPanel, { api, onOpenThread() {}, async onReopenThread() {} }))))
+  assert.match(body(), /正在加载已归档旁聊/)
+  await act(() => pending.resolve(Response.json({ error: '读取归档失败' }, { status: 500 })))
+  await until(() => body().includes('读取归档失败'))
+  await act(() => window.document.querySelector<HTMLButtonElement>('button')!.click())
+  await until(() => body().includes('仅显示最近 100 条'))
+  assert.equal(window.document.querySelectorAll('li').length, 100)
+  items = []
+  await act(() => client.invalidateQueries({ queryKey: queryKeys.archivedThreads }))
+  await until(() => body().includes('暂无已归档旁聊'))
+  assert.doesNotMatch(body(), /仅显示最近 100 条/)
+})
+
+test('archive confirmation describes where to find archived threads and cannot be dismissed while submitting', async (context) => {
+  const { window, restore } = mountDom()
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { ArchiveSideChatDialog } = await import('../src/components/ArchiveSideChatDialog.js')
+  const root = createRoot(window.document.getElementById('root')!)
   context.after(async () => {
     await act(() => root.unmount())
     restore()
   })
-
-  const query = <T extends HTMLElement = HTMLElement>(selector: string) => window.document.querySelector<T>(selector)
-  const archivedA: Thread = { ...threadA, status: 'closed', version: 3 }
-  const renderSidebar = (archivedThreads: ReadonlyArray<Thread>, activeThreadId: ThreadId | null = sideA) =>
-    root.render(createElement(StrictMode, null, createElement(Sidebar, {
-      layoutState: 'focusedThread',
-      activeThreadId,
-      activeMiniAppId: null,
-      threads: [],
-      archivedThreads,
-      miniApps: [],
-      connectionTone: 'active',
-      connectionLabel: '已连接',
-      onSelectMain: () => {},
-      onSelectMiniApp: () => {},
-      onOpenSettings: () => {},
-    })))
-
-  // Initially archivedThreads is still empty on desktop mount while activeThreadId points to an archived thread.
-  await act(() => renderSidebar([]))
-  assert.equal(query('[data-testid="sidebar-archived-section"]'), null)
-
-  // Async archivedThreads arrival auto-expands archived list and highlights selected thread, with aria-controls wired.
-  await act(() => renderSidebar([archivedA]))
-  const toggle = () => query<HTMLButtonElement>('[data-testid="sidebar-archived-toggle"]')!
-  assert.equal(toggle().getAttribute('aria-expanded'), 'true')
-  assert.equal(toggle().getAttribute('aria-controls'), 'sidebar-archived-list')
-  assert.ok(query('#sidebar-archived-list'))
-  assert.equal(query(`[data-testid="sidebar-archived-thread-${sideA}"]`)?.getAttribute('data-selected'), 'true')
-  assert.equal(query('[data-testid="sidebar-archived-cap-hint"]'), null)
-
-  // Clicking the toggle manually still collapses it cleanly.
-  await act(async () => toggle().click())
-  assert.equal(toggle().getAttribute('aria-expanded'), 'false')
-  assert.equal(toggle().getAttribute('aria-controls'), null)
-  assert.equal(query('#sidebar-archived-list'), null)
-
-  // Clicking again re-expands it.
-  await act(async () => toggle().click())
-  assert.equal(toggle().getAttribute('aria-expanded'), 'true')
-  assert.ok(query('#sidebar-archived-list'))
-
-  // 100 archived items shows subtle cap hint.
-  const hundredArchived: Thread[] = Array.from({ length: 100 }, (_, idx) => ({
-    id: idx === 0 ? sideA : ThreadId.make(`archived-${idx}`),
-    title: `已归档 ${idx + 1}`,
-    summary: null,
-    status: 'closed',
-    version: 2,
-    updatedAt: stamp,
-  }))
-  await act(() => renderSidebar(hundredArchived))
-  assert.equal(query('[data-testid="sidebar-archived-cap-hint"]')?.textContent?.trim(), '仅显示最近 100 条')
-
-  // ArchiveSideChatDialog wires description via aria-describedby and disables header close X while submitting.
   let cancelled = 0
-  await act(() => root.render(createElement(StrictMode, null, createElement(ArchiveSideChatDialog, {
+  await act(() => root.render(createElement(ArchiveSideChatDialog, {
     thread: threadA,
     submitting: true,
     error: null,
     onCancel: () => { cancelled += 1 },
     onConfirm: () => {},
-  }))))
+  })))
   const popup = window.document.querySelector('[role="dialog"]')!
   assert.ok(popup.getAttribute('aria-describedby'))
   const descEl = window.document.getElementById(popup.getAttribute('aria-describedby')!)
-  assert.match(descEl?.textContent ?? '', /归档后会从旁聊列表移出并转为只读/)
+  assert.match(descEl?.textContent ?? '', /设置 › 数据和隐私.*搜索会话/)
   const closeX = popup.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!
   assert.equal(closeX.disabled, true)
   await act(async () => closeX.click())

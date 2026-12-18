@@ -71,7 +71,7 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
     const [activeTab, onSelectTab] = useState<SettingsTab>('herdr')
     return createElement(SettingsDialog, {
       api, open, activeTab, onSelectTab, hasToken: true, connectionState: 'streaming', cursorSeq: null, notifications,
-      onOpenChange() {}, onUpdateToken() {}, onClearToken() {}, onForceResync() {},
+      onOpenChange() {}, onUpdateToken() {}, onClearToken() {}, onForceResync() {}, onOpenThread() {}, async onReopenThread() {},
     })
   }
   const render = async (open: boolean) => {
@@ -106,7 +106,7 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   assert.equal(calls.length, 0)
   await render(true)
   assert.deepEqual([...window.document.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()),
-    ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知'])
+    ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知', '数据和隐私'])
   assert.match(content(), /Herdr 状态.*未安装.*安装与启动指南/s)
   assert.match(content(), /USER.md.*编排偏好会继续生效/)
   for (const [next, label] of [['stopped', '未启动'], ['incompatible', '版本不兼容'], ['ready', '已就绪']] as const) {

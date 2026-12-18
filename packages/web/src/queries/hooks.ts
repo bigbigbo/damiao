@@ -59,7 +59,10 @@ import {
   applyClosedThread,
   applyBrainModelUpdate,
   applyRenamedThread,
+  applyReopenedThread,
+  filterArchivedThreads,
   flattenTimelinePages,
+  getCachedThread,
   markPendingBrainMessage,
   mergeReadReceiptRecords,
   refreshWorkspaceMeta,
@@ -553,11 +556,12 @@ export function useThreads(api: ApiClient, enabled: boolean) {
 }
 
 export function useArchivedThreads(api: ApiClient, enabled: boolean) {
+  const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: queryKeys.archivedThreads,
     queryFn: async ({ signal }) => {
       const items = await Effect.runPromise(api.listThreads(signal, 'closed'))
-      return items.filter((thread) => thread.status === 'closed')
+      return filterArchivedThreads(items, queryClient.getQueryData<readonly Thread[]>(queryKeys.threads))
     },
     enabled,
     staleTime: Infinity,
@@ -589,27 +593,40 @@ export function useRenameThread(api: ApiClient) {
   })
 }
 
-export function useCloseThread(api: ApiClient) {
+export function useCloseThread(api: ApiClient, onClosed: (id: ThreadId, version: number, previous?: Thread) => void) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (thread: Thread) => {
-      const latestFromList = queryClient
-        .getQueryData<ReadonlyArray<Thread>>(queryKeys.threads)
-        ?.find((item) => item.id === thread.id)
-      const latestFromDetail = queryClient
-        .getQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(queryKeys.thread(thread.id))
-        ?.pages[0]?.thread
-      const expectedVersion = Math.max(
-        thread.version,
-        latestFromList?.version ?? 0,
-        latestFromDetail?.version ?? 0,
-      )
+      const expectedVersion = Math.max(thread.version, getCachedThread(queryClient, thread.id)?.version ?? 0)
       return Effect.runPromise(api.closeThread(thread.id, expectedVersion))
     },
-    onSuccess: (thread) => applyClosedThread(queryClient, thread.id, thread.version, thread.updatedAt, thread),
+    onSuccess: (thread) => {
+      const previous = getCachedThread(queryClient, thread.id)
+      applyClosedThread(queryClient, thread.id, thread.version, thread.updatedAt, thread)
+      onClosed(thread.id, thread.version, previous)
+    },
     onError: (_error, thread) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.threads })
       void queryClient.invalidateQueries({ queryKey: queryKeys.thread(thread.id) })
+    },
+  })
+}
+
+export function useReopenThread(api: ApiClient, onReopened: (id: ThreadId) => void) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (thread: Thread) => {
+      const expectedVersion = Math.max(thread.version, getCachedThread(queryClient, thread.id)?.version ?? 0)
+      return Effect.runPromise(api.reopenThread(thread.id, expectedVersion))
+    },
+    onSuccess: (thread) => {
+      applyReopenedThread(queryClient, thread.id, thread.version, thread.updatedAt, thread)
+      if (getCachedThread(queryClient, thread.id)?.status === 'open') onReopened(thread.id)
+    },
+    onError: (_error, { id }) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.archivedThreads })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.threads })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.thread(id) })
     },
   })
 }

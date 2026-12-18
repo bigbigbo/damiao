@@ -89,6 +89,7 @@ const pageFields = {
 
 export const ThreadStatus = Schema.Literals(['open', 'closed'])
 export type ThreadStatus = typeof ThreadStatus.Type
+export const threadListLimit = 100
 
 export const Thread = Schema.Struct({
   id: ThreadId, title: Schema.NullOr(Schema.String), summary: Schema.NullOr(Schema.String),

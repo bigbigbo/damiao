@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import {
-  AgentEvent, Bootstrap, ClientRequestId, Decision, EventSeq, ImageAttachment, maxImageAttachmentBytes,
-  type Command, type CreateDecision, type LastSeen, type MessagePage, type MessageResult, type Thread, type ThreadPage,
+  AgentEvent, Bootstrap, ClientRequestId, Decision, EventSeq, ImageAttachment, ThreadId, maxImageAttachmentBytes,
+  type Command, type ConversationSearchResult, type CreateDecision, type LastSeen, type MessagePage, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, PubSub, Schema, Stream } from 'effect'
 import { buildUserPrompt } from '../src/contexts/brain/infra.js'
-import { Conversation } from '../src/contexts/conversation/domain.js'
+import { checkThreadStatusChange, Conversation } from '../src/contexts/conversation/domain.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { EventPubSub } from '../src/platform/event-pubsub.js'
 import { launchdPlist } from '../src/platform/launchd.js'
@@ -133,6 +133,89 @@ test('closes side chats idempotently, hides them from the open list and keeps th
   assert.deepEqual(page.messages, [posted.message])
   await json(`/threads/${side.id}/messages`, 409, { ...command(closed.version), content: 'Rejected' })
   await json(route, 409, command(closed.version))
+})
+
+test('only a still-closed thread at the expected version can be reopened', () => {
+  const closed: Thread = {
+    id: ThreadId.make('closed-thread'), title: null, summary: null, status: 'closed',
+    version: 3, updatedAt: '2026-12-01T00:00:00.000Z',
+  }
+  assert.throws(() => checkThreadStatusChange(closed, 2, 'open'), {
+    _tag: 'ConflictError', message: 'Expected version 2, current version is 3',
+  })
+  assert.throws(() => checkThreadStatusChange({ ...closed, status: 'open' }, 3, 'open'), {
+    _tag: 'ConflictError', message: 'Thread is already open',
+  })
+  assert.doesNotThrow(() => checkThreadStatusChange(closed, 3, 'open'))
+})
+
+test('reopen validates requests, publishes one SSE event and restores the same thread to open lists and search', async (context) => {
+  const { start } = await fixture(context)
+  const { headers, json, url } = await start()
+  await json(`/threads/${randomUUID()}/reopen`, 404, command())
+  const thread = await json<Thread>('/threads', 201, {
+    ...command(), title: 'Release notes', contextSummary: 'Release context', openingMessage: 'Original release transcript',
+  })
+  const path = `/threads/${thread.id}`
+  const close = command(thread.version)
+  const closed = await json<Thread>(`${path}/close`, 200, close)
+  const original = await json<ThreadPage>(path, 200)
+  const search = () => json<ConversationSearchResult>('/conversations/search', 200, { query: 'release' })
+  assert.deepEqual((await search()).hits.map(({ status, kind }) => [status, kind]).sort(), [
+    ['closed', 'message'], ['closed', 'thread'],
+  ])
+  assert.deepEqual(await json('/threads?status=closed', 200), [closed])
+  const before = (await json<Bootstrap>('/bootstrap', 200)).cursorSeq
+  await json(`${path}/reopen`, 400, { clientRequestId: randomUUID() })
+  await json(`${path}/reopen`, 409, command(thread.version))
+  await json(`${path}/reopen`, 409, { ...close, expectedVersion: closed.version })
+
+  const controller = new AbortController()
+  context.after(() => controller.abort())
+  const response = await fetch(`${url}/events/stream?after=${before}`, {
+    headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]),
+  })
+  assert.equal(response.status, 200)
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  const input = command(closed.version)
+  const reopened = await json<Thread>(`${path}/reopen`, 200, input)
+  let data: string | undefined
+  let buffer = ''
+  try {
+    while (!data) {
+      const { done, value } = await reader.read()
+      assert.equal(done, false)
+      buffer += value
+      data = /^data: (.+)\r?\n/m.exec(buffer)?.[1]
+    }
+  } finally {
+    await reader.cancel()
+  }
+  const event = Schema.decodeUnknownSync(AgentEvent)(JSON.parse(data))
+  assert.deepEqual(event, {
+    seq: before + 1, type: 'thread.reopened', entityId: thread.id,
+    version: closed.version + 1, createdAt: reopened.updatedAt, summary: {},
+  })
+  assert.deepEqual(reopened, { ...closed, status: 'open', version: closed.version + 1, updatedAt: event.createdAt })
+  assert.deepEqual(await json(`${path}/reopen`, 200, input), reopened)
+  await json(`${path}/reopen`, 409, command(reopened.version))
+  assert.deepEqual(await json('/threads?status=open', 200), [reopened])
+  assert.deepEqual(await json('/threads?status=closed', 200), [])
+  assert.deepEqual(await json(path, 200), { ...original, thread: reopened })
+  const boot = await json<Bootstrap>('/bootstrap', 200)
+  assert.deepEqual(boot.threads, [reopened])
+  assert.equal(boot.cursorSeq, event.seq)
+
+  const rename = await fetch(url + path, {
+    method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...command(), title: 'Release decisions' }),
+    signal: AbortSignal.timeout(5_000),
+  })
+  assert.equal(rename.status, 200)
+  await rename.json()
+  assert.deepEqual((await search()).hits.map(({ kind, title, status }) => [kind, title, status]).sort(), [
+    ['message', 'Release decisions', 'open'], ['thread', 'Release decisions', 'open'],
+  ])
 })
 
 test('validates and normalizes quotes in both streams and uses the full original with excerpt fallback', async (context) => {

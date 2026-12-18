@@ -58,6 +58,7 @@ export const queryKeys = {
   threads: ['threads'] as const,
   archivedThreads: ['archivedThreads'] as const,
   thread: (threadId: ThreadId) => ['thread', threadId] as const,
+  conversationSearch: ['conversationSearch'] as const,
   decisions: ['decisions'] as const,
   streaming: ['streaming'] as const,
   miniAppUi: (appId: string) => ['miniAppUi', appId] as const,

@@ -5,6 +5,8 @@ import {
   type EffectiveBrainModel,
   type EventSeq,
   type SourceId,
+  type Thread,
+  type ThreadId,
   type ThinkingLevel,
 } from '@damiao/contracts'
 import {
@@ -18,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Shield,
   SquareTerminal,
 } from 'lucide-react'
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
@@ -36,6 +39,7 @@ import {
 } from '../services/payloads.js'
 import { THEME_MODE_LABELS, THEME_MODES, useTheme } from '../services/theme.js'
 import { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
+import { DataPrivacySettingsPanel } from './DataPrivacySettingsPanel.js'
 import { HerdrSettingsPanel } from './HerdrSettingsPanel.js'
 import { ProactiveSettings } from './ProactiveSettings.js'
 import { SkillsSettingsPanel } from './SkillsSettingsPanel.js'
@@ -65,6 +69,8 @@ export interface SettingsDialogProps {
   readonly onUpdateToken: (token: string) => void
   readonly onClearToken: () => void
   readonly onForceResync: () => void
+  readonly onOpenThread: (id: ThreadId) => void
+  readonly onReopenThread: (thread: Thread) => Promise<unknown>
 }
 
 const THINKING_LEVEL_OPTIONS: ReadonlyArray<{
@@ -561,6 +567,8 @@ export function SettingsDialog({
   onUpdateToken,
   onClearToken,
   onForceResync,
+  onOpenThread,
+  onReopenThread,
 }: SettingsDialogProps) {
   const queriesEnabled = open && hasToken
   const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
@@ -589,7 +597,7 @@ export function SettingsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="设置"
-      description="管理助手、模型、连接、感知、技能、Herdr、主动与通知。"
+      description="管理助手、模型、连接、感知、技能、Herdr、主动与通知，以及数据和隐私。"
       className="w-[calc(100%-1rem)] sm:w-[min(900px,calc(100vw-32px))]"
     >
       <AppearanceSettings />
@@ -626,6 +634,10 @@ export function SettingsDialog({
           <TabsTrigger value="proactive" data-testid="settings-tab-proactive">
             <BellRing className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>主动与通知</span>
+          </TabsTrigger>
+          <TabsTrigger value="privacy" data-testid="settings-tab-privacy">
+            <Shield className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>数据和隐私</span>
           </TabsTrigger>
         </TabsList>
 
@@ -683,6 +695,16 @@ export function SettingsDialog({
               <NotificationSettings notifications={notifications} />
               {queriesEnabled ? <ProactiveSettings api={api} /> : null}
             </div>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="privacy">
+          {queriesEnabled && activeTab === 'privacy' ? (
+            <DataPrivacySettingsPanel
+              api={api}
+              onOpenThread={(id) => { onOpenChange(false); onOpenThread(id) }}
+              onReopenThread={onReopenThread}
+            />
           ) : null}
         </TabsContent>
       </Tabs>

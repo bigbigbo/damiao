@@ -697,14 +697,14 @@ test('first-load race where sensors arrive before connectors does not flash a re
   await h.act(async () => { await delay(150) })
 })
 
-test('seven settings tabs navigate by keyboard and cross-panel links, closed settings never fetch even after invalidation', async (context) => {
+test('settings tabs navigate by keyboard and cross-panel links, closed settings never fetch even after invalidation', async (context) => {
   const h = await harness(context)
   const b = backend()
   const { SettingsDialog } = await import('../src/components/SettingsDialog.js')
   const { useState } = await import('react')
   const notifications = createConversationNotifications(() => {})
-  const props = { api: b.api, hasToken: true, notifications, connectionState: 'streaming', cursorSeq: EventSeq.make(1), onOpenChange() {}, onUpdateToken() {}, onClearToken() {}, onForceResync() {} }
-  const tabs = ['soul', 'model', 'connectors', 'sensors', 'skills', 'herdr', 'proactive'] as const
+  const props = { api: b.api, hasToken: true, notifications, connectionState: 'streaming', cursorSeq: EventSeq.make(1), onOpenChange() {}, onUpdateToken() {}, onClearToken() {}, onForceResync() {}, onOpenThread() {}, async onReopenThread() {} }
+  const tabs = ['soul', 'model', 'connectors', 'sensors', 'skills', 'herdr', 'proactive', 'privacy'] as const
   for (const activeTab of tabs) await h.render(SettingsDialog, { ...props, open: false, activeTab, onSelectTab() {} })
   assert.equal(b.calls.length, 0)
   function Dialog({ open }: { open: boolean }) {
@@ -712,7 +712,7 @@ test('seven settings tabs navigate by keyboard and cross-panel links, closed set
     return h.createElement(SettingsDialog, { ...props, open, activeTab: activeTab as any, onSelectTab })
   }
   await h.render(Dialog, { open: true })
-  assert.deepEqual([...h.window.document.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()), ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知'])
+  assert.deepEqual([...h.window.document.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()), ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知', '数据和隐私'])
   assert.deepEqual(new Set(b.calls.map((call) => call.path)), new Set(['/v1/v2/connectors', '/v1/v2/plugins', '/v1/capabilities', '/v1/v2/composio/status', '/v1/v2/cli-probes']))
   await h.click(h.button('关联感知'))
   assert.ok(h.window.document.querySelector('[data-testid=sensors-settings-panel]'))
@@ -906,6 +906,7 @@ test('OAuth saves a first Key in place, automatically polls, and navigates to th
     return h.createElement(SettingsDialog, {
       activeTab, onSelectTab, open: true, api: b.api, hasToken: true, connectionState: 'streaming', cursorSeq: EventSeq.make(1),
       notifications: createConversationNotifications(() => {}), onOpenChange() {}, onUpdateToken() {}, onClearToken() {}, onForceResync() {},
+      onOpenThread() {}, async onReopenThread() {},
     })
   }
   await h.render(Settings, {})

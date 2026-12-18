@@ -4,6 +4,7 @@ import {
   type EventSeq,
   type JsonValue,
   type MessageReadReceipt,
+  type Thread,
   type ThreadId,
 } from '@damiao/contracts'
 import { Archive, ChevronUp } from 'lucide-react'
@@ -28,6 +29,7 @@ import { Composer, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls } from './ConversationHistoryControls.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import { ReopenSideChatButton } from './ReopenSideChatButton.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
 import { Button } from './ui/button.js'
@@ -36,7 +38,8 @@ export interface ThreadPanelProps {
   readonly assistantName?: string
   readonly api: ApiClient
   readonly threadId: ThreadId
-  readonly archived?: boolean
+  readonly listedThread?: Thread
+  readonly onReopenThread?: (thread: Thread) => Promise<unknown>
   readonly aroundSeq?: EventSeq
   readonly jumpVersion?: number
   readonly onExitHistory?: () => void
@@ -62,7 +65,8 @@ export function ThreadPanel({
   assistantName = defaultAssistantName,
   api,
   threadId,
-  archived = false,
+  listedThread,
+  onReopenThread,
   aroundSeq,
   jumpVersion,
   onExitHistory,
@@ -117,17 +121,18 @@ export function ThreadPanel({
   })
 
   const thread = threadQuery.thread
-  const isArchived = archived || thread?.status === 'closed'
+  const currentThread = !thread || (listedThread && listedThread.version > thread.version) ? listedThread : thread
+  const isArchived = currentThread?.status === 'closed'
   const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
   const showLiveActivity = !browsingHistory && !isArchived
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
   async function handleReply(payload: ComposerSubmission) {
-    if (!thread || thread.status === 'closed') {
+    if (!currentThread || currentThread.status === 'closed') {
       throw new Error('该旁聊已归档，无法发送消息。')
     }
     const result = await replyMutation.mutateAsync({
       content: payload.content,
-      expectedVersion: thread.version,
+      expectedVersion: currentThread.version,
       refs: payload.quote ? [payload.quote] : [],
     })
     return result.message.id
@@ -186,7 +191,7 @@ export function ThreadPanel({
               bookmarks={bookmarks}
               onOpenAsset={onOpenAsset}
               onOpenThreadById={onOpenThread}
-              onReply={showLiveActivity && thread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
+              onReply={showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
               onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
             />
           ))}
@@ -233,10 +238,13 @@ export function ThreadPanel({
           {isArchived ? (
             <div
               data-testid="thread-readonly-banner"
-              className="mb-3 flex items-center justify-center gap-2 rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/75 px-4 py-2.5 text-xs text-[var(--damiao-text-muted)]"
+              className="mb-3 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/75 px-4 py-2.5 text-xs text-[var(--damiao-text-muted)]"
             >
               <Archive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
               <span>该旁聊已归档，仅支持只读查看</span>
+              {onReopenThread ? (
+                <ReopenSideChatButton thread={currentThread} onReopenThread={onReopenThread} onReopened={browsingHistory ? onExitHistory : undefined} />
+              ) : null}
             </div>
           ) : !browsingHistory ? (
             <Composer

@@ -57,13 +57,23 @@ export function createConversationUnread() {
     return read[key] ?? baseline ?? 0
   }
 
-  function markRead(key: ConversationKey) {
-    if (cursor > readCursor(key)) {
-      read[key] = cursor
+  function markRead(key: ConversationKey, through = cursor) {
+    if (through > readCursor(key)) {
+      read[key] = through
       persist()
     }
-    seenUnread.delete(key)
-    publish(key, 0)
+    if (through >= cursor) {
+      seenUnread.delete(key)
+      publish(key, 0)
+      return
+    }
+    const seen = seenUnread.get(key)
+    if (!seen) return
+    for (const seq of [...seen]) {
+      if (seq <= through) seen.delete(seq)
+    }
+    if (!seen.size) seenUnread.delete(key)
+    publish(key, seen.size)
   }
 
   function addUnread(key: ConversationKey, seqs: readonly number[]) {
@@ -113,6 +123,11 @@ export function createConversationUnread() {
       if (forget(key)) persist()
     },
 
+    reopen(key: ConversationKey, through?: number) {
+      const wasClosed = closed.delete(key)
+      if (wasClosed || through !== undefined) markRead(key, through ?? cursor)
+    },
+
     receive(event: AgentEvent) {
       cursor = Math.max(cursor, event.seq)
       if (event.type !== 'message.created') return
@@ -126,13 +141,14 @@ export function createConversationUnread() {
       const { signal } = recovery
       const through = snapshot.cursorSeq
       cursor = Math.max(cursor, through)
+      const openThreads = snapshot.threads?.filter(({ status }) => status === 'open')
+      const openKeys = openThreads && new Set(openThreads.map(({ id }) => threadConversation(id)))
+      for (const key of openKeys ?? []) closed.delete(key)
       if (baseline === undefined) {
         baseline = through
         persist()
         return
       }
-      const openThreads = snapshot.threads?.filter(({ status }) => status === 'open')
-      const openKeys = openThreads && new Set(openThreads.map(({ id }) => threadConversation(id)))
       if (openKeys) {
         const tracked = new Set([...Object.keys(read) as ConversationKey[], ...seenUnread.keys()])
         let changed = false

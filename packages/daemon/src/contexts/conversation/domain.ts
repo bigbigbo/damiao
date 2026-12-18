@@ -20,6 +20,7 @@ export class Conversation extends Context.Service<Conversation, {
   threads(status?: ThreadStatus): Result<Thread[]>
   openSideChat(input: CreateThread): Result<Thread>
   closeSideChat(id: ThreadId, input: Command): Result<Thread>
+  reopenSideChat(id: ThreadId, input: Command): Result<Thread>
   renameSideChat(id: ThreadId, input: RenameThread): Result<Thread>
   thread(id: ThreadId, query: PageQuery): Result<ThreadPage>
   reply(id: ThreadId, input: CreateMessage): Result<MessageResult>
@@ -56,6 +57,13 @@ export function checkLastSeen(state: LastSeen, input: AdvanceLastSeen, cursor: E
 export function checkReply(thread: Thread | null, expectedVersion: number) {
   checkVersion(thread?.version ?? 0, expectedVersion)
   if (thread?.status === 'closed') throw new ConflictError({ message: 'Thread is closed' })
+}
+
+export function checkThreadStatusChange(thread: Thread, expectedVersion: number, status: ThreadStatus) {
+  checkVersion(thread.version, expectedVersion)
+  if (thread.status === status) {
+    throw new ConflictError({ message: status === 'open' ? 'Thread is already open' : 'Thread is closed' })
+  }
 }
 
 export function checkAnswer(decision: Decision, input: AnswerDecision, now: number) {

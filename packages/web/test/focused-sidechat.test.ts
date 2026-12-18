@@ -108,6 +108,31 @@ test('unread cursors baseline historical messages, deduplicate live and paged re
   await recoveryAfterClose
 })
 
+test('bootstrap restores unread recovery and read cursors for a previously archived side chat', async (context) => {
+  const { window, restore } = mountDom()
+  context.after(restore)
+  const unread = createConversationUnread()
+  const archived = { ...threadB, status: 'closed', version: 2 } satisfies Thread
+  const reopened = { ...threadB, version: 3 }
+  const missed = makeMessage(4, sideB)
+  const api = {
+    getMessages: () => Effect.succeed({ messages: [], nextBefore: null }),
+    getThread: () => Effect.succeed({ thread: reopened, messages: [missed], nextBefore: null }),
+  }
+  await unread.bootstrap(snapshot(1, [], [threadB]), api)
+  unread.dismiss(laneB)
+  await unread.bootstrap(snapshot(2, [], [archived]), api)
+  unread.receive(makeEvent(makeMessage(3, sideB)))
+  assert.deepEqual(unread.getSnapshot(), {})
+
+  await unread.bootstrap(snapshot(4, [], [reopened]), api)
+  assert.deepEqual(unread.getSnapshot(), { [laneB]: 1 })
+  unread.select(laneB)
+  unread.receive(makeEvent(makeMessage(5, sideB)))
+  assert.deepEqual(unread.getSnapshot(), {})
+  assert.equal(JSON.parse(window.localStorage.getItem('damiao.conversation-read.v1')!).read[laneB], 5)
+})
+
 test('silent openings stay unread-free across live delivery and persisted-cursor recovery', async (context) => {
   const { restore } = mountDom()
   context.after(restore)
@@ -134,6 +159,48 @@ test('silent openings stay unread-free across live delivery and persisted-cursor
   const recoveredAgain = createConversationUnread()
   await recoveredAgain.bootstrap(snapshot(4, [], [threadA]), api)
   assert.equal(recoveredAgain.getSnapshot()[laneA], 1)
+})
+
+test('reopening an archived side chat persists read cursor without recounting pre-archive history or clearing open unreads', async () => {
+  const { restore } = mountDom()
+  try {
+    const oldReply = makeMessage(3, sideA)
+    const freshReply = makeMessage(6, sideA)
+    let messages: Message[] = [oldReply]
+    const api = {
+      getMessages: () => Effect.succeed({ messages: [], nextBefore: null }),
+      getThread: () => Effect.succeed({ thread: threadA, messages, nextBefore: null }),
+    }
+
+    const unread = createConversationUnread()
+    await unread.bootstrap(snapshot(1, [], []), api)
+    unread.receive(makeEvent(oldReply))
+    assert.equal(unread.getSnapshot()[laneA], 1)
+
+    // Archive and reopen while staying on main (never selecting laneA).
+    unread.dismiss(laneA)
+    assert.equal(unread.getSnapshot()[laneA] ?? 0, 0)
+    unread.reopen(laneA)
+    assert.equal(unread.getSnapshot()[laneA] ?? 0, 0)
+
+    // Reloading before visiting laneA must not recount pre-archive history.
+    const reloaded = createConversationUnread()
+    await reloaded.bootstrap(snapshot(5, [], [threadA]), api)
+    assert.equal(reloaded.getSnapshot()[laneA] ?? 0, 0)
+
+    // A new reply after reopen is counted as unread, and redundant reopen() calls on an open thread keep it.
+    reloaded.receive(makeEvent(freshReply))
+    assert.equal(reloaded.getSnapshot()[laneA], 1)
+    reloaded.reopen(laneA)
+    assert.equal(reloaded.getSnapshot()[laneA], 1)
+
+    messages = [oldReply, freshReply]
+    const reloadedAfterReply = createConversationUnread()
+    await reloadedAfterReply.bootstrap(snapshot(6, [], [threadA]), api)
+    assert.equal(reloadedAfterReply.getSnapshot()[laneA], 1)
+  } finally {
+    restore()
+  }
 })
 
 test('workspace keeps drafts and asynchronous operations scoped to their conversations under StrictMode', async (context) => {

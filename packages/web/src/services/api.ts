@@ -372,6 +372,12 @@ export function createApiClient(config: ApiClientConfig) {
       })
     },
 
+    reopenThread(id: ThreadId, expectedVersion: number, clientRequestId = nextRequestId()) {
+      return requestJson(`/v1/threads/${encodeURIComponent(id)}/reopen`, Thread, {
+        method: 'POST', body: { clientRequestId, expectedVersion },
+      })
+    },
+
     replyToThread(id: ThreadId, input: ReplyThreadInput) {
       return requestJson(`/v1/threads/${encodeURIComponent(id)}/messages`, MessageResult, {
         method: 'POST',

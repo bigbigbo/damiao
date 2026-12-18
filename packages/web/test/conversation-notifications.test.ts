@@ -190,6 +190,29 @@ test('hidden or unfocused sends site notifications only, replaces by tag, and cl
   assert.equal(shown.length, 4)
 })
 
+test('desktop notifications resume after explicit reopen or a bootstrap showing the thread open', (context) => {
+  const { notifications, receive, shown, setFocused } = setup(context)
+  const openThread = { id: side, title: '发布核对', summary: null, status: 'open', version: 3, updatedAt: stamp } as const
+  setFocused(false)
+  notifications.discard(lane)
+  receive(message(1, side))
+  assert.deepEqual(shown, [])
+
+  notifications.reopen(lane)
+  receive(message(2, side, '取消归档后的后台消息'))
+  assert.equal(shown[0]?.options.body, '取消归档后的后台消息')
+
+  notifications.discard(lane)
+  notifications.bootstrap({ cursorSeq: EventSeq.make(3), threads: [{ ...openThread, status: 'closed', version: 4 }] })
+  receive(message(4, side))
+  assert.equal(shown.length, 1)
+  assert.equal(shown[0]?.closed, true)
+  notifications.bootstrap({ cursorSeq: EventSeq.make(5), threads: [{ ...openThread, version: 5 }] })
+  receive(message(5, side, '快照中已恢复的历史消息'))
+  receive(message(6, side, '快照恢复后的后台消息'))
+  assert.deepEqual(shown.map(({ options }) => options.body), ['取消归档后的后台消息', '快照恢复后的后台消息'])
+})
+
 test('cross-channel updates clear stale notification, bootstrap prunes closed threads, and batch clear publishes once', (context) => {
   const fixture = setup(context)
   const { notifications, receive, shown } = fixture

@@ -8,9 +8,8 @@ import {
   type Message,
   ThreadId,
   type Thread,
-  type ThreadPage,
 } from '@damiao/contracts'
-import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useRouter, useRouterState } from '@tanstack/react-router'
 import { useActor } from '@xstate/react'
 import { Effect } from 'effect'
@@ -55,6 +54,7 @@ import {
   usePostMainMessage,
   useReadReceipts,
   useRenameThread,
+  useReopenThread,
   useSchedules,
   useStreamingDrafts,
   useThreadMessages,
@@ -63,7 +63,7 @@ import {
   useWorkspaceMeta,
 } from './queries/hooks.js'
 import { queryKeys } from './queries/keys.js'
-import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, mergeReadReceiptRecords, refreshWorkspaceMeta } from './queries/sync.js'
+import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, getCachedThread, mergeReadReceiptRecords, refreshWorkspaceMeta } from './queries/sync.js'
 import { getWorkspaceCanvas, type WorkspaceLayoutState } from './router.js'
 import { createApiClient } from './services/api.js'
 import { createConversationNotifications, isConversationForeground } from './services/conversationNotifications.js'
@@ -191,14 +191,21 @@ export function App() {
   useDisposeOnUnmount(unread)
   useDisposeOnUnmount(notifications)
 
-  const discardThreadState = useCallback((threadId: ThreadId, returnToMain: boolean) => {
+  const reopenThreadState = useCallback((threadId: ThreadId, through?: number) => {
+    const key = threadConversation(threadId)
+    unread.reopen(key, through)
+    notifications.reopen(key)
+  }, [notifications, unread])
+
+  const handleThreadClosed = useCallback((threadId: ThreadId, version: number, previous?: Thread) => {
+    if (previous && (previous.status === 'closed' || previous.version > version)) return
     const key = threadConversation(threadId)
     unread.dismiss(key)
     notifications.discard(key)
     composerSessions.discard(key)
     setArchiveConfirm((current) => current?.thread.id === threadId ? null : current)
     const current = getWorkspaceCanvas(router.state)
-    if (returnToMain && current.layout === 'focusedThread' && current.threadId === threadId && current.aroundSeq === undefined) {
+    if (previous?.status === 'open' && current.layout === 'focusedThread' && current.threadId === threadId && current.aroundSeq === undefined) {
       void router.navigate({ to: '/', replace: true })
     }
   }, [composerSessions, notifications, router, unread])
@@ -274,9 +281,11 @@ export function App() {
         const currentThreadId = getCanvasThreadId(getWorkspaceCanvas(router.state))
         if (event.type === 'thread.closed') {
           const threadId = ThreadId.make(event.entityId)
-          const listed = queryClient.getQueryData<readonly Thread[]>(queryKeys.threads)?.find(({ id }) => id === threadId)
-          const detail = queryClient.getQueryData<InfiniteData<ThreadPage>>(queryKeys.thread(threadId))?.pages[0]?.thread
-          discardThreadState(threadId, (listed ?? detail)?.status === 'open')
+          handleThreadClosed(threadId, event.version, getCachedThread(queryClient, threadId))
+        } else if (event.type === 'thread.reopened') {
+          const threadId = ThreadId.make(event.entityId)
+          const cached = getCachedThread(queryClient, threadId)
+          if (cached?.status !== 'closed' || cached.version <= event.version) reopenThreadState(threadId, event.seq)
         }
         void applySseEvent(queryClient, api, event, currentThreadId)
       },
@@ -284,7 +293,7 @@ export function App() {
         applyBrainDelta(queryClient, delta)
       },
     }),
-    [api, discardThreadState, initialToken, notifications, queryClient, router, unread, workspaceSend],
+    [api, handleThreadClosed, initialToken, notifications, queryClient, reopenThreadState, router, unread],
   )
 
   const [connectionSnapshot, connectionSend] = useActor(connectionMachine, {
@@ -327,12 +336,14 @@ export function App() {
   const decisionsQuery = usePendingDecisions(api, queriesEnabled)
   const threadsQuery = useThreads(api, queriesEnabled)
   const archivedThreadsQuery = useArchivedThreads(api, queriesEnabled)
-  const allKnownThreads = useMemo(
-    () => [...threadsQuery.threads, ...archivedThreadsQuery.threads],
-    [threadsQuery.threads, archivedThreadsQuery.threads],
-  )
-  const listedThread = archivedThreadsQuery.threads.find(({ id }) => id === activeThreadId)
-    ?? threadsQuery.threads.find(({ id }) => id === activeThreadId)
+  const allKnownThreads = useMemo(() => {
+    const latest = new Map(threadsQuery.threads.map((thread) => [thread.id, thread]))
+    for (const thread of archivedThreadsQuery.threads) {
+      if (thread.version > (latest.get(thread.id)?.version ?? -1)) latest.set(thread.id, thread)
+    }
+    return [...latest.values()]
+  }, [threadsQuery.threads, archivedThreadsQuery.threads])
+  const listedThread = allKnownThreads.find(({ id }) => id === activeThreadId)
   // The two lists each contain at most 100 threads, so an older permalink needs a detail lookup.
   const threadLookup = useThreadMessages(api, listedThread || !queriesEnabled ? null : activeThreadId)
   const activeThread = queriesEnabled ? listedThread ?? threadLookup.thread : null
@@ -354,13 +365,17 @@ export function App() {
     setNotice('找不到这条旁聊，已返回主对话。')
     void router.navigate({ to: '/', replace: true })
   }, [missingThread, router])
-  useEffect(() => {
-    for (const thread of archivedThreadsQuery.threads) {
-      const key = threadConversation(thread.id)
-      unread.dismiss(key)
-      notifications.discard(key)
+  useLayoutEffect(() => {
+    if (!queriesEnabled) return
+    for (const thread of allKnownThreads) {
+      if (thread.status === 'open') reopenThreadState(thread.id)
+      else {
+        const key = threadConversation(thread.id)
+        unread.dismiss(key)
+        notifications.discard(key)
+      }
     }
-  }, [archivedThreadsQuery.threads, notifications, unread])
+  }, [allKnownThreads, notifications, queriesEnabled, reopenThreadState, unread])
   useLayoutEffect(() => {
     const desktop = window.matchMedia('(min-width: 48rem)')
     function updateReadConversation() {
@@ -400,7 +415,8 @@ export function App() {
   const postMainMutation = usePostMainMessage(api)
   const abortBrainMutation = useAbortBrain(api)
   const openThreadMutation = useOpenThread(api)
-  const closeThreadMutation = useCloseThread(api)
+  const closeThreadMutation = useCloseThread(api, handleThreadClosed)
+  const reopenThreadMutation = useReopenThread(api, reopenThreadState)
   const renameThreadMutation = useRenameThread(api)
   const answerDecisionMutation = useAnswerDecision(api)
 
@@ -445,8 +461,7 @@ export function App() {
   const brief = meta?.brief ?? []
   const enabledMiniApps = meta?.enabledMiniApps ?? []
   const pendingDecisions = decisionsQuery.decisions
-  const threads = threadsQuery.threads
-  const archivedThreads = archivedThreadsQuery.threads
+  const threads = allKnownThreads.filter(({ status }) => status === 'open')
   const readReceipts = readReceiptsQuery.data ?? {}
   const brainFailures = brainFailuresQuery.data ?? {}
 
@@ -515,7 +530,7 @@ export function App() {
     setArchiveConfirm((current) => current ? { ...current, error: null } : null)
     try {
       await closeThreadMutation.mutateAsync(resolvedArchiveThread)
-      discardThreadState(resolvedArchiveThread.id, true)
+      setArchiveConfirm((current) => current?.thread.id === resolvedArchiveThread.id ? null : current)
     } catch (error) {
       setArchiveConfirm((current) => current ? { ...current, error: formatApiError(error) } : null)
     } finally {
@@ -574,7 +589,6 @@ export function App() {
     openScheduleCount: scheduleItems?.filter(isOpenSchedule).length,
     hasScheduleAttention: scheduleItems?.some(scheduleNeedsAttention),
     threads,
-    archivedThreads,
     miniApps: enabledMiniApps,
     connectionTone: connectionPresentation.tone,
     connectionLabel: connectionPresentation.label,
@@ -752,12 +766,18 @@ export function App() {
               api={api}
               assistantName={assistantName}
               threadId={activeThread.id}
-              archived={activeThreadArchived}
+              listedThread={activeThread}
+              onReopenThread={reopenThreadMutation.mutateAsync}
               aroundSeq={aroundSeq}
               jumpVersion={searchJumpVersion}
-              onExitHistory={() => void router.navigate({
-                to: '/threads/$threadId', params: { threadId: activeThread.id }, search: {}, replace: true,
-              })}
+              onExitHistory={() => {
+                const current = getWorkspaceCanvas(router.state)
+                if (current.layout === 'focusedThread' && current.threadId === activeThread.id && current.aroundSeq === aroundSeq) {
+                  void router.navigate({
+                    to: '/threads/$threadId', params: { threadId: activeThread.id }, search: {}, replace: true,
+                  })
+                }
+              }}
               composerSession={activeThreadOpen ? composerSessions.get(threadConversation(activeThread.id)) : undefined}
               readReceipts={readReceipts}
               pendingDecisions={pendingDecisions}
@@ -827,6 +847,8 @@ export function App() {
         hasToken={Boolean(connectionSnapshot.context.token)}
         effectiveBrainModel={meta?.effectiveBrainModel ?? null}
         notifications={notifications}
+        onOpenThread={openThread}
+        onReopenThread={reopenThreadMutation.mutateAsync}
         onOpenChange={(open) => {
           if (!open) workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}

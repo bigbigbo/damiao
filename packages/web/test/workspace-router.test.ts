@@ -416,18 +416,20 @@ test('thread.closed during historical pagination keeps the side-chat anchor, scr
   const earlier = [...window.document.querySelectorAll('button')].find((button) => button.textContent?.includes('加载更早回复'))!
   await act(() => earlier.click())
   await until(() => olderRequested)
-  await act(() => {
+  await act(async () => {
     isClosed = true
     const event = { seq: 9, type: 'thread.closed', entityId: active.id, version: 2, summary: {}, createdAt: active.updatedAt }
     stream!.enqueue(new TextEncoder().encode(`id: 9\ndata: ${JSON.stringify(event)}\n\n`))
+    await delay(0)
   })
   await until(() => query('[data-testid="thread-readonly-banner"]'))
   assert.equal(history.location.href, anchoredPath)
   assert.equal(query(scrollSelector), scroller)
   assert.equal(scroller.scrollTop, 137)
-  await act(() => {
+  await act(async () => {
     archiveList.resolve(Response.json([closed]))
     older.resolve(historicalPage(5, null))
+    await delay(0)
   })
   await until(() => query('#message-history-5'))
   assert.equal(history.location.href, anchoredPath)

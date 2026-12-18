@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { Search, Sparkles } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { queryKeys } from '../queries/keys.js'
 import type { ApiClient } from '../services/api.js'
 import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
@@ -46,7 +47,7 @@ function SearchContent({ api, currentThreadId, onSelect, inputRef }: SearchProps
   const term = raw.trim()
   const threadId = currentOnly ? currentThreadId : undefined
   const currentScope = currentOnly && currentThreadId !== undefined
-  const queryKey = ['conversationSearch', term, currentScope, threadId] as const
+  const queryKey = [...queryKeys.conversationSearch, term, currentScope, threadId] as const
   const key = JSON.stringify(queryKey)
   const activeAI = ai?.key === key ? ai : undefined
   const input: ConversationSearchInput = { query: term, ...(currentScope ? { threadId } : {}) }

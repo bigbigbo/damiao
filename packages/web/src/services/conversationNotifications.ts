@@ -165,6 +165,10 @@ export function createConversationNotifications(openConversation: (threadId: Thr
       dismiss(key)
     },
 
+    reopen(key: ConversationKey) {
+      closed.delete(key)
+    },
+
     dismissToast,
     openToast(toast: ConversationToast) {
       navigate(toast.key, toast.threadId)
@@ -186,6 +190,7 @@ export function createConversationNotifications(openConversation: (threadId: Thr
       cursor = Math.max(cursor, snapshot.cursorSeq)
       if (!snapshot.threads) return
       const open = new Set(snapshot.threads.filter(({ status }) => status === 'open').map(({ id }) => threadConversation(id)))
+      for (const key of open) closed.delete(key)
       for (const key of new Set([...timers.keys(), ...desktop.keys()])) {
         if (key !== 'main' && !open.has(key)) dismiss(key)
       }

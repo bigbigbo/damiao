@@ -894,6 +894,31 @@ async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, pr
   return { chat, json, settled }
 }
 
+test('reopened side chats continue the same persisted Pi session', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { provider, wireText } = await loopbackModel(context, dirs.root, [
+    textReply('Before archive reply'), textReply('After archive reply'),
+  ])
+  const { json, settled } = await startLoopbackDaemon(dirs, provider)
+  const command = (expectedVersion = 0) => ({ clientRequestId: ClientRequestId.make(randomUUID()), expectedVersion })
+  const thread = await json<Thread>('/threads', { ...command(), title: 'Persistent side chat' })
+  const path = `/threads/${thread.id}`
+  const first = await json<MessageResult>(`${path}/messages`, { ...command(thread.version), content: 'Before archive question' })
+  await settled(({ threads }) => threads?.[0]?.version === first.threadVersion! + 1)
+  const before = await json<ThreadPage>(path)
+  const closed = await json<Thread>(`${path}/close`, command(before.thread.version))
+  assert.equal(closed.status, 'closed')
+  const reopened = await json<Thread>(`${path}/reopen`, command(closed.version))
+  const second = await json<MessageResult>(`${path}/messages`, { ...command(reopened.version), content: 'After archive question' })
+  assert.equal(second.message.threadId, thread.id)
+  await settled(({ threads }) => threads?.[0]?.version === second.threadVersion! + 1)
+  assert.deepEqual((await json<ThreadPage>(path)).messages.map(({ content }) => content), [
+    'Before archive question', 'Before archive reply', 'After archive question', 'After archive reply',
+  ])
+  assert.match(wireText(1, 'user').join('\n'), /Before archive question[\s\S]*After archive question/)
+  assert.deepEqual(wireText(1, 'assistant'), ['Before archive reply'])
+})
+
 test('conversation search uses the configured Pi provider only on demand and the Brain tool searches archived history', async (context) => {
   const dirs = await fixture(context)
   const { provider, requests, wireText } = await loopbackModel(context, dirs.root, [

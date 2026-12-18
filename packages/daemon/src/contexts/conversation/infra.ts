@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, isQuoteCandidate, quoteExcerpt,
+import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, isQuoteCandidate, quoteExcerpt, threadListLimit,
   type AdvanceLastSeen, type AgentEvent, type AnswerDecision, type Bootstrap, type BriefingCategory, type BriefingItem,
   type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
   type JsonValue, type LastSeen, type Message, type MessagePage, type MessageReadReceipt, type PageQuery, type Thread, type ThreadStatus,
@@ -10,7 +10,7 @@ import {
   decodeEvent, eventColumns, SqliteStore,
   type Connection, type EventRow, type WriteTransaction,
 } from '../../platform/sqlite-store.js'
-import { checkAnswer, checkLastSeen, checkReply, checkVersion, Conversation, required } from './domain.js'
+import { checkAnswer, checkLastSeen, checkReply, checkThreadStatusChange, checkVersion, Conversation, required } from './domain.js'
 import { searchConversations } from './search.js'
 
 const messageColumns = `
@@ -46,7 +46,7 @@ function getThread(db: Connection, id: ThreadId): Thread {
 
 function listThreads(db: Connection, status: ThreadStatus = 'open'): Thread[] {
   return db.prepare<[ThreadStatus], Thread>(`
-    SELECT ${threadColumns} FROM threads WHERE status = ? ORDER BY updated_at DESC, id LIMIT 100
+    SELECT ${threadColumns} FROM threads WHERE status = ? ORDER BY updated_at DESC, id LIMIT ${threadListLimit}
   `).all(status)
 }
 
@@ -346,12 +346,16 @@ function createSideChat(tx: WriteTransaction, input: CreateThread): Thread {
   return getThread(db, id)
 }
 
-function closeSideChat({ db, appendEvent }: WriteTransaction, id: ThreadId, expectedVersion: number): Thread {
+function setSideChatStatus(
+  { db, appendEvent }: WriteTransaction, id: ThreadId, expectedVersion: number, status: ThreadStatus,
+): Thread {
   const thread = getThread(db, id)
-  checkReply(thread, expectedVersion)
-  const event = appendEvent({ type: 'thread.closed', entityId: id, version: thread.version + 1, summary: {} })
-  db.prepare("UPDATE threads SET status = 'closed', version = ?, updated_at = ? WHERE id = ?")
-    .run(event.version, event.createdAt, id)
+  checkThreadStatusChange(thread, expectedVersion, status)
+  const event = appendEvent({
+    type: status === 'open' ? 'thread.reopened' : 'thread.closed', entityId: id, version: thread.version + 1, summary: {},
+  })
+  db.prepare('UPDATE threads SET status = ?, version = ?, updated_at = ? WHERE id = ?')
+    .run(status, event.version, event.createdAt, id)
   return getThread(db, id)
 }
 
@@ -493,7 +497,8 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
       checkVersion(0, input.expectedVersion)
       return createSideChat(tx, input)
     }),
-    closeSideChat: (id, input) => store.command(`sideChat.close:${id}`, input, (tx) => closeSideChat(tx, id, input.expectedVersion)),
+    closeSideChat: (id, input) => store.command(`sideChat.close:${id}`, input, (tx) => setSideChatStatus(tx, id, input.expectedVersion, 'closed')),
+    reopenSideChat: (id, input) => store.command(`sideChat.reopen:${id}`, input, (tx) => setSideChatStatus(tx, id, input.expectedVersion, 'open')),
     renameSideChat: (id, input) => {
       const normalized = { ...input, title: input.title.trim(), expectedVersion: 0 }
       return store.command(`sideChat.rename:${id}`, normalized, (tx) => renameSideChat(tx, id, normalized.title))

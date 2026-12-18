@@ -35,7 +35,7 @@ export function ArchiveSideChatDialog({
         if (!open && !submitting) onCancel()
       }}
       title={`归档旁聊「${displayTitle}」？`}
-      description="归档后会从旁聊列表移出并转为只读，历史消息仍保留在已归档旁聊中。"
+      description="归档后会从旁聊列表移出并转为只读，历史消息仍会保留。你可以在「设置 › 数据和隐私」查看或取消归档，也可以通过搜索会话找到这条旁聊。"
       closeDisabled={submitting}
       className="w-[min(420px,calc(100vw-32px))]"
     >

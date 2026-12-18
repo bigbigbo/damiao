@@ -8,6 +8,7 @@ export type SettingsTab =
   | 'skills'
   | 'herdr'
   | 'proactive'
+  | 'privacy'
 
 export interface WorkspaceContext {
   readonly settingsTab: SettingsTab
