@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ValidationError, type HerdrCleanupResult, type JsonValue, type MessageId, type ThreadId } from '@damiao/contracts'
@@ -13,7 +13,7 @@ import { CapabilitySettings } from './capabilities.js'
 import type { BrainTool } from './domain.js'
 import {
   activeHerdrSession, closeHerdrSession, herdrSpawnLimit, needsHerdrInput, recordHerdrCompletion,
-  recordHerdrEvent, saveHerdrSession, type HerdrSession,
+  recordHerdrEvent, saveHerdrSession, sessionWorkers, type HerdrSession,
 } from './herdr-session.js'
 import { authorizedHerdrDirectory, herdrPromptState, matchesHerdrWorker, promptHerdrWorker, readHerdrWorker } from './herdr-worker-io.js'
 import { isBlockedDispatch, ownedWorkspace, reconcileHerdrLedger, releaseWorker, retiredWorkspaceLabels, workerArgs, workerColumns, workerLabel, workersInLedger, workspaceOf, type WorkerRow } from './herdr-ledger.js'
@@ -169,9 +169,25 @@ function sessionWorkspace(db: Connection, sessionId: string, workspaceId: string
     AND workspace_id = ? AND status <> 'released' AND state <> 'exited' LIMIT 1`).get(sessionId, workspaceId)
 }
 
-function inWorkspace(row: WorkerRow, owner: WorkerRow) {
+function inWorkspace(row: WorkerRow, owner: WorkerRow, liveId?: string) {
   return row.id === owner.id || (owner.workspaceId !== null && row.workspaceId === owner.workspaceId)
+    || (liveId !== undefined && row.workspaceId === liveId)
 }
+
+const inCleanupScope = (row: WorkerRow, threadId: ThreadId | null) => threadId === null || row.threadId === threadId
+function containsDirectory(root: string, path: string) {
+  const distance = relative(root, path)
+  return distance !== '..' && !distance.startsWith(`..${sep}`) && !isAbsolute(distance)
+}
+
+const cleanupRealpath = (path: string) => realpath(path).catch(async (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'ENOENT') throw error
+  try { await lstat(path) } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw cause
+  }
+  throw error
+})
 
 export class HerdrOrchestration {
   private tail = Promise.resolve()
@@ -203,9 +219,7 @@ export class HerdrOrchestration {
   private async allowedDirectory(cwd: string | null) {
     if (!cwd || !isAbsolute(cwd)) return false
     const [home, actual] = await Promise.all([realpath(this.directory), realpath(cwd)]).catch(() => [null, null])
-    if (!home || !actual) return false
-    const distance = relative(home, actual)
-    return distance === '..' || distance.startsWith(`..${sep}`) || isAbsolute(distance)
+    return !!home && !!actual && !containsDirectory(home, actual)
   }
 
   tools(scope: Scope): BrainTool[] {
@@ -219,7 +233,7 @@ export class HerdrOrchestration {
       execute: (input, signal) => this.gateway.withEndpoint(() => this.status(Schema.decodeUnknownSync(statusSchema, strict)(input ?? {}), scope, signal)),
     }, {
       name: 'herdr_cleanup', parameters: cleanupSchema,
-      description: 'Use mode stop with sessionId or workerId to stop coordination in this chat. Use mode release to safely remove an owned workspace or worktree. Use dryRun to preview releases. For a dirty worktree, explain which changes will be lost and ask for confirmation in chat. Only after the user explicitly confirms in a later message in this chat, retry the same target with the returned confirmToken.',
+      description: 'Use mode stop with sessionId or workerId to stop coordination in this chat. Use mode release to safely remove an owned workspace or worktree. Use dryRun to preview releases. The main chat can preview and release owned workspaces across chats; side chats are limited to their own. For a dirty worktree, explain which changes will be lost and ask for confirmation in chat. Only after the user explicitly confirms in a later message in this chat, retry the same target with the returned confirmToken.',
       execute: async (input, signal) => {
         const decoded = decodeCleanup(input ?? {})
         if (decoded.confirmToken && (decoded.dryRun || decoded.mode === 'stop')) {
@@ -512,7 +526,7 @@ export class HerdrOrchestration {
 
   private async stop(input: Cleanup, scope: Scope): Promise<JsonValue> {
     if (input.workspaceId || input.worktreePath || input.dryRun || (input.sessionId && input.workerId)) return { status: 'invalid_target' }
-    const result = await this.write((db): JsonValue => {
+    const result = await this.write<{ status: string; sessions: string[] } | { status: 'stopped'; sessionId: string }>((db) => {
       const ids = db.prepare<[ThreadId | null, string | null, string | null, string | null], { id: string }>(`
         SELECT id FROM herdr_sessions WHERE status = 'active' AND thread_id IS ? AND id = COALESCE(?, id)
           AND (? IS NULL OR id = (SELECT session_id FROM herdr_workers WHERE id = ?))`)
@@ -521,8 +535,21 @@ export class HerdrOrchestration {
       closeHerdrSession(db, ids[0]!.id, 'cancelled', now())
       return { status: 'stopped', sessionId: ids[0]!.id }
     })
-    if (result && typeof result === 'object' && 'status' in result && result.status === 'stopped') scope.onChange()
+    if ('sessionId' in result) {
+      this.releaseEphemeralSessionWorkspaces(result.sessionId)
+      scope.onChange()
+    }
     return result
+  }
+
+  releaseEphemeralSessionWorkspaces(sessionId: string): void {
+    // Queue after in-flight dispatches without holding up the committed stop or delivery.
+    void this.withEndpoint(async () => {
+      const owners = await this.read((db) => sessionWorkers(db, sessionId).filter(({ ownsWorkspace }) => ownsWorkspace === 1))
+      for (const { id } of owners) {
+        await this.cleanupWorkspace({ workerId: id }, { sessionId }).catch(() => undefined)
+      }
+    }).catch(() => undefined)
   }
 
   private async status(input: typeof statusSchema.Type, scope: Scope, signal?: AbortSignal): Promise<JsonValue> {
@@ -674,26 +701,29 @@ export class HerdrOrchestration {
     if (count) return this.cleanupWorkspace(input, scope, signal)
     const rows = await this.read(workersInLedger)
     const previews = []
-    for (const row of rows.filter((item) => item.ownsWorkspace && item.threadId === scope.threadId)) {
+    for (const row of rows.filter((item) => item.ownsWorkspace === 1 && inCleanupScope(item, scope.threadId))) {
       previews.push({ workerId: row.id, ...await this.cleanupWorkspace({ workerId: row.id, dryRun: true }, scope, signal) })
     }
     return { status: 'preview', workspaces: previews }
   }
 
-  private async cleanupWorkspace(input: Cleanup, scope: Scope, signal?: AbortSignal): Promise<HerdrCleanupResult> {
+  private async cleanupWorkspace(input: Cleanup, scope: Pick<Scope, 'originMessageId' | 'threadId'> | { sessionId: string },
+    signal?: AbortSignal): Promise<HerdrCleanupResult> {
     signal?.throwIfAborted()
-    const { scoped, rows, retiredLabels, originSeq } = await this.read((db) => {
+    const automatic = 'sessionId' in scope
+    const { scoped, all, threadId, retiredLabels, originSeq } = await this.read((db) => {
       const all = workersInLedger(db)
       const selected = all.find((row) => row.id === input.workerId
         || (input.workspaceId !== undefined && row.workspaceId === input.workspaceId)
         || (input.worktreePath !== undefined && row.worktreePath === resolve(input.worktreePath)))
       const owner = selected && all.find((row) => row.ownsWorkspace === 1 && inWorkspace(selected, row))
-      const rows = owner ? all.filter((row) => inWorkspace(row, owner)) : []
-      const otherThread = rows.some((row) => row.threadId !== scope.threadId)
-      const originSeq = db.prepare<[MessageId, ThreadId | null], number>(
+      const threadId = automatic ? owner?.threadId ?? null : scope.threadId
+      const inScope = owner && (!automatic || owner.sessionId === scope.sessionId)
+        && all.every((row) => !inWorkspace(row, owner) || inCleanupScope(row, threadId))
+      const originSeq = automatic ? undefined : db.prepare<[MessageId, ThreadId | null], number>(
         "SELECT seq FROM messages WHERE id = ? AND thread_id IS ? AND role = 'user'",
-      ).pluck().get(scope.originMessageId, scope.threadId)
-      return { scoped: otherThread ? undefined : owner, rows, retiredLabels: retiredWorkspaceLabels(db), originSeq }
+      ).pluck().get(scope.originMessageId, threadId)
+      return { scoped: inScope ? owner : undefined, all, threadId, retiredLabels: retiredWorkspaceLabels(db), originSeq }
     })
     let workspaceId = scoped?.workspaceId ?? null
     let worktreePath = scoped?.worktreePath ?? null
@@ -705,21 +735,24 @@ export class HerdrOrchestration {
       ...(confirmToken === undefined ? {} : { confirmToken }),
     })
     const invalidConfirmation = () => result('invalid_confirmation', '确认令牌与本次清理不匹配或已失效。请重新检查目标，并等待用户发来下一条确认消息。')
+    const notOwned = () => ({ ...result('not_owned', '该工作区没有符合当前权限的创建记录。'), workspaceId: null, worktreePath: null, branch: null })
+    const workspaceChanged = () => result('unavailable', 'Herdr 工作区已变化，请刷新后重试。')
     const confirmation = scoped && this.cleanupConfirmations.get(scoped.id)
-    if (input.confirmToken && (!confirmation || confirmation.token !== input.confirmToken
-      || confirmation.threadId !== scope.threadId || confirmation.originMessageId === scope.originMessageId
+    if (input.confirmToken && (automatic || !confirmation || confirmation.token !== input.confirmToken
+      || confirmation.threadId !== threadId || confirmation.originMessageId === scope.originMessageId
       || originSeq === undefined || originSeq <= confirmation.seq || confirmation.expiresAt <= Date.now())) return invalidConfirmation()
-    if (!scoped) return result('not_owned', '该工作区没有符合当前权限的创建记录。')
-    const observed = await Promise.all([this.gateway.listWorkspaces(), this.gateway.listAgents()]).catch(() => null)
+    if (!scoped) return notOwned()
+    const observed = await Promise.all([this.gateway.listWorkspaces(), this.gateway.listAgents(signal)]).catch(() => null)
     if (!observed) return result('unavailable', '暂时无法核实 Herdr 工作区状态。')
     const workspace = ownedWorkspace(scoped, observed[0], retiredLabels)
+    const belongsToWorkspace = (row: WorkerRow) => inWorkspace(row, scoped, workspace?.id)
+    const rows = all.filter(belongsToWorkspace)
+    if (!rows.every((row) => inCleanupScope(row, threadId))) return notOwned()
     const worktree = scoped.worktreePath ?? (scoped.repoRoot ? workspace?.checkoutPath : null) ?? null
     workspaceId = workspace?.id ?? workspaceId
     worktreePath = worktree
-    const changedCheckout = (checkoutPath: string | null | undefined) =>
-      Boolean(scoped.worktreePath && checkoutPath && scoped.worktreePath !== checkoutPath)
-    if (changedCheckout(workspace?.checkoutPath)) return result('unavailable', 'Herdr 工作区已变化，请刷新后重试。')
-    if (scoped.repoRoot && workspace && !worktree) return result('cleanup_failed', '无法确认 Worktree 目录。')
+    if (workspace?.checkoutPath && workspace.checkoutPath !== worktree) return workspaceChanged()
+    if (scoped.repoRoot && !worktree && (workspace || automatic)) return result('cleanup_failed', '无法确认 Worktree 目录。')
     const associatedPanes = new Set(rows.map(({ paneId }) => paneId))
     const isMember = (paneId: string) => workspaceOf(paneId) === workspace?.id
       || workspaceOf(paneId) === scoped.workspaceId || associatedPanes.has(paneId)
@@ -728,24 +761,31 @@ export class HerdrOrchestration {
     const active = (agents: Agent[]) => this.read((db) => {
       const panes = JSON.stringify([...associatedPanes, ...agents.map(({ paneId }) => paneId)])
       return Boolean(db.prepare(`SELECT 1 FROM herdr_workers w JOIN herdr_sessions s ON s.id = w.session_id
-        WHERE s.status = 'active' AND w.status <> 'released' AND w.state <> 'exited'
+        WHERE s.status = 'active' AND w.status <> 'released'
           AND (w.workspace_id IN (?, ?) OR w.pane_id IN (SELECT value FROM json_each(?))) LIMIT 1`)
         .get(workspace?.id ?? null, scoped.workspaceId, panes))
     })
     if (await active(members)) return result('active_watch_exists', '工作区内仍有活动协调会话。')
     try {
       let force = false
-      if (worktree) {
-        if (!(await this.allowedDirectory(worktree))) return result('cleanup_failed', '无法确认 Worktree 目录。')
-        const physicalPath = await realpath(worktree)
-        const agentRelative = relative(physicalPath, await realpath(this.directory))
-        if (!isAbsolute(agentRelative) && agentRelative !== '..' && !agentRelative.startsWith(`..${sep}`)) {
+      if (worktree && !isAbsolute(worktree)) return result('cleanup_failed', '无法确认 Worktree 目录。')
+      const physicalPath = worktree ? await cleanupRealpath(worktree) : null
+      const missingWorktree = worktree !== null && physicalPath === null
+      if (worktree && physicalPath) {
+        if (automatic) return result('cleanup_failed', '自动清理会保留仍存在的 Worktree。')
+        const home = await realpath(this.directory)
+        if (containsDirectory(home, physicalPath)) return result('cleanup_failed', '无法确认 Worktree 目录。')
+        if (containsDirectory(physicalPath, home)) {
           return result('cleanup_failed', '该 Worktree 内包含助手数据目录。')
         }
+        const topLevel = (await this.git(physicalPath, ['rev-parse', '--show-toplevel'])).stdout.replace(/\r?\n$/, '')
+        if (!isAbsolute(topLevel) || await realpath(topLevel) !== physicalPath) {
+          return result('cleanup_failed', '无法确认 Worktree 的 Git 根目录。')
+        }
         const [status, history, currentBranch] = await Promise.all([
-          this.git(worktree, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none']),
-          this.git(worktree, ['log', '--oneline', `${scoped.baseRef ?? '@{upstream}'}..HEAD`, '--']).catch(() => null),
-          this.git(worktree, ['branch', '--show-current']),
+          this.git(physicalPath, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none']),
+          this.git(physicalPath, ['log', '--oneline', `${scoped.baseRef ?? '@{upstream}'}..HEAD`, '--']).catch(() => null),
+          this.git(physicalPath, ['branch', '--show-current']),
         ])
         dirtyFiles = status.stdout.split(/\r?\n/).filter(Boolean)
         commits = history?.stdout.split(/\r?\n/).filter(Boolean) ?? []
@@ -762,30 +802,36 @@ export class HerdrOrchestration {
             if (pending.expiresAt <= issuedAt) this.cleanupConfirmations.delete(id)
           }
           const token = randomUUID()
-          this.cleanupConfirmations.set(scoped.id, { token, threadId: scope.threadId, originMessageId: scope.originMessageId,
+          this.cleanupConfirmations.set(scoped.id, { token, threadId, originMessageId: scope.originMessageId,
             seq: originSeq, snapshot, expiresAt: issuedAt + CLEANUP_CONFIRMATION_MS })
           return result('dirty_worktree', message, token)
         }
       } else if (input.confirmToken) return invalidConfirmation()
-      if (input.dryRun) return result('cleanable', '可以安全清理。Git 分支会保留。')
+      const unverifiedWorkspace = (workspaces: typeof observed[0]) =>
+        !physicalPath && !workspace && workspaces.some(({ id }) => id === scoped.workspaceId)
+      if (unverifiedWorkspace(observed[0])) return workspaceChanged()
+      if (input.dryRun) return result('cleanable', missingWorktree ? 'Worktree 目录已不存在，可以安全清理残留工作区和台账。' : '可以安全清理。Git 分支会保留。')
       signal?.throwIfAborted()
       // Preflight can take time. Check for new work or active sessions again before removing anything.
-      const [latestWorkspaces, latestAgents] = await Promise.all([this.gateway.listWorkspaces(), this.gateway.listAgents()])
+      const [latestWorkspaces, latestAgents] = await Promise.all([this.gateway.listWorkspaces(), this.gateway.listAgents(signal)])
       const latestWorkspace = ownedWorkspace(scoped, latestWorkspaces, retiredLabels)
-      if (workspace?.id !== latestWorkspace?.id || changedCheckout(latestWorkspace?.checkoutPath)) return result('unavailable', 'Herdr 工作区已变化，请刷新后重试。')
+      if (workspace?.id !== latestWorkspace?.id || workspace?.checkoutPath !== latestWorkspace?.checkoutPath
+        || unverifiedWorkspace(latestWorkspaces)) return workspaceChanged()
       const latest = latestAgents.filter(({ paneId }) => isMember(paneId))
       if (latestWorkspace?.status === 'working' || latest.some(({ status }) => status === 'working')) return result('agent_working', '工作区内仍有 Agent 在运行。')
+      if (missingWorktree && await cleanupRealpath(worktree)) return workspaceChanged()
       if (await active(latest)) return result('active_watch_exists', '工作区内仍有活动协调会话。')
       signal?.throwIfAborted()
       if (force && (!confirmation || confirmation.expiresAt <= Date.now())) return invalidConfirmation()
       this.cleanupConfirmations.delete(scoped.id)
-      if (workspace && worktree) await this.gateway.removeWorktree({ workspaceId: workspace.id, force })
-      else if (workspace) await this.gateway.closeWorkspace(workspace.id)
-      else if (worktree && scoped.repoRoot) await this.git(scoped.repoRoot, ['worktree', 'remove', ...(force ? ['--force'] : []), '--', worktree])
-      else if (worktree) return result('cleanup_failed', '无法确认 Worktree 所属仓库。')
+      if (worktree && !missingWorktree) {
+        if (workspace) await this.gateway.removeWorktree({ workspaceId: workspace.id, force })
+        else if (scoped.repoRoot) await this.git(scoped.repoRoot, ['worktree', 'remove', ...(force ? ['--force'] : []), '--', worktree])
+        else return result('cleanup_failed', '无法确认 Worktree 所属仓库。')
+      } else if (workspace) await this.gateway.closeWorkspace(workspace.id)
       await this.write((db, tx) => {
         for (const row of workersInLedger(db)) {
-          if (inWorkspace(row, scoped)) releaseWorker(tx, row.id, now())
+          if (belongsToWorkspace(row)) releaseWorker(tx, row.id, now())
         }
       })
       return result('cleaned', '已清理。Git 分支会保留。')
