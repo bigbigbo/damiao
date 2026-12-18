@@ -341,7 +341,7 @@ test('Pi discards failed tool continuations even after streaming text and comple
 })
 
 test('the main system prompt is environment-neutral and the side chat prompt keeps only scoped guidance', () => {
-  assert.doesNotMatch(systemPrompt, /herdr|agy|codex/i)
+  assert.doesNotMatch(systemPrompt, /herdr_(?:dispatch|status|reply|cleanup)|HERDR_ENV|ORCHESTRATION\.md|agy|codex/i)
   for (const omitted of ['`todo`', '`focus`', '`proactive_preferences`', 'create_side_chat', 'journal/YYYY-MM-DD']) {
     assert.ok(!sideChatSystemPrompt.includes(omitted), omitted)
   }

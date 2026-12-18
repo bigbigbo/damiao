@@ -218,6 +218,8 @@ test('command environment strips caller context, preserves the socket, and targe
 test('both front chat scopes assemble state-appropriate prompts and the new-user scaffold has no orchestration defaults', async (context) => {
   for (const scope of ['main', 'side_chat'] as const) {
     const orchestration = 'Use an independent reviewer.'
+    const base = buildSystemPrompt(scope)
+    assert.doesNotMatch(base, /herdr_(?:dispatch|status|reply|cleanup)|ORCHESTRATION\.md|HERDR_ENV/i)
     for (const state of ['ready', 'absent', 'stopped', 'incompatible'] as const) {
       const prompt = buildSystemPrompt(scope, { state, skillEnabled: true, orchestration })
       assert.doesNotMatch(prompt, /\bagy\b|\bcodex\b/)
@@ -229,10 +231,10 @@ test('both front chat scopes assemble state-appropriate prompts and the new-user
         assert.match(prompt, new RegExp(`## ORCHESTRATION.md\n${orchestration}`))
       } else {
         assert.doesNotMatch(prompt, /herdr_status|ORCHESTRATION\.md/)
-        if (state === 'absent') assert.doesNotMatch(prompt, /herdr/i)
+        if (state === 'absent') assert.equal(prompt, base)
         else assert.match(prompt, state === 'stopped' ? /前台派工时会尝试启动 Herdr/ : /客户端与服务端版本/)
       }
-      assert.doesNotMatch(buildSystemPrompt(scope, { state, skillEnabled: false, orchestration }), /herdr|ORCHESTRATION\.md/i)
+      assert.equal(buildSystemPrompt(scope, { state, skillEnabled: false, orchestration }), base)
     }
   }
   const directory = await mkdtemp(join(tmpdir(), 'damiao-scaffold-'))
