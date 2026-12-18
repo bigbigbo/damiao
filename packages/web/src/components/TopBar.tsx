@@ -1,6 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { maxThreadTitleLength } from '@damiao/contracts'
-import { ArrowLeft, Columns2, Menu, MessageSquare, Pencil, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Columns2, Menu, MessageSquare, Pencil, RefreshCw, Search } from 'lucide-react'
 import type { Ref } from 'react'
 import { useInlineRename } from '../hooks/useInlineRename.js'
 import { Badge } from './ui/badge.js'
@@ -11,6 +11,10 @@ import { StatusDot } from './ui/status-dot.js'
 const pill = 'h-10 rounded-full px-2.5 shadow-2xs md:h-7 md:px-3'
 const idlePill = 'border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-elevated)]/65 text-[var(--damiao-text-secondary)] hover:border-[var(--damiao-border-strong)] hover:bg-[var(--damiao-surface-elevated)] hover:text-[var(--damiao-text-primary)]'
 const openPill = 'border-transparent bg-stone-800 text-[#faf8f5] hover:bg-stone-700 dark:bg-[var(--damiao-choice-bg)] dark:text-[var(--damiao-choice-text)] dark:hover:bg-[var(--damiao-choice-hover)]'
+
+function searchShortcutLabel() {
+  return typeof window !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(window.navigator.platform) ? '⌘K' : 'Ctrl+K'
+}
 
 export interface TopBarProps {
   readonly title: string
@@ -29,6 +33,7 @@ export interface TopBarProps {
   /** Raw stored title seeded into the inline editor; falls back to the displayed title. */
   readonly editableTitle?: string
   readonly onRenameTitle?: (title: string) => Promise<unknown>
+  readonly onSearchConversations?: () => void
   readonly onReturnMain?: () => void
   readonly onToggleMiniAppSplit: () => void
   readonly onRetryConnection: () => void
@@ -108,6 +113,7 @@ export function TopBar({
   renameTargetId,
   editableTitle,
   onRenameTitle,
+  onSearchConversations,
   onReturnMain,
   onToggleMiniAppSplit,
   onRetryConnection,
@@ -182,6 +188,22 @@ export function TopBar({
             className="h-10 rounded-full px-2.5 text-[var(--damiao-text-secondary)] md:h-7">
             {isSideChat ? <ArrowLeft className="size-3.5" strokeWidth={1.5} /> : <MessageSquare className="size-3.5" strokeWidth={1.5} />}
             <span className="hidden lg:inline">返回主对话</span>
+          </Button>
+        ) : null}
+        {onSearchConversations ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onSearchConversations}
+            aria-label="搜索会话"
+            title={`搜索会话 (${searchShortcutLabel()})`}
+            aria-keyshortcuts="Meta+K Control+K"
+            data-testid="topbar-search-button"
+            className={cn(pill, 'w-10 px-0 md:w-auto md:gap-1.5 md:px-2.5', idlePill)}
+          >
+            <Search className="size-4 md:size-3.5" aria-hidden="true" strokeWidth={1.5} />
+            <span className="hidden text-[12px] lg:inline">搜索</span>
+            <kbd className="hidden font-sans text-[10.5px] text-[var(--damiao-text-muted)] md:inline">{searchShortcutLabel()}</kbd>
           </Button>
         ) : null}
       </div>

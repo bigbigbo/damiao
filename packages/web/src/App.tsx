@@ -568,7 +568,6 @@ export function App() {
     connectionTone: connectionPresentation.tone,
     connectionLabel: connectionPresentation.label,
     onSelectMain: () => { closeMobileSidebar(); openMain() },
-    onSearchConversations: queriesEnabled ? () => { closeMobileSidebar(); setSearchOpen(true) } : undefined,
     onSelectFocus: () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) },
     onSelectLibrary: () => { closeMobileSidebar(); openAsset(null) },
     onSelectThread: (threadId) => { closeMobileSidebar(); openThread(threadId) },
@@ -643,6 +642,7 @@ export function App() {
             onRenameTitle={showThreadCanvas && activeThread && activeThreadOpen
               ? (title) => handleRenameSideChat(activeThread, title)
               : undefined}
+            onSearchConversations={queriesEnabled ? () => setSearchOpen(true) : undefined}
             onReturnMain={showThreadCanvas || showMiniApp ? openMain : undefined}
             onToggleMiniAppSplit={() => {
               if (activeMiniAppId !== null) openMiniApp(activeMiniAppId, !isMiniAppSplit)

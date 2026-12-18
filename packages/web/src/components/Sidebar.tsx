@@ -1,6 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { defaultAssistantName, maxThreadTitleLength, type Bootstrap, type LiveActivitySnapshot, type Thread, type ThreadId } from '@damiao/contracts'
-import { AppWindow, ChevronDown, ChevronRight, Library, ListTodo, MessageSquare, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, Sun, X } from 'lucide-react'
+import { AppWindow, ChevronDown, ChevronRight, Library, ListTodo, MessageSquare, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings, Sun, X } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useInlineRename } from '../hooks/useInlineRename.js'
 import { threadConversation } from '../services/conversationStorage.js'
@@ -16,10 +16,6 @@ import { DamiaoLiveDesk } from './DamiaoLiveDesk.js'
 const selectedEntry = 'bg-[var(--damiao-surface-active-pill)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-pill)] ring-1 ring-[var(--damiao-border-hairline)]'
 const idleEntry = 'text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]'
 const themeIcons = { system: Monitor, light: Sun, dark: Moon }
-
-function searchShortcutLabel() {
-  return typeof window !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(window.navigator.platform) ? '⌘K' : 'Ctrl+K'
-}
 
 function UnreadIndicator({ count, collapsed }: { count: number; collapsed: boolean }) {
   if (!count) return null
@@ -146,7 +142,6 @@ export interface SidebarProps {
   readonly connectionTone: StatusDotTone
   readonly connectionLabel: string
   readonly onSelectMain: () => void
-  readonly onSearchConversations?: () => void
   readonly onSelectFocus?: () => void
   readonly onSelectLibrary?: () => void
   readonly onSelectThread?: (threadId: ThreadId) => void
@@ -177,7 +172,6 @@ export function Sidebar({
   connectionTone,
   connectionLabel,
   onSelectMain,
-  onSearchConversations,
   onSelectFocus,
   onSelectLibrary,
   onSelectThread,
@@ -256,15 +250,6 @@ export function Sidebar({
 
       <nav className={cn('flex flex-1 flex-col gap-5 overflow-y-auto px-2.5 py-3', collapsed && 'gap-3 px-2')}>
         <div className="flex flex-col gap-1">
-          {onSearchConversations ? (
-            <button type="button" onClick={onSearchConversations} title="搜索会话"
-              aria-keyshortcuts="Meta+K Control+K"
-              className={cn('flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium cursor-pointer', iconEntry, idleEntry)}>
-              <Search className="size-4 shrink-0" aria-hidden="true" strokeWidth={1.5} />
-              <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 text-left'}>搜索会话</span>
-              {!collapsed && !mobile ? <kbd className="text-xs text-[var(--damiao-text-muted)]">{searchShortcutLabel()}</kbd> : null}
-            </button>
-          ) : null}
           <button
             type="button"
             data-testid="sidebar-main-button"

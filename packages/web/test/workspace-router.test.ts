@@ -192,8 +192,10 @@ test('search debounce, scopes and keyboard activation open archived history from
     input.dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   const searchInput = () => query<HTMLInputElement>('input[aria-label="搜索关键词"]')!
-  await until(() => query('button[aria-keyshortcuts="Meta+K Control+K"]'))
-  await click('button[aria-keyshortcuts="Meta+K Control+K"]')
+  await until(() => query('header button[aria-keyshortcuts="Meta+K Control+K"]'))
+  assert.equal(query('aside nav button')?.getAttribute('data-testid'), 'sidebar-main-button')
+  assert.equal(query('aside button[aria-keyshortcuts="Meta+K Control+K"]'), null)
+  await click('header button[aria-keyshortcuts="Meta+K Control+K"]')
   await until(() => window.document.activeElement === searchInput())
   await focusedKey('Escape')
   await until(() => !searchInput())
