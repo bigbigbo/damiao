@@ -11,12 +11,14 @@ import {
 
 const threadPath = '/threads/$threadId'
 const focusPath = '/focus'
+const schedulesPath = '/schedules'
 const libraryPath = '/library'
 const appPath = '/apps/$appId'
 
 type WorkspaceCanvas =
   | { readonly layout: 'mainOnly'; readonly aroundSeq?: number }
   | { readonly layout: 'focusView' }
+  | { readonly layout: 'schedulesView' }
   | { readonly layout: 'focusedThread'; readonly threadId: string; readonly aroundSeq?: number }
   | { readonly layout: 'libraryView'; readonly assetId: string | null }
   | { readonly layout: 'miniAppFull' | 'mainWithMiniApp'; readonly appId: string }
@@ -36,6 +38,8 @@ export function getWorkspaceCanvas(state: RouterState): WorkspaceCanvas {
       return { layout: 'focusedThread', threadId: match.params.threadId, ...conversationAnchor(match.search) }
     case focusPath:
       return { layout: 'focusView' }
+    case schedulesPath:
+      return { layout: 'schedulesView' }
     case libraryPath:
       return { layout: 'libraryView', assetId: match.search.assetId ?? null }
     case appPath:
@@ -50,6 +54,7 @@ export function createWorkspaceRouter(component: RouteComponent, history: Router
   const main = createRoute({ getParentRoute: () => root, path: '/', validateSearch: conversationAnchor })
   const thread = createRoute({ getParentRoute: () => root, path: threadPath, validateSearch: conversationAnchor })
   const focus = createRoute({ getParentRoute: () => root, path: focusPath })
+  const schedules = createRoute({ getParentRoute: () => root, path: schedulesPath })
   const library = createRoute({
     getParentRoute: () => root,
     path: libraryPath,
@@ -67,7 +72,7 @@ export function createWorkspaceRouter(component: RouteComponent, history: Router
     beforeLoad: () => { throw redirect({ to: '/', replace: true }) },
   })
 
-  return createRouter({ history, routeTree: root.addChildren([main, thread, focus, library, app, fallback]) })
+  return createRouter({ history, routeTree: root.addChildren([main, thread, focus, schedules, library, app, fallback]) })
 }
 
 declare module '@tanstack/react-router' {

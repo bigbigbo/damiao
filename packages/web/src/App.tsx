@@ -23,6 +23,8 @@ import { LibraryView } from './components/LibraryView.js'
 import { MainTimeline } from './components/MainTimeline.js'
 import { MiniAppHost } from './components/MiniAppHost.js'
 import { NotificationToastStack } from './components/NotificationToastStack.js'
+import { isOpenSchedule, scheduleNeedsAttention } from './components/ScheduleSection.js'
+import { SchedulesView } from './components/SchedulesView.js'
 import { SettingsDialog } from './components/SettingsDialog.js'
 import { Sidebar, type SidebarProps } from './components/Sidebar.js'
 import { ThreadPanel } from './components/ThreadPanel.js'
@@ -53,6 +55,7 @@ import {
   usePostMainMessage,
   useReadReceipts,
   useRenameThread,
+  useSchedules,
   useStreamingDrafts,
   useThreadMessages,
   useThreads,
@@ -141,12 +144,14 @@ export function App() {
   const canvas = useRouterState({ select: getWorkspaceCanvas, structuralSharing: true })
   const layoutState = canvas.layout
   const showFocusView = layoutState === 'focusView'
+  const showSchedulesView = layoutState === 'schedulesView'
   const activeThreadId = getCanvasThreadId(canvas)
   const aroundSeq = 'aroundSeq' in canvas && canvas.aroundSeq !== undefined ? EventSeq.make(canvas.aroundSeq) : undefined
   const activeMiniAppId = layoutState === 'miniAppFull' || layoutState === 'mainWithMiniApp' ? canvas.appId : null
   const isMiniAppSplit = layoutState === 'mainWithMiniApp'
   const previewAssetId = canvas.layout === 'libraryView' ? canvas.assetId : null
   const openMain = useCallback(() => void router.navigate({ to: '/' }), [router])
+  const openSchedules = useCallback(() => void router.navigate({ to: '/schedules' }), [router])
   const openThread = useCallback((threadId: ThreadId) => {
     void router.navigate({ to: '/threads/$threadId', params: { threadId } })
   }, [router])
@@ -313,6 +318,8 @@ export function App() {
   }, [queriesEnabled, workspaceSend])
   const soulQuery = useAssistantSoul(api, queriesEnabled)
   const liveActivityQuery = useLiveActivity(api, queriesEnabled)
+  const schedules = useSchedules(api, queriesEnabled)
+  const scheduleItems = queriesEnabled ? schedules.data?.items : undefined
   const timelineQuery = useTimelineMessages(api, queriesEnabled)
   const mainAroundSeq = queriesEnabled && layoutState === 'mainOnly' ? aroundSeq : undefined
   const mainHistory = useConversationHistory(api, null, mainAroundSeq)
@@ -408,6 +415,7 @@ export function App() {
     if (connectionState === 'needsToken' && connectionError) {
       queryClient.removeQueries({ queryKey: queryKeys.meta })
       queryClient.removeQueries({ queryKey: queryKeys.proactive })
+      queryClient.removeQueries({ queryKey: queryKeys.schedules })
       persistHostToken(null)
       setArchiveConfirm(null)
       notifications.dispose()
@@ -417,6 +425,7 @@ export function App() {
   function submitHostToken(token: string) {
     queryClient.removeQueries({ queryKey: queryKeys.meta })
     queryClient.removeQueries({ queryKey: queryKeys.proactive })
+    queryClient.removeQueries({ queryKey: queryKeys.schedules })
     tokenRef.current = token
     persistHostToken(token)
     connectionSend({ type: 'SUBMIT_TOKEN', token })
@@ -541,7 +550,7 @@ export function App() {
     ? activeThreadTitle || (activeThread ? '新旁聊' : '旁聊')
     : activeMiniAppId
       ? activeMiniApp?.name ?? activeMiniAppId
-      : showFocusView ? '在跟的事' : showLibraryView ? '资料库' : '主对话'
+      : showFocusView ? '在跟的事' : showSchedulesView ? '定时任务' : showLibraryView ? '资料库' : '主对话'
 
   const showMiniApp = activeMiniAppId !== null
   const closeMobileSidebar = () => workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
@@ -562,6 +571,8 @@ export function App() {
     activeThreadId,
     activeMiniAppId,
     unreadCounts,
+    openScheduleCount: scheduleItems?.filter(isOpenSchedule).length,
+    hasScheduleAttention: scheduleItems?.some(scheduleNeedsAttention),
     threads,
     archivedThreads,
     miniApps: enabledMiniApps,
@@ -569,6 +580,7 @@ export function App() {
     connectionLabel: connectionPresentation.label,
     onSelectMain: () => { closeMobileSidebar(); openMain() },
     onSelectFocus: () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) },
+    onSelectSchedules: () => { closeMobileSidebar(); openSchedules() },
     onSelectLibrary: () => { closeMobileSidebar(); openAsset(null) },
     onSelectThread: (threadId) => { closeMobileSidebar(); openThread(threadId) },
     onCreateSideChat: handleCreateSideChat,
@@ -690,6 +702,10 @@ export function App() {
               onOpenThread={openThread}
               onOpenMiniApp={openMiniApp}
             />
+          ) : null}
+
+          {showSchedulesView ? (
+            <SchedulesView api={api} queriesEnabled={queriesEnabled} schedules={schedules} />
           ) : null}
 
           {showLibraryView ? (
