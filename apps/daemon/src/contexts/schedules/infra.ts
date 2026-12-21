@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { setTimeout as delay } from 'node:timers/promises'
 import {
   ConflictError, NotFoundError, ValidationError, quoteExcerpt, type CreateSchedule, type Schedule, type ScheduleAction,
   type ScheduleCommandInput, type ScheduleDefinition, ScheduleList as ScheduleListSchema, type ScheduleRule, type ScheduleRun, type UpdateSchedule,
 } from '@damiao/contracts'
-import { Context, Effect, Layer } from 'effect'
+import { Clock, Context, Effect, Exit, Layer, Scope } from 'effect'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { postOriginReply } from '../conversation/infra.js'
 import { dueScheduleSlot, exactScheduleInstant, nextScheduleFire, scheduleLocalTime } from './clock.js'
@@ -112,11 +111,15 @@ function deliver(tx: WriteTransaction, row: Row, run: ScheduleRun, stamp: string
 }
 
 export function makeSchedules(store: Store, {
-  now = Date.now, intervalMs = 1_000, timeoutMs = scheduleQueryTimeoutMs, deliveryGraceMs = 30_000,
-  retryDelaysMs = [30_000, 120_000], sleep = (ms, signal) => delay(ms, undefined, { signal }),
-}: ScheduleServiceOptions = {}) {
+  now: readTime, intervalMs = 1_000, timeoutMs = scheduleQueryTimeoutMs, deliveryGraceMs = 30_000,
+  retryDelaysMs = [30_000, 120_000], sleep: sleepOverride,
+}: ScheduleServiceOptions = {}, context = Context.empty()) {
+  const run = Effect.runPromiseWith(context)
+  const time = readTime ? Effect.sync(readTime) : Clock.currentTimeMillis
+  const now = () => Effect.runSyncWith(context)(time)
+  const sleep = sleepOverride ?? ((ms: number, signal: AbortSignal) => run(Effect.sleep(ms), { signal }))
   let bridge: ScheduleBridge | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let pollScope: Scope.Closeable | undefined
   let controller = new AbortController()
   let scan: Promise<void> | undefined
   let query: Promise<void> | undefined
@@ -342,8 +345,7 @@ export function makeSchedules(store: Store, {
         result = { ok: false, error: '服务已停止，任务中断', tokens: totalTokens }
         break
       }
-      const timeout = AbortSignal.timeout(timeoutMs)
-      const taskSignal = AbortSignal.any([signal, timeout])
+      const taskSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
       try {
         if (!activeBridge) throw new Error('没有配置可用的推理服务')
         const saved = manual ? null : claim.row.lastStateJson
@@ -365,7 +367,7 @@ export function makeSchedules(store: Store, {
         break
       }
     }
-    await Effect.runPromise(store.write((tx) => settle(tx, claim, result, now())))
+    await run(store.write((tx) => settle(tx, claim, result, now())))
   }
 
   function launchQuery(claim: Claim, activeBridge: ScheduleBridge | undefined, signal: AbortSignal) {
@@ -374,24 +376,24 @@ export function makeSchedules(store: Store, {
   }
 
   async function syncReplies(activeBridge: ScheduleBridge, signal: AbortSignal) {
-    const replies = await Effect.runPromise(store.read((db) => db.prepare<[], Omit<Reply, 'refs'>>(`
+    const replies = await run(store.read((db) => db.prepare<[], Omit<Reply, 'refs'>>(`
       SELECT messages.id, messages.seq, messages.thread_id AS threadId, messages.role, messages.content, messages.version,
         messages.created_at AS createdAt FROM schedule_runs JOIN messages ON messages.id = delivered_message_id
       WHERE delivered_message_id IS NOT NULL AND pi_synced_at IS NULL ORDER BY messages.seq LIMIT 25`).all()))
     for (const reply of replies) {
       if (signal.aborted) return
       await activeBridge.writeSession({ ...reply, refs: [] }, signal)
-      await Effect.runPromise(store.write(({ db }) => db.prepare('UPDATE schedule_runs SET pi_synced_at = ? WHERE delivered_message_id = ?')
+      await run(store.write(({ db }) => db.prepare('UPDATE schedule_runs SET pi_synced_at = ? WHERE delivered_message_id = ?')
         .run(new Date(now()).toISOString(), reply.id)))
     }
   }
 
-  async function recover(current: number, startup = false) {
+  const recover = Effect.fnUntraced(function* (current: number, startup = false) {
     const expiresBefore = new Date(current - timeoutMs * 2).toISOString()
-    const hasStale = await Effect.runPromise(store.read((db) => db.prepare(`SELECT 1 FROM schedule_runs
-      WHERE status = 'running' AND (actual_started_at <= ? OR ? = 1) LIMIT 1`).get(expiresBefore, Number(startup))))
+    const hasStale = yield* store.read((db) => db.prepare(`SELECT 1 FROM schedule_runs
+      WHERE status = 'running' AND (actual_started_at <= ? OR ? = 1) LIMIT 1`).get(expiresBefore, Number(startup)))
     if (!hasStale) return
-    await Effect.runPromise(store.write((tx) => {
+    yield* store.write((tx) => {
       if (query) return
       const stale = tx.db.prepare<[string, number], ScheduleRun>(`SELECT ${runColumns} FROM schedule_runs
         WHERE status = 'running' AND (actual_started_at <= ? OR ? = 1)`).all(expiresBefore, Number(startup))
@@ -401,23 +403,25 @@ export function makeSchedules(store: Store, {
           ok: false, error: '上次任务执行中断，未重复运行该时刻', tokens: run.tokensUsed,
         }, current)
       }
-    }))
-  }
+    })
+  })
 
   function tick(signal = controller.signal) {
     if (signal.aborted) return Promise.resolve()
     if (scan) return scan
-    scan = (async () => {
-      const current = now()
-      if (!query) await recover(current)
-      const hasDue = await Effect.runPromise(store.read((db) => db.prepare(`SELECT 1 FROM schedules WHERE status = 'active'
-        AND next_fire_at <= ? AND (kind = 'reminder' OR ? = 1) LIMIT 1`).get(new Date(current).toISOString(), Number(!query))))
-      if (hasDue) await Effect.runPromise(store.write((tx) => signal.aborted ? undefined : claimDue(tx, current, !query))
-        .pipe(Effect.map((claim) => { if (claim) launchQuery(claim, bridge, signal) })))
+    scan = run(Effect.gen(function* () {
+      const current = yield* time
+      if (!query) yield* recover(current)
+      const hasDue = yield* store.read((db) => db.prepare(`SELECT 1 FROM schedules WHERE status = 'active'
+        AND next_fire_at <= ? AND (kind = 'reminder' OR ? = 1) LIMIT 1`).get(new Date(current).toISOString(), Number(!query)))
+      if (hasDue) {
+        const claim = yield* store.write((tx) => signal.aborted ? undefined : claimDue(tx, current, !query))
+        if (claim) launchQuery(claim, bridge, signal)
+      }
       if (!sync && bridge && !signal.aborted) {
         sync = syncReplies(bridge, signal).catch((error) => { if (!signal.aborted) console.error(error) }).finally(() => { sync = undefined })
       }
-    })().finally(() => { scan = undefined })
+    })).finally(() => { scan = undefined })
     return scan
   }
 
@@ -431,31 +435,48 @@ export function makeSchedules(store: Store, {
     `).all(),
   )
 
+  async function stop() {
+    controller.abort()
+    if (pollScope) {
+      const scope = pollScope
+      pollScope = undefined
+      await run(Scope.close(scope, Exit.void))
+    }
+    await scan
+    await Promise.all([query, sync])
+  }
+
   return {
     list, get, create, update, change, runNow, tick, listRunningRuns,
     currentTime: () => new Date(now()).toISOString(),
     bind(next: ScheduleBridge) { bridge = next },
     async start() {
+      if (pollScope) return
+      const scope = pollScope = Scope.makeUnsafe()
       const signal = (controller = new AbortController()).signal
-      const loop = async () => {
-        if (signal.aborted) return
-        try { await tick(signal) } catch (error) { console.error(error) }
-        if (!signal.aborted) timer = setTimeout(() => void loop(), intervalMs)
+      const poll = Effect.promise(() => tick(signal).catch(console.error))
+      try {
+        await run(time.pipe(
+          Effect.flatMap((current) => recover(current, true)),
+          Effect.andThen(poll),
+          Effect.andThen(Effect.sleep(Math.max(1, intervalMs)).pipe(
+            Effect.andThen(poll), Effect.forever, Effect.forkIn(scope, { startImmediately: true }),
+          )),
+        ))
+      } catch (error) {
+        await stop()
+        throw error
       }
-      await recover(now(), true)
-      await loop()
     },
-    async stop() {
-      controller.abort()
-      clearTimeout(timer)
-      await scan
-      await Promise.all([query, sync])
-    },
+    stop,
   }
 }
 
 export class Schedules extends Context.Service<Schedules, ReturnType<typeof makeSchedules>>()('@damiao/daemon/Schedules') {
   static layer(options?: Parameters<typeof makeSchedules>[1]) {
-    return Layer.effect(this, Effect.map(SqliteStore, (store) => makeSchedules(store, options)))
+    return Layer.effect(this, Effect.gen(function* () {
+      const store = yield* SqliteStore
+      return makeSchedules(store, options, yield* Effect.context())
+    }))
   }
 }

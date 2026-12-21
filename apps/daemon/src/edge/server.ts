@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { createAdaptorServer } from '@hono/node-server'
-import { Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
+import { type Clock, Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
 import { AssetsService } from '../contexts/assets/index.js'
 import { readBackgroundTokenCap } from '../contexts/brain/background.js'
 import { CapabilitySettings } from '../contexts/brain/capabilities.js'
@@ -31,13 +31,11 @@ import { createGateway } from './gateway.js'
 export const hostname = '127.0.0.1'
 export const defaultPort = 17471
 
-const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(DaemonConfig.layer, EventPubSub.layer)))
-const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
-
-export async function startDaemon({ port = defaultPort, inference, herdrPollIntervalMs, herdrGateway, commandRunner, miniApp, connectors, scheduleClock, memoryClock, proactiveClock, proactiveWorker }: {
-  port?: number
+export interface DaemonOptions {
   /** Without an inference layer the daemon serves storage and APIs only; user messages get no reply. */
   inference?: Layer.Layer<BrainInference>
+  config?: Layer.Layer<DaemonConfig>
+  clock?: Layer.Layer<Clock.Clock>
   herdrPollIntervalMs?: number
   herdrGateway?: Layer.Layer<HerdrGateway>
   commandRunner?: Layer.Layer<CommandRunner>
@@ -47,7 +45,14 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
   memoryClock?: { intervalMs?: number; now?: () => Date }
   proactiveClock?: () => Date
   proactiveWorker?: Omit<ProactiveWorkerOptions, 'tokenCap'> & { tokenCap?: number }
-} = {}) {
+}
+
+export async function createDaemon({
+  inference, config = DaemonConfig.layer, clock, herdrPollIntervalMs, herdrGateway, commandRunner,
+  miniApp, connectors, scheduleClock, memoryClock, proactiveClock, proactiveWorker,
+}: DaemonOptions = {}) {
+  const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(config, EventPubSub.layer)))
+  const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
   const runner = commandRunner ?? CommandRunner.live
   const cliProbes = CodingCliProbe.layer.pipe(Layer.provide(runner))
   const base = Layer.mergeAll(runner, cliProbes, herdrGateway ?? HerdrGateway.runtimeLayer.pipe(Layer.provide(runner))).pipe(
@@ -65,9 +70,9 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
     ? brainLayer({ herdrPollIntervalMs, memoryIntervalMs: memoryClock?.intervalMs, now: memoryClock?.now })
       .pipe(Layer.provide(inference), Layer.provideMerge(withProactive))
     : withProactive
-  const runtime = ManagedRuntime.make(daemonLayer)
+  const runtime = ManagedRuntime.make(clock ? daemonLayer.pipe(Layer.provideMerge(clock)) : daemonLayer)
   try {
-    const server = await runtime.runPromise(Effect.gen(function* () {
+    const app = await runtime.runPromise(Effect.gen(function* () {
       const { directory, token } = yield* DaemonConfig
       yield* Effect.promise(() => initializeSoul(directory))
       const proactive = yield* ProactiveService
@@ -86,8 +91,7 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
       }
       yield* collectMiniAppBriefing(yield* MiniAppHost, yield* SqliteStore).pipe(Effect.ignore)
       const schedules = yield* Schedules
-      yield* Effect.acquireRelease(Effect.sync(() => schedules), (service) => Effect.promise(() => service.stop()))
-      yield* Effect.promise(() => schedules.start())
+      yield* Effect.acquireRelease(Effect.promise(() => schedules.start()), () => Effect.promise(() => schedules.stop()))
       const assets = yield* AssetsService
       yield* Effect.try(() => assets.start()).pipe(Effect.catch((error) => Effect.logWarning('Asset index sync failed', error)))
       const brain = Option.getOrUndefined(yield* Effect.serviceOption(BrainService))
@@ -99,9 +103,21 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
         ...proactiveWorker, tokenCap: proactiveWorker.tokenCap ?? (yield* Effect.promise(() => readBackgroundTokenCap(directory))),
       }) : null
       if (worker) yield* worker.start()
-      const app = createGateway(runtime, token, brain, {
+      return createGateway(runtime, token, brain, {
         directory, schedules, assets, herdr, codingClis, herdrOrchestration, proactive, presence, proactiveRuns: worker?.runs,
       })
+    }).pipe(Scope.provide(runtime.scope)))
+    return { app, runtime, stop: () => runtime.dispose() }
+  } catch (error) {
+    await runtime.dispose()
+    throw error
+  }
+}
+
+export async function startDaemon({ port = defaultPort, ...options }: DaemonOptions & { port?: number } = {}) {
+  const { app, runtime, stop } = await createDaemon(options)
+  try {
+    const server = await runtime.runPromise(Effect.gen(function* () {
       const server = yield* Effect.acquireRelease(
         Effect.sync(() => createAdaptorServer({ fetch: app.fetch })),
         (server) => Effect.promise(() => new Promise<void>((resolve, reject) => {
@@ -117,9 +133,9 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
       })
       return server
     }).pipe(Scope.provide(runtime.scope)))
-    return { server, runtime, stop: () => runtime.dispose() }
+    return { server, runtime, stop }
   } catch (error) {
-    await runtime.dispose()
+    await stop()
     throw error
   }
 }

@@ -15,7 +15,7 @@ export {
   mergeReadReceiptRecords,
   upsertReadReceipts,
 } from './queries/sync.js'
-export { createApiClient, createClientRequestId } from './services/api.js'
+export { createApiClient, createClientRequestId, makeApiClient } from './services/api.js'
 export {
   MINI_APP_BRIDGE_CHANNEL,
   MINI_APP_IFRAME_CSP,
@@ -34,4 +34,4 @@ export {
   formatApiError,
   isApiError,
 } from './services/errors.js'
-export { decodeSseFrame, parseSseFrames, streamEvents } from './services/sse.js'
+export { decodeSseFrame, FetchTransport, parseSseFrames, streamEvents, streamEventsWithTransport } from './services/sse.js'

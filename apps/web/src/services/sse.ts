@@ -1,5 +1,5 @@
 import { AgentEvent, MessageId, ThreadId, type EventSeq } from '@damiao/contracts'
-import { Effect, Schema } from 'effect'
+import { Context, Effect, Layer, Schema } from 'effect'
 import {
   CursorExpiredError,
   DecodeError,
@@ -7,6 +7,14 @@ import {
   NetworkError,
   UnauthorizedError,
 } from './errors.js'
+
+export const browserFetch: typeof fetch = (input, init) => globalThis.fetch(input, init)
+
+export class FetchTransport extends Context.Service<FetchTransport, { readonly fetch: typeof fetch }>()(
+  '@damiao/web/FetchTransport',
+) {
+  static readonly live = Layer.succeed(this, { fetch: browserFetch })
+}
 
 export interface SseRawFrame {
   readonly id?: string
@@ -140,10 +148,14 @@ export type StreamEventsError =
   | NetworkError
   | DecodeError
 
+export function streamEventsWithTransport(options: Omit<StreamEventsOptions, 'fetchImpl'>) {
+  return FetchTransport.use(({ fetch }) => streamEvents({ ...options, fetchImpl: fetch }))
+}
+
 export function streamEvents(
   options: StreamEventsOptions,
 ): Effect.Effect<void, StreamEventsError> {
-  const fetchFn = options.fetchImpl ?? fetch
+  const fetchFn = options.fetchImpl ?? browserFetch
   const baseUrl = (options.baseUrl ?? '').replace(/\/$/, '')
   const query = options.after !== undefined ? `?after=${encodeURIComponent(String(options.after))}` : ''
   const url = `${baseUrl}/v1/events/stream${query}`
@@ -158,7 +170,7 @@ export function streamEvents(
 
   return Effect.gen(function* () {
     const response = yield* Effect.tryPromise({
-      try: () => fetchFn(url, { method: 'GET', headers, signal: options.signal }),
+      try: (signal) => fetchFn(url, { method: 'GET', headers, signal: AbortSignal.any([options.signal, signal]) }),
       catch: (cause) => new NetworkError({
         message: cause instanceof Error ? cause.message : String(cause),
       }),
@@ -180,13 +192,11 @@ export function streamEvents(
       return yield* Effect.fail(new NetworkError({ message: 'SSE response body is unavailable' }))
     }
 
-    options.onOpen?.()
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    try {
+    const body = response.body
+    yield* Effect.acquireUseRelease(Effect.sync(() => body.getReader()), (reader) => Effect.gen(function* () {
+      options.onOpen?.()
+      const decoder = new TextDecoder()
+      let buffer = ''
       while (!options.signal.aborted) {
         const chunk = yield* Effect.tryPromise({
           try: () => reader.read(),
@@ -214,12 +224,9 @@ export function streamEvents(
           options.onEvent(event)
         }
       }
-    } finally {
-      try {
-        reader.releaseLock()
-      } catch {
-        // Ignore lock release errors after cancellation.
-      }
-    }
+    }), (reader) => Effect.promise(async () => {
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }))
   })
 }

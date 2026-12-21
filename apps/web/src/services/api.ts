@@ -85,7 +85,7 @@ import {
   VersionConflictError,
   type ApiError,
 } from './errors.js'
-import { streamEvents, type BrainDeltaFrame, type StreamEventsError } from './sse.js'
+import { browserFetch, FetchTransport, streamEvents, type BrainDeltaFrame, type StreamEventsError } from './sse.js'
 
 const DecisionList = Schema.Array(Decision)
 const ThreadList = Schema.Array(Thread)
@@ -231,8 +231,12 @@ export interface AdvanceLastSeenInput {
   readonly clientRequestId?: ClientRequestId
 }
 
+export function makeApiClient(config: Omit<ApiClientConfig, 'fetchImpl'>) {
+  return FetchTransport.use(({ fetch }) => Effect.succeed(createApiClient({ ...config, fetchImpl: fetch })))
+}
+
 export function createApiClient(config: ApiClientConfig) {
-  const fetchFn = config.fetchImpl ?? fetch
+  const fetchFn = config.fetchImpl ?? browserFetch
   const baseUrl = resolveDaemonBaseUrl(config.baseUrl)
   const nextRequestId = config.generateRequestId ?? createClientRequestId
 

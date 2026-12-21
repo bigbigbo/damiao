@@ -8,7 +8,7 @@ import {
   ThreadId,
   type AgentEvent,
 } from '@damiao/contracts'
-import { Effect } from 'effect'
+import { Effect, Fiber, Layer } from 'effect'
 import { createApiClient, resolveDaemonBaseUrl } from '../src/services/api.js'
 import {
   CursorExpiredError,
@@ -16,7 +16,21 @@ import {
   UnauthorizedError,
   VersionConflictError,
 } from '../src/services/errors.js'
-import { decodeSseFrame, parseSseFrames, streamEvents } from '../src/services/sse.js'
+import { decodeSseFrame, FetchTransport, parseSseFrames, streamEvents, streamEventsWithTransport } from '../src/services/sse.js'
+
+test('interrupting a layer-provided SSE client cancels its pending body read', async () => {
+  const opened = Promise.withResolvers<void>()
+  let cancelled = false
+  const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true } })
+  const transport = Layer.succeed(FetchTransport, { fetch: async () => new Response(body) })
+  const fiber = Effect.runFork(streamEventsWithTransport({
+    token: 'fixture', signal: new AbortController().signal, onOpen: opened.resolve, onEvent: () => assert.fail(),
+  }).pipe(Effect.provide(transport)))
+  await opened.promise
+  await Effect.runPromise(Fiber.interrupt(fiber))
+  assert.equal(cancelled, true)
+  assert.equal(body.locked, false)
+})
 
 const TOKEN = 'b'.repeat(64)
 
