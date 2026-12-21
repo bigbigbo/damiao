@@ -471,13 +471,15 @@ export function createGateway(
       }
     }
 
+    const query = Object.fromEntries(Object.entries(context.req.query())
+      .filter((entry): entry is [string, string] => entry[1] !== undefined))
     const outcome = await runtime.runPromise(Effect.gen(function* () {
       const id = yield* miniAppId(idParam)
       return yield* MiniAppHost.use((host) => host.invokeHttp({
         appId: id,
         method,
         path: subPath,
-        query: context.req.query(),
+        query,
         body,
         source: 'http',
       }))
