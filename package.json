@@ -24,7 +24,7 @@
     "preview:web": "pnpm --filter @damiao/web build && pnpm --filter @damiao/web preview",
     "build": "pnpm --filter @damiao/web build",
     "typecheck": "pnpm -r typecheck && tsc -p test/tsconfig.json",
-    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack",
+    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/prompts verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack",
     "test:fullstack": "node --import tsx --test test/*.test.ts",
     "launchd:plist": "pnpm --silent --filter @damiao/daemon launchd:plist"
   },
