@@ -1,13 +1,152 @@
 .damiao-sidebar {
   transition: width 230ms var(--damiao-ease-out);
+  backdrop-filter: blur(18px) saturate(1.18);
+}
+
+.dark .damiao-sidebar {
+  backdrop-filter: none;
+}
+
+/* Minimalist Spotlight + fine micro-grid skin (light & dark), active only while replying/thinking */
+.damiao-ambient-wash {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(180deg, #fcfdff 0%, #f4f9ff 100%);
+  animation:
+    damiao-spot-src 13.7s ease-in-out infinite paused,
+    damiao-spot-angle 11.3s ease-in-out infinite paused,
+    damiao-spot-spread 8.9s ease-in-out infinite paused,
+    damiao-spot-reach 17.1s ease-in-out infinite paused;
+}
+
+.dark .damiao-ambient-wash {
+  background: linear-gradient(180deg, #181716 0%, #141312 100%);
+}
+
+.damiao-ambient-wash[data-flowing="true"] {
+  animation-play-state: running, running, running, running;
+}
+
+.damiao-ambient-grid,
+.damiao-ambient-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  -webkit-mask-image:
+    conic-gradient(
+      from var(--damiao-cone-angle) at var(--damiao-src-x) -14%,
+      transparent 0deg,
+      rgba(0, 0, 0, 0.18) calc(var(--damiao-cone-spread) * 0.42),
+      rgba(0, 0, 0, 0.96) var(--damiao-cone-spread),
+      rgba(0, 0, 0, 0.18) calc(var(--damiao-cone-spread) * 1.58),
+      transparent calc(var(--damiao-cone-spread) * 2)
+    ),
+    radial-gradient(
+      76% var(--damiao-cone-reach) at var(--damiao-src-x) 4%,
+      rgba(0, 0, 0, 0.96) 0%,
+      rgba(0, 0, 0, 0.62) 48%,
+      rgba(0, 0, 0, 0.16) 78%,
+      transparent 100%
+    );
+  -webkit-mask-composite: source-in;
+  mask-image:
+    conic-gradient(
+      from var(--damiao-cone-angle) at var(--damiao-src-x) -14%,
+      transparent 0deg,
+      rgba(0, 0, 0, 0.18) calc(var(--damiao-cone-spread) * 0.42),
+      rgba(0, 0, 0, 0.96) var(--damiao-cone-spread),
+      rgba(0, 0, 0, 0.18) calc(var(--damiao-cone-spread) * 1.58),
+      transparent calc(var(--damiao-cone-spread) * 2)
+    ),
+    radial-gradient(
+      76% var(--damiao-cone-reach) at var(--damiao-src-x) 4%,
+      rgba(0, 0, 0, 0.96) 0%,
+      rgba(0, 0, 0, 0.62) 48%,
+      rgba(0, 0, 0, 0.16) 78%,
+      transparent 100%
+    );
+  mask-composite: intersect;
+  transition: opacity 720ms var(--damiao-ease-out);
+}
+
+.damiao-ambient-grid {
+  background-image:
+    linear-gradient(to right, rgba(60, 128, 218, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(60, 128, 218, 0.16) 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+
+.dark .damiao-ambient-grid {
+  background-image:
+    linear-gradient(to right, rgba(226, 236, 252, 0.11) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(226, 236, 252, 0.11) 1px, transparent 1px);
+}
+
+.damiao-ambient-sheen {
+  background: linear-gradient(
+    180deg,
+    rgba(128, 198, 255, 0.24) 0%,
+    rgba(166, 218, 255, 0.13) 50%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+}
+
+.dark .damiao-ambient-sheen {
+  background: linear-gradient(
+    180deg,
+    rgba(220, 232, 250, 0.14) 0%,
+    rgba(176, 198, 232, 0.06) 52%,
+    transparent 100%
+  );
+}
+
+.damiao-ambient-wash[data-flowing="true"] .damiao-ambient-grid,
+.damiao-ambient-wash[data-flowing="true"] .damiao-ambient-sheen {
+  opacity: 1;
+}
+
+@keyframes damiao-spot-src {
+  0% { --damiao-src-x: 24%; }
+  23% { --damiao-src-x: 68%; }
+  49% { --damiao-src-x: 41%; }
+  74% { --damiao-src-x: 80%; }
+  91% { --damiao-src-x: 16%; }
+  100% { --damiao-src-x: 24%; }
+}
+
+@keyframes damiao-spot-angle {
+  0% { --damiao-cone-angle: 142deg; }
+  29% { --damiao-cone-angle: 178deg; }
+  57% { --damiao-cone-angle: 126deg; }
+  81% { --damiao-cone-angle: 168deg; }
+  100% { --damiao-cone-angle: 142deg; }
+}
+
+@keyframes damiao-spot-spread {
+  0% { --damiao-cone-spread: 22deg; }
+  37% { --damiao-cone-spread: 31deg; }
+  68% { --damiao-cone-spread: 17deg; }
+  100% { --damiao-cone-spread: 22deg; }
+}
+
+@keyframes damiao-spot-reach {
+  0% { --damiao-cone-reach: 74%; }
+  31% { --damiao-cone-reach: 96%; }
+  64% { --damiao-cone-reach: 60%; }
+  88% { --damiao-cone-reach: 86%; }
+  100% { --damiao-cone-reach: 74%; }
 }
 
 .damiao-canvas-glow {
-  background-image: radial-gradient(90% 220px at 50% 0%, #f5af320e, #9b8afb09 48%, transparent 100%);
+  background-image: radial-gradient(88% 180px at 50% 0%, rgba(126, 198, 255, 0.08), transparent 72%);
 }
 
 .dark .damiao-canvas-glow {
-  background-image: radial-gradient(90% 240px at 50% 0%, rgba(245, 175, 50, 0.065), rgba(155, 138, 251, 0.055) 48%, transparent 100%);
+  background-image: radial-gradient(88% 180px at 50% 0%, rgba(214, 226, 245, 0.045), transparent 72%);
 }
 
 .damiao-composer-shell {
@@ -18,29 +157,6 @@
   border: 1px solid var(--damiao-border-default);
   box-shadow: var(--damiao-shadow-composer);
   transition: border-color 200ms var(--damiao-ease-out), box-shadow 240ms var(--damiao-ease-out);
-}
-
-.damiao-composer-shell::before,
-.damiao-composer-shell::after {
-  --damiao-halo-gradient: conic-gradient(
-    from var(--damiao-halo-angle),
-    var(--damiao-glow-amber), var(--damiao-glow-coral) 68deg,
-    var(--damiao-glow-iris) 152deg, var(--damiao-glow-cyan) 236deg,
-    var(--damiao-glow-cream) 308deg, var(--damiao-glow-amber)
-  );
-  content: "";
-  position: absolute;
-  background: var(--damiao-halo-gradient);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 240ms var(--damiao-ease-out);
-}
-
-.damiao-composer-shell::before {
-  inset: -3px;
-  border-radius: 13px;
-  filter: blur(12px);
-  z-index: -2;
 }
 
 .damiao-composer-surface {
@@ -54,50 +170,18 @@
   background: var(--damiao-surface-composer-focus);
 }
 
-.damiao-composer-shell::after {
-  inset: -1px;
-  border-radius: 11px;
-  padding: 1.5px;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  z-index: 2;
-}
-
 .damiao-composer-shell:hover:not(:focus-within):not([data-running="true"]):not([data-burst="true"]) {
   border-color: var(--damiao-border-strong);
 }
 
 .damiao-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"]) {
-  border-color: transparent;
+  border-color: var(--damiao-accent-border);
   box-shadow: var(--damiao-shadow-composer-focus);
-}
-
-.damiao-composer-shell:focus-within::before { opacity: 0.24; }
-.damiao-composer-shell:focus-within::after { opacity: 0.72; }
-
-.damiao-composer-shell:is([data-running="true"], [data-burst="true"])::after {
-  opacity: 0.95;
-  animation: damiao-halo-spin 4.6s linear infinite;
-}
-
-.damiao-composer-shell[data-running="true"]::before {
-  opacity: 0.52;
-  animation: damiao-halo-spin 4.6s linear infinite, damiao-halo-breathe 2.8s ease-in-out infinite;
-}
-
-.damiao-composer-shell[data-burst="true"]::before {
-  opacity: 0.72;
-  animation: damiao-halo-spin 4.6s linear infinite;
 }
 
 @keyframes damiao-halo-spin {
   from { --damiao-halo-angle: 135deg; }
   to { --damiao-halo-angle: 495deg; }
-}
-
-@keyframes damiao-halo-breathe {
-  0%, 100% { opacity: 0.40; scale: 0.995; }
-  50% { opacity: 0.62; scale: 1.005; }
 }
 
 .damiao-user-bubble {
@@ -112,6 +196,11 @@
   background: var(--damiao-surface-assistant);
   border: 1px solid var(--damiao-border-hairline);
   box-shadow: var(--damiao-shadow-card);
+  backdrop-filter: blur(8px);
+}
+
+.dark .damiao-assistant-bubble {
+  backdrop-filter: none;
 }
 
 .damiao-msg-enter { animation: damiao-msg-enter 240ms var(--damiao-ease-out) backwards; }
@@ -148,9 +237,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .damiao-ambient-wash,
+  .damiao-ambient-grid,
+  .damiao-ambient-sheen,
   .damiao-composer-shell,
-  .damiao-composer-shell::before,
-  .damiao-composer-shell::after,
   .damiao-sidebar,
   .damiao-msg-enter,
   .damiao-message-action,
@@ -161,8 +251,6 @@
     transition: none !important;
   }
 
-  .damiao-composer-shell:is([data-running="true"], [data-burst="true"])::before { opacity: 0.28; }
-  .damiao-composer-shell:is([data-running="true"], [data-burst="true"])::after { opacity: 0.80; }
   .damiao-shimmer-text,
   .dark .damiao-shimmer-text { background: none; color: inherit; }
 }

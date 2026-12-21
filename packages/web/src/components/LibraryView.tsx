@@ -455,7 +455,7 @@ export function LibraryView({
 
   if (selectedAssetId !== null) {
     return (
-      <section data-testid="library-view" className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]">
+      <section data-testid="library-view" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           data-testid="library-detail-header"
           className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 py-2.5 sm:px-5"
@@ -579,7 +579,7 @@ export function LibraryView({
   }
 
   return (
-    <section data-testid="library-view" className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]">
+    <section data-testid="library-view" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 py-3 sm:px-5">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">

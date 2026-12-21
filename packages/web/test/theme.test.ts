@@ -41,8 +41,8 @@ function assertDocument(doc: Document, resolved: 'dark' | 'light') {
   assert.equal(root.classList.contains('dark'), resolved === 'dark')
   assert.equal(root.dataset.theme, resolved)
   assert.equal(root.style.colorScheme, resolved)
-  assert.equal(root.style.backgroundColor, resolved === 'dark' ? 'rgb(22, 21, 20)' : 'rgb(250, 248, 245)')
-  assert.equal(doc.querySelector('meta[name="theme-color"]')?.getAttribute('content'), resolved === 'dark' ? '#161514' : '#faf8f5')
+  assert.equal(root.style.backgroundColor, resolved === 'dark' ? 'rgb(22, 21, 20)' : 'rgb(246, 249, 255)')
+  assert.equal(doc.querySelector('meta[name="theme-color"]')?.getAttribute('content'), resolved === 'dark' ? '#161514' : '#f6f9ff')
 }
 
 function assertMode(doc: Document, mode: ThemeMode, resolved: 'dark' | 'light') {

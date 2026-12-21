@@ -12,7 +12,7 @@ interface ThemeSnapshot {
 }
 
 const THEME_COLORS: Readonly<Record<ResolvedTheme, string>> = {
-  light: '#faf8f5',
+  light: '#f6f9ff',
   dark: '#161514',
 }
 

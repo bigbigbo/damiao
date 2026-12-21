@@ -234,7 +234,7 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
   }
 
   return (
-    <div data-testid="focus-view" className="damiao-canvas-glow damiao-safe-composer min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--damiao-bg-canvas)] px-3 pt-4 sm:px-5 sm:pt-6">
+    <div data-testid="focus-view" className="damiao-canvas-glow damiao-safe-composer min-h-0 min-w-0 flex-1 overflow-y-auto px-3 pt-4 sm:px-5 sm:pt-6">
       <div className="mx-auto w-full max-w-6xl">
         <section aria-label="正在办" className={cn(
           'mb-5 flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--damiao-border-default)] px-3.5 sm:px-5',

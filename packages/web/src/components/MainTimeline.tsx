@@ -125,7 +125,7 @@ export function MainTimeline({
   const standaloneMainDecisions = pendingDecisions.filter((decision) => !attachedDecisionIds.has(decision.id))
 
   return (
-    <div data-conversation-lane="main" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]">
+    <div data-conversation-lane="main" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         onScroll={handleScroll}

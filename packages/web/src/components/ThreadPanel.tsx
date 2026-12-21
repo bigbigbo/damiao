@@ -145,7 +145,7 @@ export function ThreadPanel({
     <section
       data-testid="thread-panel"
       data-conversation-lane={`thread:${threadId}`}
-      className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--damiao-bg-canvas)]"
+      className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <div
         ref={scrollRef}

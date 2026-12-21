@@ -71,6 +71,7 @@ import { threadConversation, type ConversationKey } from './services/conversatio
 import { createConversationUnread } from './services/conversationUnread.js'
 import { extractStreamingStepLabel } from './services/damiaoScene.js'
 import { formatApiError, HttpError } from './services/errors.js'
+import { startDocumentTitleMarquee } from './services/titleMarquee.js'
 
 const TOKEN_STORAGE_KEY = 'damiao.host-token'
 
@@ -421,10 +422,41 @@ export function App() {
   const answerDecisionMutation = useAnswerDecision(api)
 
   const assistantName = soulQuery.data?.name ?? defaultAssistantName
+  const openUnreadTotal = useMemo(() => {
+    let total = unreadCounts.main ?? 0
+    for (const thread of threadsQuery.threads) {
+      total += unreadCounts[threadConversation(thread.id)] ?? 0
+    }
+    return total
+  }, [threadsQuery.threads, unreadCounts])
+
   useEffect(() => {
     if (typeof document === 'undefined') return
-    document.title = connectionState === 'needsToken' ? defaultAssistantName : assistantName
-  }, [assistantName, connectionState])
+    const baseTitle = connectionState === 'needsToken' ? defaultAssistantName : assistantName
+    const unreadCount = connectionState === 'needsToken' ? 0 : openUnreadTotal
+    const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)')
+      : null
+    let stop = startDocumentTitleMarquee({
+      baseTitle,
+      unreadCount,
+      reducedMotion: Boolean(media?.matches),
+    })
+    if (!media) return stop
+    const onMotionChange = (event: MediaQueryListEvent) => {
+      stop()
+      stop = startDocumentTitleMarquee({
+        baseTitle,
+        unreadCount,
+        reducedMotion: event.matches,
+      })
+    }
+    media.addEventListener('change', onMotionChange)
+    return () => {
+      media.removeEventListener('change', onMotionChange)
+      stop()
+    }
+  }, [assistantName, connectionState, openUnreadTotal])
 
   const connectionError = connectionSnapshot.context.error
   useEffect(() => {
@@ -474,6 +506,7 @@ export function App() {
       : postMainMutation.isPending || meta?.activeBrainMessages?.length
         ? 'thinking'
         : 'idle'
+  const isAmbientFlowing = assistantMood === 'replying' || assistantMood === 'thinking'
   const mainStreamingDrafts = allStreamingDrafts.filter((draft) => draft.threadId === null)
   const activeBrainMessages = meta?.activeBrainMessages ?? []
   const pendingMainSource = timelineQuery.messages.findLast(
@@ -639,7 +672,11 @@ export function App() {
   )
 
   return (
-    <div className="damiao-safe-inline relative flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh">
+    <div className="damiao-safe-inline relative isolate flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh">
+      <div aria-hidden="true" data-flowing={isAmbientFlowing ? 'true' : 'false'} className="damiao-ambient-wash">
+        <span className="damiao-ambient-grid" />
+        <span className="damiao-ambient-sheen" />
+      </div>
       <Sidebar
         {...sidebarProps}
         className="hidden md:flex"
@@ -656,7 +693,7 @@ export function App() {
             title={topBarTitle}
             isSideChat={showThreadCanvas}
             sideChatBadge={activeThreadArchived ? 'archived' : activeThreadOpen ? 'open' : undefined}
-            hasUnread={Boolean(unreadCounts.main || threads.some(({ id }) => unreadCounts[threadConversation(id)]))}
+            hasUnread={openUnreadTotal > 0}
             connectionState={connectionState}
             connectionError={connectionError}
             showMiniAppSplitToggle={showMiniApp}
