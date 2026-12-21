@@ -16,7 +16,7 @@ import {
   type ThreadPage,
 } from '@damiao/contracts'
 import type { InfiniteData, QueryClient } from '@tanstack/react-query'
-import { Effect, Option, Schema } from 'effect'
+import { Clock, Effect } from 'effect'
 import type { ApiClient } from '../services/api.js'
 import {
   extractReplyReadReceipts,
@@ -28,57 +28,27 @@ import type { BrainDeltaFrame } from '../services/sse.js'
 import {
   queryKeys,
   type MiniAppUpdateNotice,
-  type StreamingActivityStep,
   type StreamingDraft,
   type WorkspaceMetaSnapshot,
 } from './keys.js'
+import {
+  completedSource,
+  hasDeltaPayload,
+  projectBrainDelta,
+  projectEventMeta,
+  projectPendingMessage,
+  projectRefreshedMeta,
+  removeStreamingDraft,
+} from './activityProjection.js'
+import {
+  appendTimelineMessage,
+  mergeReadReceiptRecords,
+  projectLatestThreadPage,
+  projectLatestTimelinePage,
+  upsertMessagesChronological,
+} from './conversationProjection.js'
 
-function upsertMessagesChronological(
-  existing: ReadonlyArray<Message>,
-  incoming: ReadonlyArray<Message>,
-): ReadonlyArray<Message> {
-  const byId = new Map<string, Message>()
-  for (const message of existing) byId.set(message.id, message)
-  for (const message of incoming) byId.set(message.id, message)
-  return [...byId.values()].sort((a, b) => a.seq - b.seq)
-}
-
-export function flattenTimelinePages(
-  pages: ReadonlyArray<Pick<MessagePage, 'messages'>>,
-): ReadonlyArray<Message> {
-  const ordered = [...pages].reverse().flatMap((page) => page.messages)
-  const seen = new Set<string>()
-  const unique: Message[] = []
-  for (const message of ordered) {
-    if (seen.has(message.id)) continue
-    seen.add(message.id)
-    unique.push(message)
-  }
-  return unique.sort((a, b) => a.seq - b.seq)
-}
-
-function choosePreferredReceipt(
-  existing: MessageReadReceipt | undefined,
-  incoming: MessageReadReceipt,
-): MessageReadReceipt {
-  if (!existing) return incoming
-  if (incoming.mode === 'acknowledged') return incoming
-  if (existing.mode === 'acknowledged' && !incoming.note) return existing
-  if (incoming.note && !existing.note) return incoming
-  return incoming.readAt >= existing.readAt ? incoming : existing
-}
-
-export function mergeReadReceiptRecords(
-  base: Record<string, MessageReadReceipt>,
-  incoming: ReadonlyArray<MessageReadReceipt>,
-): Record<string, MessageReadReceipt> {
-  if (incoming.length === 0) return base
-  const next: Record<string, MessageReadReceipt> = { ...base }
-  for (const receipt of incoming) {
-    next[receipt.messageId] = choosePreferredReceipt(next[receipt.messageId], receipt)
-  }
-  return next
-}
+export { flattenTimelinePages, mergeReadReceiptRecords } from './conversationProjection.js'
 
 export function upsertReadReceipts(
   queryClient: QueryClient,
@@ -275,38 +245,14 @@ export function markPendingBrainMessage(
   message: Pick<Message, 'id' | 'role' | 'seq'>,
 ): void {
   if (message.role !== 'user') return
-  queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => {
-    if (!prev?.activeBrainMessages || message.seq <= prev.cursorSeq) return prev
-    if (prev.activeBrainMessages.includes(message.id)) return prev
-    return {
-      ...prev,
-      activeBrainMessages: [...prev.activeBrainMessages, message.id],
-    }
-  })
+  queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectPendingMessage(prev, message))
 }
 
 export function appendMainMessage(queryClient: QueryClient, message: Message): void {
   upsertReadReceipts(queryClient, extractReplyReadReceipts([message]))
   queryClient.setQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(
     queryKeys.timeline,
-    (prev) => {
-      if (!prev || prev.pages.length === 0) {
-        return {
-          pages: [{ messages: [message], nextBefore: null }],
-          pageParams: [undefined],
-        }
-      }
-      const [latestPage, ...olderPages] = prev.pages
-      const alreadyInOlder = olderPages.some((page) =>
-        page.messages.some((existing) => existing.id === message.id),
-      )
-      if (alreadyInOlder) return prev
-      const nextLatest: MessagePage = {
-        ...latestPage!,
-        messages: upsertMessagesChronological(latestPage!.messages, [message]),
-      }
-      return { ...prev, pages: [nextLatest, ...olderPages] }
-    },
+    (prev) => appendTimelineMessage(prev, message),
   )
 }
 
@@ -314,20 +260,7 @@ export function mergeLatestTimelinePage(queryClient: QueryClient, page: MessageP
   upsertReadReceipts(queryClient, extractReplyReadReceipts(page.messages))
   queryClient.setQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(
     queryKeys.timeline,
-    (prev) => {
-      if (!prev || prev.pages.length === 0) {
-        return { pages: [page], pageParams: [undefined] }
-      }
-      const [latestPage, ...olderPages] = prev.pages
-      const olderIds = new Set(olderPages.flatMap((entry) => entry.messages.map((m) => m.id)))
-      const freshMessages = page.messages.filter((message) => !olderIds.has(message.id))
-      const mergedMessages = upsertMessagesChronological(latestPage!.messages, freshMessages)
-      const nextLatest: MessagePage = {
-        messages: mergedMessages,
-        nextBefore: olderPages.length > 0 ? latestPage!.nextBefore : page.nextBefore,
-      }
-      return { ...prev, pages: [nextLatest, ...olderPages] }
-    },
+    (prev) => projectLatestTimelinePage(prev, page),
   )
 }
 
@@ -384,22 +317,7 @@ export function mergeLatestThreadPage(
   upsertReadReceipts(queryClient, [...derivedReceipts, ...(page.readReceipts ?? [])])
   queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(
     queryKeys.thread(threadId),
-    (prev) => {
-      if (!prev || prev.pages.length === 0) {
-        return { pages: [page], pageParams: [undefined] }
-      }
-      const [latestPage, ...olderPages] = prev.pages
-      const olderIds = new Set(olderPages.flatMap((entry) => entry.messages.map((m) => m.id)))
-      const freshMessages = page.messages.filter((message) => !olderIds.has(message.id))
-      const nextLatest: ThreadPage = {
-        ...latestPage!,
-        thread: latestPage!.thread.version > page.thread.version ? latestPage!.thread : page.thread,
-        messages: upsertMessagesChronological(latestPage!.messages, freshMessages),
-        nextBefore: olderPages.length > 0 ? latestPage!.nextBefore : page.nextBefore,
-        ...(page.readReceipts ? { readReceipts: page.readReceipts } : {}),
-      }
-      return { ...prev, pages: [nextLatest, ...olderPages] }
-    },
+    (prev) => projectLatestThreadPage(prev, page),
   )
 }
 
@@ -444,16 +362,7 @@ export async function refreshWorkspaceMeta(
         drafts && Object.fromEntries(Object.entries(drafts).filter(([id]) => activity.some((active) => active === id))),
       )
     }
-    queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => ({
-      cursorSeq: prev && prev.cursorSeq > snapshot.cursorSeq ? prev.cursorSeq : snapshot.cursorSeq,
-      lastSeen: snapshot.lastSeen,
-      brief: prev ? prev.brief.filter((item) => item.latest.seq > snapshot.lastSeen.userLastSeenSeq) : snapshot.brief,
-      enabledMiniApps: snapshot.enabledMiniApps,
-      effectiveBrainModel: snapshot.effectiveBrainModel ?? prev?.effectiveBrainModel ?? null,
-      activeBrainMessages: prev && prev.cursorSeq > snapshot.cursorSeq
-        ? prev.activeBrainMessages
-        : snapshot.activeBrainMessages,
-    }))
+    queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectRefreshedMeta(prev, snapshot))
     if (snapshot.threads && (!previous || previous.cursorSeq <= snapshot.cursorSeq)) {
       applyOpenThreadSnapshot(queryClient, snapshot.threads)
     }
@@ -477,50 +386,11 @@ export function applyBrainDelta(
   queryClient: QueryClient,
   delta: BrainDeltaFrame,
 ): void {
-  const hasPayload =
-    Boolean(delta.text)
-    || Boolean(delta.thinkingDelta)
-    || delta.phase !== undefined
-    || delta.step !== undefined
-  if (!hasPayload) return
-
-  queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev = {}) => {
-    const current = prev[delta.messageId]
-    const nextContent = `${current?.content ?? ''}${delta.text}`
-    const nextThinkingRaw = delta.thinkingDelta
-      ? `${current?.thinking ?? ''}${delta.thinkingDelta}`
-      : current?.thinking
-    const nextThinking = nextThinkingRaw && nextThinkingRaw.length > 1_600
-      ? nextThinkingRaw.slice(-1_600)
-      : nextThinkingRaw
-    const nextPhase = delta.phase ?? current?.phase
-    let nextSteps: ReadonlyArray<StreamingActivityStep> | undefined = current?.steps
-    if (delta.step) {
-      const existingSteps = current?.steps ? [...current.steps] : []
-      const idx = existingSteps.findIndex((item) => item.id === delta.step!.id)
-      if (idx >= 0) {
-        existingSteps[idx] = delta.step
-      } else {
-        existingSteps.push(delta.step)
-      }
-      nextSteps = existingSteps.slice(-40)
-    }
-
-    const updatedDraft: StreamingDraft = {
-      id: delta.messageId,
-      threadId: delta.threadId,
-      content: nextContent,
-      ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
-      ...(nextPhase !== undefined ? { phase: nextPhase } : {}),
-      ...(nextSteps !== undefined ? { steps: nextSteps } : {}),
-      updatedAt: new Date().toISOString(),
-    }
-
-    return {
-      ...prev,
-      [delta.messageId]: updatedDraft,
-    }
-  })
+  if (!hasDeltaPayload(delta)) return
+  const updatedAt = new Date(Effect.runSync(Clock.currentTimeMillis)).toISOString()
+  queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev = {}) =>
+    projectBrainDelta(prev, delta, updatedAt),
+  )
 }
 
 // Only daemon-emitted event prefixes invalidate live-activity immediately;
@@ -543,32 +413,13 @@ export async function applySseEvent(
     void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
   }
   const summary = parseEventSummary(event)
-  const completedMessageId = event.type === 'message.read' || event.type === 'brain.failed'
-    ? event.entityId
-    : event.type === 'message.created' ? summary.replyToMessageId : null
-  queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => {
-    if (!prev || event.seq <= prev.cursorSeq) return prev
-    let activeBrainMessages = prev.activeBrainMessages
-    if (completedMessageId) {
-      activeBrainMessages = activeBrainMessages?.filter((id) => id !== completedMessageId)
-    } else if (event.type === 'message.created' && summary.role === 'user'
-      && activeBrainMessages && !activeBrainMessages.includes(event.entityId)) {
-      activeBrainMessages = [...activeBrainMessages, event.entityId]
-    }
-    return {
-      ...prev,
-      cursorSeq: prev.cursorSeq > event.seq ? prev.cursorSeq : event.seq,
-      activeBrainMessages,
-    }
-  })
+  const completedMessageId = completedSource(event, summary)
+  queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectEventMeta(prev, event, summary))
 
   if (completedMessageId) {
-    queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => {
-      if (!prev?.[completedMessageId]) return prev
-      const next = { ...prev }
-      delete next[completedMessageId]
-      return next
-    })
+    queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) =>
+      removeStreamingDraft(prev, completedMessageId),
+    )
   }
 
   if (event.type === 'brain.failed') {

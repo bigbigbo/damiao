@@ -61,21 +61,20 @@ import {
   applyRenamedThread,
   applyReopenedThread,
   filterArchivedThreads,
-  flattenTimelinePages,
   getCachedThread,
   markPendingBrainMessage,
-  mergeReadReceiptRecords,
   refreshWorkspaceMeta,
   upsertDecision,
   upsertReadReceipts,
   upsertThread,
 } from './sync.js'
+import { removeStreamingDraft } from './activityProjection.js'
+import { EMPTY_READ_RECEIPTS, flattenTimelinePages, projectBookmarks, selectConversationPages } from './conversationProjection.js'
 
 const EMPTY_DECISIONS: ReadonlyArray<Decision> = []
 const EMPTY_THREADS: ReadonlyArray<Thread> = []
 const EMPTY_STREAMING: Record<string, StreamingDraft> = {}
 const EMPTY_MINI_APP_UPDATES: Record<string, MiniAppUpdateNotice> = {}
-const EMPTY_READ_RECEIPTS: Record<string, MessageReadReceipt> = {}
 const EMPTY_BRAIN_FAILURES: Record<string, string> = {}
 const EMPTY_ASSETS: ReadonlyArray<AssetRecord> = []
 /** Enough to cover every artifact a visible stretch of conversation could have produced. */
@@ -465,13 +464,9 @@ export function useConversationHistory(api: ApiClient, threadId: ThreadId | null
     gcTime: 0,
     retry: false,
   })
-  const messages = useMemo(() => query.data ? flattenTimelinePages(query.data.pages) : [], [query.data])
-  const readReceipts = useMemo(() => query.data?.pages.reduce<Record<string, MessageReadReceipt>>(
-    (acc, page) => mergeReadReceiptRecords(acc, page.readReceipts ?? []), {},
-  ) ?? EMPTY_READ_RECEIPTS, [query.data])
+  const conversation = useMemo(() => selectConversationPages(query.data?.pages, aroundSeq), [query.data, aroundSeq])
   return {
-    ...query, messages, readReceipts,
-    anchorId: messages.find(({ seq }) => seq === aroundSeq)?.id,
+    ...query, ...conversation,
     fetchOlder: () => void query.fetchPreviousPage({ cancelRefetch: false }),
     fetchNewer: () => void query.fetchNextPage({ cancelRefetch: false }),
   }
@@ -496,23 +491,8 @@ export function useThreadMessages(api: ApiClient, threadId: ThreadId | null) {
     staleTime: Infinity,
   })
 
-  const head = query.data?.pages[0]
-  const messages = query.data ? flattenTimelinePages(query.data.pages) : []
-  const pageReceipts = query.data
-    ? query.data.pages.reduce<Record<string, MessageReadReceipt>>(
-      (acc, page) => mergeReadReceiptRecords(
-        mergeReadReceiptRecords(acc, extractReplyReadReceipts(page.messages)),
-        page.readReceipts ?? [],
-      ),
-      {},
-    )
-    : EMPTY_READ_RECEIPTS
-  return {
-    ...query,
-    thread: head?.thread ?? null,
-    messages,
-    readReceipts: pageReceipts,
-  }
+  const { messages, readReceipts } = useMemo(() => selectConversationPages(query.data?.pages, undefined, true), [query.data])
+  return { ...query, thread: query.data?.pages[0]?.thread ?? null, messages, readReceipts }
 }
 
 export function useReadReceipts() {
@@ -781,22 +761,17 @@ export function useAbortBrain(api: ApiClient) {
       readonly threadId?: ThreadId | null
       readonly messageId?: MessageId | null
     }) => Effect.runPromise(api.abortBrain(input)),
-    onSuccess: (result) => {
-      if (result.aborted && result.messageId) {
+    onSuccess: ({ aborted, messageId }) => {
+      if (aborted && messageId) {
         queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) =>
           prev
             ? {
                 ...prev,
-                activeBrainMessages: prev.activeBrainMessages?.filter((id) => id !== result.messageId),
+                activeBrainMessages: prev.activeBrainMessages?.filter((id) => id !== messageId),
               }
             : prev,
         )
-        queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => {
-          if (!prev?.[result.messageId!]) return prev
-          const next = { ...prev }
-          delete next[result.messageId!]
-          return next
-        })
+        queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => removeStreamingDraft(prev, messageId))
       }
     },
   })
@@ -847,10 +822,9 @@ export function useMessageBookmarks(api: ApiClient, enabled: boolean, onError: (
       const asset = await Effect.runPromise(api.bookmarkMessage(messageId))
       return asset.inLibrary && asset.status === 'active'
     },
-    onSuccess: (active, messageId) => queryClient.setQueryData<readonly MessageId[]>(key, (ids = []) => {
-      if (!active) return ids.filter((id) => id !== messageId)
-      return ids.includes(messageId) ? ids : [...ids, messageId]
-    }),
+    onSuccess: (active, messageId) => queryClient.setQueryData<readonly MessageId[]>(key, (ids = []) =>
+      projectBookmarks(ids, messageId, active),
+    ),
     onError,
     onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.assets }),
   })

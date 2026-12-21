@@ -4,10 +4,13 @@ import { EventSeq, Message, MessageId, type AgentEvent, type Bootstrap, type Mes
 import { assertProperty, schemaArbitrary } from '@damiao/testing'
 import { QueryClient, type InfiniteData } from '@tanstack/react-query'
 import fc from 'fast-check'
+import { projectEventMeta, projectRefreshedMeta } from '../src/queries/activityProjection.js'
+import { projectLatestTimelinePage, selectConversationPages } from '../src/queries/conversationProjection.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { applyBootstrapSnapshot, applySseEvent, flattenTimelinePages } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationUnread } from '../src/services/conversationUnread.js'
+import { parseEventSummary } from '../src/services/payloads.js'
 import { formatStaticUnreadTitle, formatUnreadMarqueeText, shiftMarqueeFrame } from '../src/services/titleMarquee.js'
 
 const bootstrap: Bootstrap = {
@@ -24,6 +27,41 @@ function created(message: Message): AgentEvent {
     summary: { threadId: null, role: message.role, silent: message.silent ?? false }, createdAt: message.createdAt,
   }
 }
+
+test('latest-page projection preserves older pages and selects each anchor once after replay', () => {
+  assertProperty(fc.property(messages, fc.nat(), (generated, split) => {
+    const older = { messages: generated.slice(0, split % generated.length), nextBefore: null }
+    const head = { messages: [], nextBefore: generated[0]!.seq }
+    const cache = { pages: [head, older], pageParams: [undefined, head.nextBefore] }
+    const incoming = { messages: [...generated].reverse(), nextBefore: null }
+    const projected = projectLatestTimelinePage(cache, incoming)
+    assert.equal(projected.pages[1], older)
+    assert.equal(projected.pages[0]?.nextBefore, head.nextBefore)
+    assert.deepEqual(projectLatestTimelinePage(projected, incoming), projected)
+    const anchor = generated[split % generated.length]!
+    const selected = selectConversationPages(projected.pages, anchor.seq)
+    assert.deepEqual(selected.messages, generated)
+    assert.equal(selected.anchorId, anchor.id)
+    assert.deepEqual(cache.pages, [head, older])
+  }))
+})
+
+test('replayed SSE and stale bootstrap snapshots cannot regress the live activity cursor', () => {
+  assertProperty(fc.property(messages, (generated) => {
+    let meta = projectRefreshedMeta(undefined, { ...bootstrap, activeBrainMessages: [] })
+    const expected = []
+    for (const message of generated) {
+      const event = created(message)
+      const summary = parseEventSummary(event)
+      meta = projectEventMeta(meta, event, summary)!
+      if (message.role === 'user') expected.push(message.id)
+      assert.equal(projectEventMeta(meta, event, summary), meta)
+      assert.equal(meta.cursorSeq, message.seq)
+      assert.deepEqual(meta.activeBrainMessages, expected)
+      assert.deepEqual(projectRefreshedMeta(meta, bootstrap), meta)
+    }
+  }))
+})
 
 test('duplicate SSE delivery and overlapping HTTP pages preserve exact chronological timeline', async () => {
   await assertProperty(fc.asyncProperty(messages, async (generated) => {
