@@ -15,7 +15,7 @@ const schedulesPath = '/schedules'
 const libraryPath = '/library'
 const appPath = '/apps/$appId'
 
-type WorkspaceCanvas =
+export type WorkspaceCanvas =
   | { readonly layout: 'mainOnly'; readonly aroundSeq?: number }
   | { readonly layout: 'focusView' }
   | { readonly layout: 'schedulesView' }

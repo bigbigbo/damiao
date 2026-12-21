@@ -3,10 +3,8 @@ import {
   defaultAssistantName,
   type ConversationSearchHit,
   type Decision,
-  EventSeq,
   type JsonValue,
-  type Message,
-  ThreadId,
+  type ThreadId,
   type Thread,
 } from '@damiao/contracts'
 import { useQueryClient } from '@tanstack/react-query'
@@ -14,7 +12,7 @@ import { useRouter, useRouterState } from '@tanstack/react-router'
 import { useActor } from '@xstate/react'
 import { Effect } from 'effect'
 import { X } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { ArchiveSideChatDialog } from './components/ArchiveSideChatDialog.js'
 import { ConversationSearchDialog } from './components/ConversationSearchDialog.js'
 import { FocusView } from './components/FocusView.js'
@@ -30,11 +28,10 @@ import { ThreadPanel } from './components/ThreadPanel.js'
 import { TokenGate } from './components/TokenGate.js'
 import { TopBar } from './components/TopBar.js'
 import { Button } from './components/ui/button.js'
-import type { StatusDotTone } from './components/ui/status-dot.js'
 import type { ComposerSubmission } from './components/Composer.js'
 import { useDisposeOnUnmount } from './hooks/useDisposeOnUnmount.js'
 import { useProactivePresence } from './hooks/useProactivePresence.js'
-import { connectionMachine, type ConnectionMachineInput } from './machines/connectionMachine.js'
+import { useWorkspaceConnection } from './hooks/useWorkspaceConnection.js'
 import { createComposerSessions } from './machines/composerSessions.js'
 import { workspaceMachine } from './machines/workspaceMachine.js'
 import {
@@ -62,95 +59,31 @@ import {
   useTimelineMessages,
   useWorkspaceMeta,
 } from './queries/hooks.js'
-import { queryKeys } from './queries/keys.js'
-import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, getCachedThread, mergeReadReceiptRecords, refreshWorkspaceMeta } from './queries/sync.js'
-import { getWorkspaceCanvas, type WorkspaceLayoutState } from './router.js'
-import { createApiClient } from './services/api.js'
+import { mergeReadReceiptRecords } from './queries/conversationProjection.js'
+import { selectKnownThreads } from './queries/threadProjection.js'
+import { getWorkspaceCanvas } from './router.js'
 import { createConversationNotifications, isConversationForeground } from './services/conversationNotifications.js'
-import { threadConversation, type ConversationKey } from './services/conversationStorage.js'
+import { threadConversation } from './services/conversationStorage.js'
 import { createConversationUnread } from './services/conversationUnread.js'
-import { extractStreamingStepLabel } from './services/damiaoScene.js'
-import { formatApiError, HttpError } from './services/errors.js'
+import { formatApiError } from './services/errors.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
-
-const TOKEN_STORAGE_KEY = 'damiao.host-token'
-
-function readStoredOrInjectedToken(): string | null {
-  if (typeof window === 'undefined') return null
-  const injected = (window as { __DAMIAO_TOKEN__?: unknown }).__DAMIAO_TOKEN__
-  if (typeof injected === 'string' && injected.trim().length > 0) {
-    return injected.trim()
-  }
-  try {
-    const stored = window.localStorage?.getItem(TOKEN_STORAGE_KEY)
-    return typeof stored === 'string' && stored.trim().length > 0 ? stored.trim() : null
-  } catch {
-    return null
-  }
-}
-
-function persistHostToken(token: string | null): void {
-  if (typeof window === 'undefined') return
-  try {
-    if (token && token.trim().length > 0) {
-      window.localStorage?.setItem(TOKEN_STORAGE_KEY, token.trim())
-    } else {
-      window.localStorage?.removeItem(TOKEN_STORAGE_KEY)
-    }
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
-}
-
-function connectionStatusPresentation(
-  state: 'needsToken' | 'bootstrapping' | 'streaming' | 'reconnecting' | 'resyncRequired',
-  connected: boolean,
-): { readonly tone: StatusDotTone; readonly label: string } {
-  switch (state) {
-    case 'streaming':
-      return connected
-        ? { tone: 'active', label: '已连接' }
-        : { tone: 'neutral', label: '订阅中' }
-    case 'bootstrapping':
-      return { tone: 'neutral', label: '同步中' }
-    case 'resyncRequired':
-      return { tone: 'warning', label: '重同步' }
-    case 'reconnecting':
-      return { tone: 'warning', label: '重连中' }
-    case 'needsToken':
-      return { tone: 'neutral', label: '未鉴权' }
-  }
-}
+import {
+  initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
+  selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
+  selectVisibleConversation, selectWorkspaceHeader, updateWorkspace,
+} from './tea/workspace.js'
 
 const SIDEBAR_STORAGE_KEY = 'damiao.sidebar-collapsed'
-
-function resolveVisibleConversation(
-  layoutState: WorkspaceLayoutState,
-  activeThreadId: ThreadId | null,
-  activeThreadOpen: boolean,
-  desktop: boolean,
-): ConversationKey | null {
-  if (activeThreadId && activeThreadOpen) return threadConversation(activeThreadId)
-  if (layoutState === 'mainOnly' || (desktop && layoutState === 'mainWithMiniApp')) return 'main'
-  return null
-}
-
-function getCanvasThreadId(canvas: ReturnType<typeof getWorkspaceCanvas>): ThreadId | null {
-  return canvas.layout === 'focusedThread' && /\S/.test(canvas.threadId) ? ThreadId.make(canvas.threadId) : null
-}
 
 export function App() {
   const queryClient = useQueryClient()
   const router = useRouter()
   const canvas = useRouterState({ select: getWorkspaceCanvas, structuralSharing: true })
-  const layoutState = canvas.layout
-  const showFocusView = layoutState === 'focusView'
-  const showSchedulesView = layoutState === 'schedulesView'
-  const activeThreadId = getCanvasThreadId(canvas)
-  const aroundSeq = 'aroundSeq' in canvas && canvas.aroundSeq !== undefined ? EventSeq.make(canvas.aroundSeq) : undefined
-  const activeMiniAppId = layoutState === 'miniAppFull' || layoutState === 'mainWithMiniApp' ? canvas.appId : null
-  const isMiniAppSplit = layoutState === 'mainWithMiniApp'
-  const previewAssetId = canvas.layout === 'libraryView' ? canvas.assetId : null
+  const route = useMemo(() => selectCanvas(canvas), [canvas])
+  const {
+    layoutState, activeThreadId, aroundSeq, activeMiniAppId, isMiniAppSplit, previewAssetId,
+    showFocusView, showSchedulesView, showLibraryView, showMainColumn, showThreadCanvas,
+  } = route
   const openMain = useCallback(() => void router.navigate({ to: '/' }), [router])
   const openSchedules = useCallback(() => void router.navigate({ to: '/schedules' }), [router])
   const openThread = useCallback((threadId: ThreadId) => {
@@ -162,13 +95,10 @@ export function App() {
   function openMiniApp(appId: string, split = isMiniAppSplit) {
     void router.navigate({ to: '/apps/$appId', params: { appId }, search: split ? { split: 1 } : {} })
   }
-  const initialToken = useMemo(() => readStoredOrInjectedToken(), [])
-  const tokenRef = useRef<string | null>(initialToken)
-  const streamAttemptRef = useRef(0)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [archiveConfirm, setArchiveConfirm] = useState<{ readonly thread: Thread; readonly error: string | null } | null>(null)
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [searchJumpVersion, setSearchJumpVersion] = useState(0)
+  const [state, dispatch] = useReducer(updateWorkspace, initialWorkspaceState)
+  const { notice, archiveConfirm, searchOpen, searchJumpVersion } = state
+  const setNotice = (text: string | null) => dispatch({ type: 'notice', text })
+  const setSearchOpen = (open: boolean) => dispatch({ type: 'searchOpen', open })
   const archiveSubmittingRef = useRef(false)
   const [appVersionSlot, setAppVersionSlot] = useState<HTMLDivElement | null>(null)
   const [appActionsSlot, setAppActionsSlot] = useState<HTMLDivElement | null>(null)
@@ -204,7 +134,7 @@ export function App() {
     unread.dismiss(key)
     notifications.discard(key)
     composerSessions.discard(key)
-    setArchiveConfirm((current) => current?.thread.id === threadId ? null : current)
+    dispatch({ type: 'archiveClosed', id: threadId })
     const current = getWorkspaceCanvas(router.state)
     if (previous?.status === 'open' && current.layout === 'focusedThread' && current.threadId === threadId && current.aroundSeq === undefined) {
       void router.navigate({ to: '/', replace: true })
@@ -225,103 +155,18 @@ export function App() {
     return () => desktop.removeEventListener('change', closeOnDesktop)
   }, [mobileSidebarOpen, workspaceSend])
 
-  const api = useMemo(
-    () => createApiClient({ baseUrl: import.meta.env?.VITE_DAEMON_URL, getToken: () => tokenRef.current }),
-    [],
-  )
-
-  const connectionInput = useMemo<ConnectionMachineInput>(
-    () => ({
-      initialToken,
-      loadBootstrap: (token, signal) => {
-        tokenRef.current = token
-        queryClient.removeQueries({ queryKey: queryKeys.meta })
-        return Effect.runPromise(api.bootstrap({ limit: 50 }, signal))
-      },
-      connectStream: ({ token, after, signal, onOpen, onEvent, onDelta }) => {
-        tokenRef.current = token
-        const attempt = (streamAttemptRef.current += 1)
-        return Effect.runPromise(api.streamEvents({
-          after, signal, onEvent, onDelta,
-          onOpen: () => {
-            onOpen()
-            if (attempt > 1) {
-              void refreshWorkspaceMeta(queryClient, api, signal)
-              void queryClient.invalidateQueries({ queryKey: queryKeys.archivedThreads })
-              void queryClient.invalidateQueries({ queryKey: queryKeys.assistantSoul })
-            }
-          },
-        }))
-      },
-      onBootstrap: (snapshot) => {
-        streamAttemptRef.current = 0
-        if (tokenRef.current) persistHostToken(tokenRef.current)
-        const current = getWorkspaceCanvas(router.state)
-        const currentThreadId = getCanvasThreadId(current)
-        const currentThreadOpen = Boolean(currentThreadId && snapshot.threads?.some((t) => t.id === currentThreadId && t.status === 'open'))
-        const desktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 48rem)').matches
-        const visible = 'aroundSeq' in current && current.aroundSeq !== undefined
-          ? null
-          : resolveVisibleConversation(current.layout, currentThreadId, currentThreadOpen, desktop)
-        applyBootstrapSnapshot(queryClient, snapshot, currentThreadId)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })
-        unread.select(isConversationForeground() ? visible : null)
-        void unread.bootstrap(snapshot, api)
-        notifications.bootstrap(snapshot)
-        notifications.select(visible)
-      },
-      onEvent: (event) => {
-        unread.receive(event)
-        if (event.type === 'message.created') {
-          notifications.receive(
-            event,
-            queryClient.getQueryData<{ readonly name: string }>(queryKeys.assistantSoul)?.name ?? defaultAssistantName,
-            (threadId) => queryClient.getQueryData<readonly Thread[]>(queryKeys.threads)?.find(({ id }) => id === threadId)?.title,
-          )
-        }
-        const currentThreadId = getCanvasThreadId(getWorkspaceCanvas(router.state))
-        if (event.type === 'thread.closed') {
-          const threadId = ThreadId.make(event.entityId)
-          handleThreadClosed(threadId, event.version, getCachedThread(queryClient, threadId))
-        } else if (event.type === 'thread.reopened') {
-          const threadId = ThreadId.make(event.entityId)
-          const cached = getCachedThread(queryClient, threadId)
-          if (cached?.status !== 'closed' || cached.version <= event.version) reopenThreadState(threadId, event.seq)
-        }
-        void applySseEvent(queryClient, api, event, currentThreadId)
-      },
-      onDelta: (delta) => {
-        applyBrainDelta(queryClient, delta)
-      },
-    }),
-    [api, handleThreadClosed, initialToken, notifications, queryClient, reopenThreadState, router, unread],
-  )
-
-  const [connectionSnapshot, connectionSend] = useActor(connectionMachine, {
-    input: connectionInput,
-  })
-  tokenRef.current = connectionSnapshot.context.token
-
-  const connectionState = connectionSnapshot.value as
-    | 'needsToken'
-    | 'bootstrapping'
-    | 'streaming'
-    | 'reconnecting'
-    | 'resyncRequired'
-  const presence = useProactivePresence(api, connectionState === 'streaming' && connectionSnapshot.context.connected)
+  const connection = useWorkspaceConnection(unread, notifications, handleThreadClosed, reopenThreadState)
+  const { api, context, state: connectionState, send: connectionSend, submitToken: submitHostToken } = connection
+  const presence = useProactivePresence(api, connectionState === 'streaming' && context.connected)
   const metaQuery = useWorkspaceMeta()
-  const queriesEnabled =
-    connectionState !== 'needsToken'
-    && connectionState !== 'bootstrapping'
-    && connectionState !== 'resyncRequired'
-    && metaQuery.data !== undefined
+  const queriesEnabled = selectQueriesEnabled(connectionState, metaQuery.data)
   useEffect(() => {
     if (!queriesEnabled) return
     function openSearchOnShortcut(event: KeyboardEvent) {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return
+      if (!isSearchShortcut(event)) return
       event.preventDefault()
       workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
-      setSearchOpen(true)
+      dispatch({ type: 'searchOpen', open: true })
     }
     window.addEventListener('keydown', openSearchOnShortcut)
     return () => window.removeEventListener('keydown', openSearchOnShortcut)
@@ -338,32 +183,17 @@ export function App() {
   const threadsQuery = useThreads(api, queriesEnabled)
   const archivedThreadsQuery = useArchivedThreads(api, queriesEnabled)
   const allKnownThreads = useMemo(() => {
-    const latest = new Map(threadsQuery.threads.map((thread) => [thread.id, thread]))
-    for (const thread of archivedThreadsQuery.threads) {
-      if (thread.version > (latest.get(thread.id)?.version ?? -1)) latest.set(thread.id, thread)
-    }
-    return [...latest.values()]
+    return selectKnownThreads(threadsQuery.threads, archivedThreadsQuery.threads)
   }, [threadsQuery.threads, archivedThreadsQuery.threads])
   const listedThread = allKnownThreads.find(({ id }) => id === activeThreadId)
   // The two lists each contain at most 100 threads, so an older permalink needs a detail lookup.
   const threadLookup = useThreadMessages(api, listedThread || !queriesEnabled ? null : activeThreadId)
-  const activeThread = queriesEnabled ? listedThread ?? threadLookup.thread : null
-  const activeThreadOpen = activeThread?.status === 'open'
-  const activeThreadArchived = activeThread?.status === 'closed'
-  const threadNotFound = threadLookup.error instanceof HttpError && threadLookup.error.status === 404
-  const missingThread = layoutState === 'focusedThread' && queriesEnabled && !activeThread
-    && threadsQuery.isSuccess && threadsQuery.fetchStatus === 'idle'
-    && archivedThreadsQuery.isSuccess && archivedThreadsQuery.fetchStatus === 'idle'
-    && (activeThreadId === null || (threadNotFound && threadLookup.fetchStatus === 'idle'))
-  const failedThreadQueries = [
-    ...(threadNotFound ? [] : [threadLookup]),
-    threadsQuery,
-    archivedThreadsQuery,
-  ].filter((query) => query.isError)
-  const threadLoadError = queriesEnabled && !activeThread ? failedThreadQueries[0]?.error : null
+  const {
+    activeThread, activeThreadOpen, activeThreadArchived, missingThread, failedThreadQueries, threadLoadError,
+  } = selectThreadCanvas(route, queriesEnabled, listedThread, threadLookup, threadsQuery, archivedThreadsQuery)
   useEffect(() => {
     if (!missingThread) return
-    setNotice('找不到这条旁聊，已返回主对话。')
+    dispatch({ type: 'notice', text: '找不到这条旁聊，已返回主对话。' })
     void router.navigate({ to: '/', replace: true })
   }, [missingThread, router])
   useLayoutEffect(() => {
@@ -380,9 +210,7 @@ export function App() {
   useLayoutEffect(() => {
     const desktop = window.matchMedia('(min-width: 48rem)')
     function updateReadConversation() {
-      const visible = !queriesEnabled || aroundSeq !== undefined
-        ? null
-        : resolveVisibleConversation(layoutState, activeThreadId, Boolean(activeThreadOpen), desktop.matches)
+      const visible = selectVisibleConversation(route, activeThreadOpen, queriesEnabled, desktop.matches)
       notifications.select(visible)
       unread.select(isConversationForeground() ? visible : null)
     }
@@ -397,7 +225,7 @@ export function App() {
       window.removeEventListener('focus', updateReadConversation)
       window.removeEventListener('blur', updateReadConversation)
     }
-  }, [activeThreadId, activeThreadOpen, aroundSeq, layoutState, notifications, queriesEnabled, unread])
+  }, [route, activeThreadOpen, notifications, queriesEnabled, unread])
   const streamingQuery = useStreamingDrafts()
   const miniAppUpdatesQuery = useMiniAppUpdates()
   const readReceiptsQuery = useReadReceipts()
@@ -422,13 +250,7 @@ export function App() {
   const answerDecisionMutation = useAnswerDecision(api)
 
   const assistantName = soulQuery.data?.name ?? defaultAssistantName
-  const openUnreadTotal = useMemo(() => {
-    let total = unreadCounts.main ?? 0
-    for (const thread of threadsQuery.threads) {
-      total += unreadCounts[threadConversation(thread.id)] ?? 0
-    }
-    return total
-  }, [threadsQuery.threads, unreadCounts])
+  const openUnreadTotal = selectUnreadTotal(threadsQuery.threads, unreadCounts)
 
   useEffect(() => {
     if (typeof document === 'undefined') return
@@ -458,26 +280,14 @@ export function App() {
     }
   }, [assistantName, connectionState, openUnreadTotal])
 
-  const connectionError = connectionSnapshot.context.error
+  const connectionError = context.error
   useEffect(() => {
     if (connectionState === 'needsToken' && connectionError) {
-      queryClient.removeQueries({ queryKey: queryKeys.meta })
-      queryClient.removeQueries({ queryKey: queryKeys.proactive })
-      queryClient.removeQueries({ queryKey: queryKeys.schedules })
-      persistHostToken(null)
-      setArchiveConfirm(null)
+      connection.discardRejectedToken()
+      dispatch({ type: 'authRejected' })
       notifications.dispose()
     }
-  }, [connectionState, connectionError, notifications, queryClient])
-
-  function submitHostToken(token: string) {
-    queryClient.removeQueries({ queryKey: queryKeys.meta })
-    queryClient.removeQueries({ queryKey: queryKeys.proactive })
-    queryClient.removeQueries({ queryKey: queryKeys.schedules })
-    tokenRef.current = token
-    persistHostToken(token)
-    connectionSend({ type: 'SUBMIT_TOKEN', token })
-  }
+  }, [connectionState, connectionError, notifications, connection.discardRejectedToken])
 
   if (connectionState === 'needsToken') {
     return (
@@ -496,37 +306,15 @@ export function App() {
   const threads = allKnownThreads.filter(({ status }) => status === 'open')
   const readReceipts = readReceiptsQuery.data ?? {}
   const brainFailures = brainFailuresQuery.data ?? {}
-
-  const allStreamingDrafts = Object.values(streamingQuery.data ?? {})
-  const streamingStepLabel = extractStreamingStepLabel(allStreamingDrafts)
-  const assistantMood = !connectionSnapshot.context.connected
-    ? 'resting'
-    : allStreamingDrafts.length > 0
-      ? 'replying'
-      : postMainMutation.isPending || meta?.activeBrainMessages?.length
-        ? 'thinking'
-        : 'idle'
-  const isAmbientFlowing = assistantMood === 'replying' || assistantMood === 'thinking'
-  const mainStreamingDrafts = allStreamingDrafts.filter((draft) => draft.threadId === null)
   const activeBrainMessages = meta?.activeBrainMessages ?? []
-  const pendingMainSource = timelineQuery.messages.findLast(
-    (message) => message.role === 'user' && activeBrainMessages.includes(message.id),
-  )?.id
-  const isMainBrainRunning =
-    mainStreamingDrafts.length > 0
-    || postMainMutation.isPending
-    || Boolean(pendingMainSource)
-
-  const activeMiniApp = enabledMiniApps.find((item) => item.id === activeMiniAppId) ?? null
-  const activeMiniAppUpdate = activeMiniAppId ? (miniAppUpdatesQuery.data?.[activeMiniAppId] ?? null) : null
-  const threadStreamingDrafts = activeThreadId
-    ? allStreamingDrafts.filter((draft) => draft.threadId === activeThreadId)
-    : []
-
-  const connectionPresentation = connectionStatusPresentation(
-    connectionState,
-    connectionSnapshot.context.connected,
-  )
+  const {
+    streamingStepLabel, assistantMood, isAmbientFlowing, mainStreamingDrafts, isMainBrainRunning, threadStreamingDrafts,
+  } = selectBrainActivity({
+    connected: context.connected, posting: postMainMutation.isPending, drafts: streamingQuery.data ?? {},
+    activeMessages: activeBrainMessages, timeline: timelineQuery.messages, activeThreadId,
+  })
+  const { activeMiniApp, activeMiniAppUpdate, topBarTitle } = selectWorkspaceHeader(route, activeThread, enabledMiniApps, miniAppUpdatesQuery.data)
+  const connectionPresentation = selectConnectionStatus(connectionState, context.connected)
 
   async function handleSendMainMessage(payload: ComposerSubmission) {
     const result = await postMainMutation.mutateAsync({
@@ -553,19 +341,17 @@ export function App() {
     return renameThreadMutation.mutateAsync({ threadId: thread.id, title })
   }
 
-  const resolvedArchiveThread = archiveConfirm
-    ? (threads.find((item) => item.id === archiveConfirm.thread.id) ?? archiveConfirm.thread)
-    : null
+  const resolvedArchiveThread = selectArchiveThread(state, threads)
 
   async function handleConfirmArchiveSideChat() {
     if (!resolvedArchiveThread || archiveSubmittingRef.current || closeThreadMutation.isPending) return
     archiveSubmittingRef.current = true
-    setArchiveConfirm((current) => current ? { ...current, error: null } : null)
+    dispatch({ type: 'archiveFeedback', error: null })
     try {
       await closeThreadMutation.mutateAsync(resolvedArchiveThread)
-      setArchiveConfirm((current) => current?.thread.id === resolvedArchiveThread.id ? null : current)
+      dispatch({ type: 'archiveClosed', id: resolvedArchiveThread.id })
     } catch (error) {
-      setArchiveConfirm((current) => current ? { ...current, error: formatApiError(error) } : null)
+      dispatch({ type: 'archiveFeedback', error: formatApiError(error) })
     } finally {
       archiveSubmittingRef.current = false
     }
@@ -589,25 +375,11 @@ export function App() {
     return doc.html
   }
 
-  const showLibraryView = layoutState === 'libraryView'
-  const showMainColumn = layoutState === 'mainOnly' || layoutState === 'mainWithMiniApp'
-  const showThreadCanvas = layoutState === 'focusedThread'
-  const activeThreadTitle = activeThread?.title
-    ?.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/(\*\*|__|\*|_|\`)/g, '').trim()
-  const topBarTitle = showThreadCanvas
-    ? activeThreadTitle || (activeThread ? '新旁聊' : '旁聊')
-    : activeMiniAppId
-      ? activeMiniApp?.name ?? activeMiniAppId
-      : showFocusView ? '在跟的事' : showSchedulesView ? '定时任务' : showLibraryView ? '资料库' : '主对话'
-
   const showMiniApp = activeMiniAppId !== null
   const closeMobileSidebar = () => workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
   function selectSearchHit(hit: ConversationSearchHit) {
-    const search = hit.kind === 'message' ? { aroundSeq: hit.seq } : {}
-    setSearchOpen(false)
-    setSearchJumpVersion((version) => version + 1)
-    if (hit.threadId === null) void router.navigate({ to: '/', search })
-    else void router.navigate({ to: '/threads/$threadId', params: { threadId: hit.threadId }, search })
+    dispatch({ type: 'searchJump' })
+    void router.navigate(selectSearchDestination(hit))
   }
 
   const sidebarProps: SidebarProps = {
@@ -631,7 +403,7 @@ export function App() {
     onSelectLibrary: () => { closeMobileSidebar(); openAsset(null) },
     onSelectThread: (threadId) => { closeMobileSidebar(); openThread(threadId) },
     onCreateSideChat: handleCreateSideChat,
-    onCloseSideChat: (thread) => { closeMobileSidebar(); setArchiveConfirm({ thread, error: null }) },
+    onCloseSideChat: (thread) => { closeMobileSidebar(); dispatch({ type: 'archiveSelected', thread }) },
     onRenameSideChat: handleRenameSideChat,
     closingThread: closeThreadMutation.isPending,
     onSelectMiniApp: (appId) => { closeMobileSidebar(); openMiniApp(appId) },
@@ -870,7 +642,7 @@ export function App() {
         thread={resolvedArchiveThread}
         submitting={closeThreadMutation.isPending}
         error={archiveConfirm?.error ?? null}
-        onCancel={() => setArchiveConfirm(null)}
+        onCancel={() => dispatch({ type: 'archiveSelected', thread: null })}
         onConfirm={() => void handleConfirmArchiveSideChat()}
       />
 
@@ -880,8 +652,8 @@ export function App() {
         activeTab={workspaceSnapshot.context.settingsTab}
         api={api}
         connectionState={connectionState}
-        cursorSeq={connectionSnapshot.context.cursorSeq}
-        hasToken={Boolean(connectionSnapshot.context.token)}
+        cursorSeq={context.cursorSeq}
+        hasToken={Boolean(context.token)}
         effectiveBrainModel={meta?.effectiveBrainModel ?? null}
         notifications={notifications}
         onOpenThread={openThread}
@@ -895,11 +667,8 @@ export function App() {
           workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}
         onClearToken={() => {
-          tokenRef.current = null
-          persistHostToken(null)
-          setArchiveConfirm(null)
-          setSearchOpen(false)
-          connectionSend({ type: 'CLEAR_TOKEN' })
+          dispatch({ type: 'clearToken' })
+          connection.clearToken()
           composerSessions.dispose()
           unread.dispose()
           notifications.dispose()
