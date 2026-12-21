@@ -8,7 +8,7 @@ import { Effect, Layer, ManagedRuntime } from 'effect'
 import { HerdrCoordinator, herdrReplyTool } from '../src/contexts/brain/herdr-coordinator.js'
 import type { InferenceRequest } from '../src/contexts/brain/domain.js'
 import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
-import { activeHerdrSession, getSessionWorker, needsHerdrInput, recordHerdrEvent, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
+import { activeHerdrSession, awaitingHerdrReplies, getSessionWorker, needsHerdrInput, recordHerdrEvent, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
 import { HerdrOrchestration } from '../src/contexts/brain/herdr-dispatch.js'
 import { herdrScreenFingerprints, readHerdrFile } from '../src/contexts/brain/herdr-worker-io.js'
 import { postAssistantMessage, postUserMessage } from '../src/contexts/conversation/infra.js'
@@ -83,9 +83,10 @@ async function rig(t: TestContext) {
   const history: InferenceRequest['context']['history'][number][] = []
   const coordinator = (script: (request: InferenceRequest) => Promise<unknown>,
     background: Options['runInBackground'] = (attempt, signal) => attempt(signal),
-    syncMessage: Options['syncMessage'] = async ({ content }) => { synchronized.push(content) }, preferences = () => '') =>
+    syncMessage: Options['syncMessage'] = async ({ content }) => { synchronized.push(content) }, preferences = () => '',
+    coordinatorStore = store) =>
     new HerdrCoordinator({
-      store, gateway, directory, enabled: () => true, context: async () => ({ message: origin, history: [...history] }),
+      store: coordinatorStore, gateway, directory, enabled: () => true, context: async () => ({ message: origin, history: [...history] }),
       preferences, runInBackground: background, infer: script, syncMessage, orchestration,
     })
   const apply = (request: InferenceRequest, name: string, input: object) => request.tools.find((tool) => tool.name === name)!.execute(input)
@@ -393,6 +394,66 @@ test('a prompt reply to a parked needs_input worker resumes coordination', async
   assert.equal(row.state, 'working')
   assert.equal(row.sessionId, 'session')
   assert.ok((await r.events()).some(({ type }) => type === 'user_reply'))
+})
+
+test('pane exit preserves a parked question until the user replies without sending to the exited worker', async (t) => {
+  const r = await rig(t)
+  await r.enqueue()
+  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '要继续吗？' })).run('session')
+  const questionId = (await r.row()).questionMessageId
+  assert.ok(questionId)
+
+  r.agents.clear()
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  await observer.observe([await r.row()], [], new Set([r.live.paneId]), Date.now())
+  const exited = await r.row()
+  assert.equal(exited.state, 'exited')
+  assert.equal(exited.questionMessageId, questionId)
+  assert.deepEqual((await r.read((db) => awaitingHerdrReplies(db, null))).map(({ worker }) => worker), ['worker'])
+
+  const finals: unknown[] = []
+  const coordinator = r.coordinator(async (request) => { finals.push(await r.apply(request, 'deliver_final', { message: '已结束。' })) })
+  await r.write(({ db }) => db.exec("UPDATE herdr_sessions SET wake_at = 0; UPDATE herdr_events SET created_at = '2000-01-01T00:00:00.000Z'"))
+  await coordinator.run('session')
+  assert.match(JSON.stringify(finals[0]), /仍有工位未结算/)
+
+  const user = await r.write((tx) => postUserMessage(tx, '不用再继续。'))
+  const tool = herdrReplyTool({ ...r, messageId: user.id, threadId: null, isAccepting: () => true, wake() {} })
+  assert.deepEqual(await tool.execute({ worker: 'worker', prompt: user.content }), { status: 'acknowledged' })
+  assert.equal((await r.row()).questionMessageId, null)
+  assert.deepEqual(r.inputs, [])
+  await r.write(({ db }) => db.exec("UPDATE herdr_sessions SET wake_at = 0"))
+  await coordinator.run('session')
+  assert.match(JSON.stringify(finals.at(-1)), /"status":"delivered"/)
+})
+
+test('stop cannot commit between the final follow-up fence and gateway invocation', async (t) => {
+  const r = await rig(t)
+  const order: string[] = []
+  r.live.status = 'done'
+  r.gateway.promptAgent = async () => { order.push('prompt'); r.live.status = 'working' }
+  const cleanup = r.orchestration.tools({ originMessageId: r.origin.id, threadId: null, onChange() {} })
+    .find(({ name }) => name === 'herdr_cleanup')!
+  const store: typeof r.store = {
+    ...r.store,
+    read: (read) => r.store.read(read).pipe(Effect.tap(() => Effect.promise(async () => {
+      if (order.includes('stopped')) return
+      const pending = (await r.events()).some(({ type, detail_json }) =>
+        type === 'action' && JSON.parse(detail_json).action === 'prompt_worker')
+      if (!pending) return
+      assert.deepEqual(await cleanup.execute({ mode: 'stop', sessionId: 'session' }), { status: 'stopped', sessionId: 'session' })
+      order.push('stopped')
+    }))),
+  }
+  await r.write(({ db }) => {
+    db.exec("UPDATE herdr_workers SET state = 'completed'")
+    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'completed', 'first-task', {}, Date.now() - 2000)
+  })
+  await r.coordinator(
+    async (request) => r.apply(request, 'prompt_worker', { worker: 'worker', text: 'Follow up on the synthetic task.' }),
+    undefined, undefined, undefined, store,
+  ).run('session')
+  assert.deepEqual(order, ['prompt', 'stopped'])
 })
 
 test('foreground stop increments the epoch and rejects all later tools and the pending commit', async (t) => {

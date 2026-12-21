@@ -51,6 +51,15 @@ class UnsettledHerdrTurn extends Error {}
 const refuse = (message: string) => { throw new HerdrCommandFailure('rejected', message) }
 const digest = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex')
 
+function dispatchWithFence<A>(store: SqliteStore['Service'], fence: (db: Connection) => void, send: () => Promise<A>, signal?: AbortSignal) {
+  return Effect.runPromise(store.read((db) => {
+    // Initiate the gateway call with the fence still held, without awaiting I/O in SQLite.
+    signal?.throwIfAborted()
+    fence(db)
+    return { pending: send() }
+  })).then(({ pending }) => pending)
+}
+
 function postHerdrQuestion(tx: WriteTransaction, session: HerdrSession, workers: readonly WorkerRow[], text: string,
   options: readonly string[] = [], scope: 'session' | 'worker' = 'worker') {
   if (session.threadId && !tx.db.prepare("SELECT 1 FROM threads WHERE id = ? AND status = 'open'").get(session.threadId)) return
@@ -286,7 +295,7 @@ export class HerdrCoordinator {
             && roster.some((row) => row.id === workerId && row.status === 'live' && !row.questionMessageId
               && (row.state === 'starting' || row.state === 'needs_input')))
           const waitingOnUser = !events.some(({ type }) => type === 'user_reply')
-            && roster.some(({ state, questionMessageId }) => state !== 'exited' && questionMessageId)
+            && roster.some(({ questionMessageId }) => questionMessageId)
             && roster.every((row) => row.questionMessageId || isSettled(row))
           const watchingWorker = !outcome.rejected && roster.some(({ state, questionMessageId }) => state === 'working' && !questionMessageId)
           const observing = outcome.noted && !awaitingInput && (waitingOnUser || watchingWorker)
@@ -336,7 +345,9 @@ export class HerdrCoordinator {
   private tools(session: HerdrSession, events: readonly HerdrEvent[], messages: readonly Message[], documents: readonly string[],
     preferences: string, select: (db: Connection, id: string) => WorkerRow, fence: (db: Connection) => void, attemptSignal: AbortSignal,
     atTurnLimit: boolean, posted: Message[], outcome: TurnOutcome) {
-    const { directory, gateway } = this.options
+    const { directory, gateway, store } = this.options
+    const dispatch = <A>(row: WorkerRow, signal: AbortSignal, send: () => Promise<A>) =>
+      dispatchWithFence(store, (db) => driveAfterPrompt(db, row, select), send, signal)
     const batch = events.map(({ seq }) => seq)
     let calls = 0
     let toolTail = Promise.resolve()
@@ -422,8 +433,7 @@ export class HerdrCoordinator {
         const payload: HerdrInput = 'keys' in input ? { keys: input.keys } : { text: input.text, submit: input.submit ?? true }
         const actionSeq = await this.write((db) => begin(db, row, 'answer_worker', payload, fingerprints.screenToken, fingerprints.blockHash, basis?.kind === 'startup_guard'))
         signal.throwIfAborted()
-        await this.read(fence)
-        await sendHerdrInput(gateway, live.paneId, payload, signal)
+        await dispatch(row, signal, () => sendHerdrInput(gateway, live.paneId, payload, signal))
         await this.write((db) => db.prepare(`UPDATE herdr_events SET detail_json = json_set(detail_json, '$.outcome', 'sent') WHERE seq = ?`).run(actionSeq))
         return { status: 'sent' }
       }),
@@ -444,9 +454,7 @@ export class HerdrCoordinator {
           return intent
         })
         try {
-          signal.throwIfAborted()
-          await this.read(fence)
-          const activation = await promptHerdrWorker(gateway, before, prompt, signal)
+          const activation = await promptHerdrWorker(gateway, before, prompt, signal, (send) => dispatch(row, signal, send))
           const live = await verifyHerdrWorker(gateway, row, signal)
           const after = activation && matchesHerdrWorker(row, activation) && ['working', 'done'].includes(activation.status)
             && !['working', 'done', 'blocked'].includes(live.status) ? activation : live
@@ -525,7 +533,7 @@ export class HerdrCoordinator {
           const delivery = await this.write((db, tx) => {
             fence(db)
             const pending = sessionWorkers(db, session.id).filter((row) =>
-              (row.state !== 'exited' && row.questionMessageId) || ['starting', 'working', 'needs_input'].includes(row.state)
+              row.questionMessageId || ['starting', 'working', 'needs_input'].includes(row.state)
               || live.some((agent) => matchesHerdrWorker(row, agent) && ['working', 'blocked'].includes(agent.status)))
             if (pending.length) return refuse(`仍有工位未结算：${pending.map(({ agentName }) => agentName).join('、')}。`)
             if (session.threadId && !db.prepare("SELECT 1 FROM threads WHERE id = ? AND status = 'open'").get(session.threadId)) {
@@ -572,34 +580,42 @@ export function herdrReplyTool(options: Pick<CoordinatorOptions, 'gateway' | 'st
           options.wake()
           return { status: 'resumed' }
         }
-        const selected = await Effect.runPromise(store.read((db) => {
+        const selected = await Effect.runPromise(store.write(({ db }) => {
           const row = getSessionWorker(db, input.worker)
-          if (!options.isAccepting() || !row?.questionMessageId || row.threadId !== options.threadId || row.control !== 'drive') return
+          if (!options.isAccepting() || !row?.questionMessageId || row.threadId !== options.threadId
+            || (row.control !== 'drive' && row.state !== 'exited')) return
           if (!db.prepare(`SELECT 1 FROM messages u JOIN messages q ON q.id = ? WHERE u.id = ?
             AND u.role = 'user' AND u.thread_id IS q.thread_id AND u.seq > q.seq`).get(row.questionMessageId, options.messageId)) return
           const session = activeHerdrSession(db, row.sessionId!)
+          if (session && row.state === 'exited') return clearHerdrQuestion(db, row, options.messageId) && 'acknowledged' as const
           return session && { row, session }
         }))
         if (!selected) return refuse('当前消息没有可答复的停靠工位。')
+        if (selected === 'acknowledged') {
+          options.wake()
+          return { status: selected }
+        }
         const { row, session } = selected
         const live = await verifyHerdrWorker(gateway, row, signal)
         if (!(await authorizedHerdrDirectory(options.directory, session.roots, live.cwd ?? row.cwd))) return refuse('工位目录未经授权。')
-        if (!options.isAccepting()) return refuse('当前回合已结束。')
-        const key = `reply:${options.messageId}:${row.questionMessageId}`
+        const replyFence = (db: Connection) => {
+          signal?.throwIfAborted()
+          const current = getSessionWorker(db, row.id)
+          if (!options.isAccepting() || activeHerdrSession(db, session.id)?.epoch !== session.epoch
+            || !current || current.questionMessageId !== row.questionMessageId || current.state === 'exited'
+            || current.paneId !== row.paneId || current.terminalId !== row.terminalId) refuse('协调会话已变更。')
+        }
         const seq = await Effect.runPromise(store.write(({ db }) => {
-          if (activeHerdrSession(db, session.id)?.epoch !== session.epoch || !sessionWorkers(db, session.id).some((current) =>
-            current.id === row.id && current.questionMessageId === row.questionMessageId && current.state !== 'exited')) {
-            return refuse('协调会话已变更。')
-          }
-          return recordHerdrEvent(db, row, 'action', key, { action: 'herdr_reply', outcome: 'pending' })
+          replyFence(db)
+          return recordHerdrEvent(db, row, 'action', `reply:${options.messageId}:${row.questionMessageId}`, { action: 'herdr_reply', outcome: 'pending' })
         }))
         if (!seq) return refuse('这条答复可能已经送达。')
         let activation: Awaited<ReturnType<typeof promptHerdrWorker>>
         try {
           if ('prompt' in input) {
-            activation = await promptHerdrWorker(gateway, live, input.prompt, signal)
+            activation = await promptHerdrWorker(gateway, live, input.prompt, signal, (send) => dispatchWithFence(store, replyFence, send))
               ?? await verifyHerdrWorker(gateway, row, signal).catch(() => undefined)
-          } else await sendHerdrInput(gateway, live.paneId, input, signal)
+          } else await dispatchWithFence(store, replyFence, () => sendHerdrInput(gateway, live.paneId, input, signal))
         } catch (error) {
           if (error instanceof HerdrCommandFailure && error.code === 'agent_blocked') {
             await Effect.runPromise(store.write(({ db }) => db.prepare('DELETE FROM herdr_events WHERE seq = ?').run(seq)))
@@ -608,8 +624,8 @@ export function herdrReplyTool(options: Pick<CoordinatorOptions, 'gateway' | 'st
         }
         await Effect.runPromise(store.write(({ db }) => {
           db.prepare(`UPDATE herdr_events SET detail_json = json_set(detail_json, '$.outcome', 'sent') WHERE seq = ?`).run(seq)
-          if (!clearHerdrQuestion(db, row, options.messageId)) return
-          if ('prompt' in input) {
+          const previousState = clearHerdrQuestion(db, row, options.messageId)
+          if (previousState && previousState !== 'exited' && 'prompt' in input) {
             const confirmed = activation && matchesHerdrWorker(row, activation) ? activation : null
             const state = confirmed ? herdrPromptState(live, confirmed) ?? 'needs_input' : 'needs_input'
             db.prepare('UPDATE herdr_workers SET state = ?, seen_state_seq = ?, seen_completion_seq = ? WHERE id = ?')

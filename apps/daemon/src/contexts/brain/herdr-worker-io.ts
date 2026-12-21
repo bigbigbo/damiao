@@ -6,7 +6,7 @@ import { Schema } from 'effect'
 import { HERDR_KEY_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../../platform/herdr-gateway.js'
 import { redactHerdrText, sanitizeHerdrExcerpt, stripAnsi } from '../../platform/herdr-redaction.js'
 import type { WorkerRow } from './herdr-ledger.js'
-import { sendPrompt } from './herdr-send-prompt.js'
+import { sendPrompt, type DispatchPrompt } from './herdr-send-prompt.js'
 
 type Gateway = HerdrGateway['Service']
 export type LiveHerdrAgent = Awaited<ReturnType<Gateway['getAgent']>>
@@ -92,8 +92,8 @@ export function sendHerdrInput(gateway: Gateway, paneId: string, input: HerdrInp
     : { text: input.text, keys: input.submit === false ? undefined : ['Enter'] }, signal)
 }
 
-export function promptHerdrWorker(gateway: Gateway, live: LiveHerdrAgent, text: string, signal?: AbortSignal) {
-  return sendPrompt(gateway, live.paneId, text, signal, live.status !== 'working')
+export function promptHerdrWorker(gateway: Gateway, live: LiveHerdrAgent, text: string, signal?: AbortSignal, dispatch?: DispatchPrompt) {
+  return sendPrompt(gateway, live.paneId, text, signal, live.status !== 'working', dispatch)
 }
 
 export function herdrPromptState(before: LiveHerdrAgent, after: LiveHerdrAgent) {

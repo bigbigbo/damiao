@@ -66,10 +66,11 @@ export function getSessionWorker(db: Connection, id: string) {
 }
 
 export function awaitingHerdrReplies(db: Connection, threadId: ThreadId | null) {
-  return db.prepare<[ThreadId | null], { worker: string; name: string; question: string; atTurnLimit: number; control: WorkerRow['control'] }>(`
-    SELECT w.id AS worker, w.agent_name AS name, m.content AS question, w.control, s.turn_count >= s.turn_limit AS atTurnLimit
+  return db.prepare<[ThreadId | null], { worker: string; name: string; question: string; atTurnLimit: number; control: WorkerRow['control']; state: WorkerRow['state'] }>(`
+    SELECT w.id AS worker, w.agent_name AS name, m.content AS question, w.control, w.state,
+      s.turn_count >= s.turn_limit AS atTurnLimit
     FROM herdr_workers w JOIN herdr_sessions s ON s.id = w.session_id JOIN messages m ON m.id = w.question_message_id
-    WHERE w.thread_id IS ? AND w.status = 'live' AND w.state <> 'exited' AND s.status = 'active'
+    WHERE w.thread_id IS ? AND w.status = 'live' AND s.status = 'active'
     ORDER BY m.seq DESC LIMIT 12
   `).all(threadId)
 }
@@ -99,24 +100,24 @@ export function needsHerdrInput(db: Connection, worker: WorkerRow, reason: 'star
 }
 
 export function markHerdrExit(db: Connection, worker: WorkerRow, now = Date.now()) {
-  db.prepare("UPDATE herdr_workers SET state = 'exited', question_message_id = NULL, updated_at = ? WHERE id = ?")
+  db.prepare("UPDATE herdr_workers SET state = 'exited', updated_at = ? WHERE id = ?")
     .run(new Date(now).toISOString(), worker.id)
   recordHerdrEvent(db, worker, 'exited', worker.terminalId ?? 'init', {}, now)
 }
 
 export function clearHerdrQuestion(db: Connection, worker: WorkerRow, userMessageId: MessageId) {
-  const cleared = db.prepare(`
+  const cleared = db.prepare<[string, string, MessageId | null, string | null], { state: WorkerRow['state'] }>(`
     UPDATE herdr_workers SET question_message_id = NULL, auto_streak = 0, same_block_count = 0, block_hash = NULL,
-      updated_at = ? WHERE id = ? AND question_message_id = ? AND status = 'live' AND state <> 'exited'
+      updated_at = ? WHERE id = ? AND question_message_id = ? AND status = 'live'
       AND session_id = ?
-      AND session_id IN (SELECT id FROM herdr_sessions WHERE status = 'active')
-  `).run(new Date().toISOString(), worker.id, worker.questionMessageId, worker.sessionId)
-  if (!cleared.changes) return false
+      AND session_id IN (SELECT id FROM herdr_sessions WHERE status = 'active') RETURNING state
+  `).get(new Date().toISOString(), worker.id, worker.questionMessageId, worker.sessionId)
+  if (!cleared) return
   db.prepare(`UPDATE herdr_sessions SET epoch = epoch + 1, needs_attention = 0, wake_at = 0,
     turn_limit = CASE WHEN turn_count >= turn_limit THEN turn_limit + 40 ELSE turn_limit END
     WHERE id = ?`).run(worker.sessionId)
   recordHerdrEvent(db, worker, 'user_reply', userMessageId, { userMessageId })
-  return true
+  return cleared.state
 }
 
 export function resumeHerdrSession(db: Connection, id: string, threadId: ThreadId | null, userMessageId: MessageId) {
@@ -138,7 +139,7 @@ export function resumeHerdrSession(db: Connection, id: string, threadId: ThreadI
   const sessionQuestions = questions.filter(({ scope }) => scope === 'session').map(({ id }) => id)
   const resumed = db.prepare<[string, string, string], WorkerRow>(`
     UPDATE herdr_workers SET question_message_id = NULL, auto_streak = 0, same_block_count = 0, block_hash = NULL, updated_at = ?
-    WHERE session_id = ? AND status = 'live' AND state <> 'exited'
+    WHERE session_id = ? AND status = 'live'
       AND question_message_id IN (SELECT value FROM json_each(?)) RETURNING ${workerColumns}
   `).all(timestamp, id, JSON.stringify(sessionQuestions))
   for (const worker of resumed) {
