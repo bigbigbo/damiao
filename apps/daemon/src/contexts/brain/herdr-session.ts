@@ -13,8 +13,6 @@ export type HerdrSession = {
   roots: string[]
   contextFiles: string[]
   epoch: number
-  turnCount: number
-  turnLimit: number
   spawnCount: number
   needsAttention: number
 }
@@ -23,7 +21,7 @@ type SessionRow = Omit<HerdrSession, 'roots' | 'contextFiles'> & { rootsJson: st
 export function activeHerdrSession(db: Connection, id: string): HerdrSession | undefined {
   const row = db.prepare<[string], SessionRow>(`
     SELECT id, origin_message_id AS originMessageId, thread_id AS threadId, goal, notes, roots_json AS rootsJson,
-      context_files_json AS contextFilesJson, epoch, turn_count AS turnCount, turn_limit AS turnLimit, spawn_count AS spawnCount, needs_attention AS needsAttention
+      context_files_json AS contextFilesJson, epoch, spawn_count AS spawnCount, needs_attention AS needsAttention
     FROM herdr_sessions WHERE id = ? AND status = 'active'
   `).get(id)
   if (row) {
@@ -66,9 +64,8 @@ export function getSessionWorker(db: Connection, id: string) {
 }
 
 export function awaitingHerdrReplies(db: Connection, threadId: ThreadId | null) {
-  return db.prepare<[ThreadId | null], { worker: string; name: string; question: string; atTurnLimit: number; control: WorkerRow['control']; state: WorkerRow['state'] }>(`
-    SELECT w.id AS worker, w.agent_name AS name, m.content AS question, w.control, w.state,
-      s.turn_count >= s.turn_limit AS atTurnLimit
+  return db.prepare<[ThreadId | null], { worker: string; name: string; question: string; control: WorkerRow['control']; state: WorkerRow['state'] }>(`
+    SELECT w.id AS worker, w.agent_name AS name, m.content AS question, w.control, w.state
     FROM herdr_workers w JOIN herdr_sessions s ON s.id = w.session_id JOIN messages m ON m.id = w.question_message_id
     WHERE w.thread_id IS ? AND w.status = 'live' AND s.status = 'active'
     ORDER BY m.seq DESC LIMIT 12
@@ -113,8 +110,7 @@ export function clearHerdrQuestion(db: Connection, worker: WorkerRow, userMessag
       AND session_id IN (SELECT id FROM herdr_sessions WHERE status = 'active') RETURNING state
   `).get(new Date().toISOString(), worker.id, worker.questionMessageId, worker.sessionId)
   if (!cleared) return
-  db.prepare(`UPDATE herdr_sessions SET epoch = epoch + 1, needs_attention = 0, wake_at = 0,
-    turn_limit = CASE WHEN turn_count >= turn_limit THEN turn_limit + 40 ELSE turn_limit END
+  db.prepare(`UPDATE herdr_sessions SET epoch = epoch + 1, needs_attention = 0, wake_at = 0
     WHERE id = ?`).run(worker.sessionId)
   recordHerdrEvent(db, worker, 'user_reply', userMessageId, { userMessageId })
   return cleared.state
@@ -132,8 +128,7 @@ export function resumeHerdrSession(db: Connection, id: string, threadId: ThreadI
   if (!questions.length) return false
   const timestamp = new Date().toISOString()
   if (!db.prepare(`
-    UPDATE herdr_sessions SET needs_attention = 0, wake_at = 0, epoch = epoch + 1, updated_at = ?,
-      turn_limit = CASE WHEN turn_count >= turn_limit THEN turn_limit + 40 ELSE turn_limit END
+    UPDATE herdr_sessions SET needs_attention = 0, wake_at = 0, epoch = epoch + 1, updated_at = ?
     WHERE id = ? AND thread_id IS ? AND status = 'active' AND needs_attention = 1
   `).run(timestamp, id, threadId).changes) return false
   const sessionQuestions = questions.filter(({ scope }) => scope === 'session').map(({ id }) => id)

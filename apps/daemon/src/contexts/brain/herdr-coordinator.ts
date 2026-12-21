@@ -74,16 +74,14 @@ function postHerdrQuestion(tx: WriteTransaction, session: HerdrSession, workers:
   return reply
 }
 
-function requestHerdrAttention(tx: WriteTransaction, session: HerdrSession, reason: 'budget' | 'inference') {
+function requestHerdrAttention(tx: WriteTransaction, session: HerdrSession) {
   const roster = sessionWorkers(tx.db, session.id).filter(({ state }) => state !== 'exited')
   const workers = roster.filter((row) => row.status === 'live' && row.control === 'drive'
     && !row.questionMessageId && (row.state === 'starting' || row.state === 'needs_input'))
   tx.db.prepare('UPDATE herdr_sessions SET needs_attention = 1, updated_at = ? WHERE id = ?').run(new Date().toISOString(), session.id)
   const labels = { starting: '启动中', working: '执行中', needs_input: '等待输入', completed: '已完成', exited: '已退出' }
   const names = roster.map(({ agentName, state }) => `${agentName}（${labels[state]}）`).join('、') || '无在册工位'
-  const text = reason === 'budget'
-    ? `本段协调已用完 ${session.turnLimit} 轮。当前工位：${names}。要继续协调吗？`
-    : `后台协调连续 ${retryLimit} 次失败，暂时无法继续。当前工位：${names}。你可以答复工位，或等模型恢复后让我继续。`
+  const text = `后台协调连续 ${retryLimit} 次失败，暂时无法继续。当前工位：${names}。你可以答复工位，或等模型恢复后让我继续。`
   return postHerdrQuestion(tx, session, workers, text, [], 'session')
 }
 
@@ -229,11 +227,8 @@ export class HerdrCoordinator {
         const hour = new Date(now - 3_600_000).toISOString()
         const onlyRechecks = recheck && events.every(isRecheck)
         const routine = onlyRechecks && !retrying && !workers.every(isSettled)
-        const attempt = await this.write((db, tx) => {
+        const allowed = await this.write((db) => {
           fence(db)
-          if (session.turnCount >= session.turnLimit) {
-            return { allowed: false, notice: requestHerdrAttention(tx, session, 'budget') }
-          }
           const cutoff = db.prepare<[string, string, number], { created_at: string }>(`SELECT created_at FROM herdr_events
             WHERE session_id = ? AND type = 'action' AND worker_id IS NULL AND created_at > ?
             ORDER BY created_at DESC LIMIT 1 OFFSET ?`).get(id, hour, 30 - (routine ? retryLimit : 0) - 1)
@@ -244,16 +239,15 @@ export class HerdrCoordinator {
               const defer = db.prepare('UPDATE herdr_events SET created_at = ? WHERE session_id = ? AND seq = ?')
               for (const { seq } of events) defer.run(new Date(ready).toISOString(), id, seq)
             } else db.prepare('UPDATE herdr_sessions SET wake_at = ? WHERE id = ?').run(ready, id)
-            return { allowed: false }
+            return false
           }
           db.prepare('UPDATE herdr_sessions SET turn_count = turn_count + 1 WHERE id = ?').run(id)
           const timestamp = new Date(now).toISOString()
           db.prepare(`INSERT INTO herdr_events (session_id, type, dedupe_key, created_at, handled_at)
             VALUES (?, 'action', ?, ?, ?)`).run(id, `${id}:turn:${lease}`, timestamp, timestamp)
-          return { allowed: true }
+          return true
         })
-        collect(attempt.notice)
-        if (!attempt.allowed) return
+        if (!allowed) return
         const [context, screens, docs, actions] = await Promise.all([
           this.options.context(session),
           Promise.all(observed.map(async (row) => ({ worker: row.id,
@@ -266,8 +260,7 @@ export class HerdrCoordinator {
         const preferences = this.options.preferences()
         const messages = [context.message, ...context.history]
         const documents = [session.goal, preferences, ...docs]
-        const atTurnLimit = session.turnCount + 1 >= session.turnLimit
-        const tools = this.tools(session, events, messages, documents, preferences, select, fence, signal, atTurnLimit, posted, outcome)
+        const tools = this.tools(session, events, messages, documents, preferences, select, fence, signal, posted, outcome)
         const screenEvidence = screens.map(({ worker, screen }) => {
           if (!screen) return ''
           const { recent, nextAnchor } = recentHerdrDelta(screen.recent, this.screenAnchors.get(worker))
@@ -275,7 +268,7 @@ export class HerdrCoordinator {
           return herdrTerminalEvidencePrompt.render({ worker, text: JSON.stringify({ ...screen, recent }) })
         }).join('\n')
         const prompt = herdrCoordinatorUserPrompt.render({
-          atTurnLimit, retrying, goal: session.goal, notes: session.notes, events, actions,
+          retrying, goal: session.goal, notes: session.notes, events, actions,
           workers: workers.map(({ id, agentName, kind, state, control, cwd, worktreePath, branch, updatedAt, questionMessageId, autoStreak }) =>
             ({ id, agentName, kind, state, control, cwd, worktreePath, branch, updatedAt, parked: Boolean(questionMessageId), autoStreak })),
           messages: messages.map(({ content, role, refs }) => ({ role, content, trusted: trustedHerdrMessage({ role, refs }) })),
@@ -285,7 +278,7 @@ export class HerdrCoordinator {
           sessionMode: 'ephemeral', coordinationPrompt: { prompt }, onDelta() {} }, signal)
         inferred = true
       }
-      const settlement = await this.write((db, tx) => {
+      const settlement = await this.write((db) => {
         if (!isCurrent(db)) return
         signal.throwIfAborted()
         const current = activeHerdrSession(db, id)!
@@ -309,10 +302,8 @@ export class HerdrCoordinator {
         }
         const handled = db.prepare('UPDATE herdr_events SET handled_at = ? WHERE session_id = ? AND seq = ?')
         for (const event of events) handled.run(new Date().toISOString(), id, event.seq)
-        if (current.turnCount >= current.turnLimit && !current.needsAttention) return requestHerdrAttention(tx, current, 'budget')
       })
       if (settlement === false) throw new UnsettledHerdrTurn()
-      collect(settlement)
       for (const [worker, anchor] of anchors) this.screenAnchors.set(worker, anchor)
       for (const event of events) if (event.type === 'exited' && event.workerId) this.screenAnchors.delete(event.workerId)
       this.failures.delete(id)
@@ -324,10 +315,7 @@ export class HerdrCoordinator {
         if (!isCurrent(db)) return
         const current = activeHerdrSession(db, id)!
         if (current.needsAttention) return
-        if (count >= retryLimit) return { notice: requestHerdrAttention(tx, current, 'inference') }
-        if (error instanceof UnsettledHerdrTurn && current.turnCount >= current.turnLimit) {
-          return { notice: requestHerdrAttention(tx, current, 'budget') }
-        }
+        if (count >= retryLimit) return { notice: requestHerdrAttention(tx, current) }
         db.prepare('UPDATE herdr_sessions SET wake_at = ? WHERE id = ?').run(Date.now() + 4000 * 2 ** (count - 1), id)
         return {}
       })
@@ -344,7 +332,7 @@ export class HerdrCoordinator {
 
   private tools(session: HerdrSession, events: readonly HerdrEvent[], messages: readonly Message[], documents: readonly string[],
     preferences: string, select: (db: Connection, id: string) => WorkerRow, fence: (db: Connection) => void, attemptSignal: AbortSignal,
-    atTurnLimit: boolean, posted: Message[], outcome: TurnOutcome) {
+    posted: Message[], outcome: TurnOutcome) {
     const { directory, gateway, store } = this.options
     const dispatch = <A>(row: WorkerRow, signal: AbortSignal, send: () => Promise<A>) =>
       dispatchWithFence(store, (db) => driveAfterPrompt(db, row, select), send, signal)
@@ -380,7 +368,7 @@ export class HerdrCoordinator {
     const drive = (db: Connection, target: string) => {
       const row = select(db, target)
       if (row.questionMessageId || row.control !== 'drive') return refuse('工位在等待用户答复或仅允许观察。')
-      if (atTurnLimit || row.autoStreak >= 3 || row.sameBlockCount >= 2) return refuse('自动干预额度已用完，请向用户求助。')
+      if (row.autoStreak >= 3 || row.sameBlockCount >= 2) return refuse('自动干预额度已用完，请向用户求助。')
       return row
     }
     const begin = (db: Connection, original: WorkerRow, action: string, input: JsonValue, screenToken: string, blockHash: string, startupGuard = false) => {
@@ -489,7 +477,6 @@ export class HerdrCoordinator {
       }),
       tool('spawn_worker', 'Launch a downstream worker or a replacement in this session’s authorized workspace.', spawnWorkerSchema,
         async (input, signal) => {
-          if (atTurnLimit) return refuse('协调额度已用完，请向用户求助。')
           const result = await this.options.orchestration.spawnForCoordination(input, session.id, preferences, fence, signal)
           if (result && typeof result === 'object' && 'status' in result
             && (result.status === 'dispatched' || result.status === 'blocked_after_prompt')) outcome.advanced = true
@@ -515,13 +502,9 @@ export class HerdrCoordinator {
             const row = select(db, target)
             return [row.id, row] as const
           })).values()]
-          if (!rows.length && !atTurnLimit) return refuse('请选择需要用户答复的工位。')
+          if (!rows.length) return refuse('请选择需要用户答复的工位。')
           if (rows.some((row) => row.questionMessageId)) return refuse('工位已在等待答复。')
-          if (atTurnLimit && activeHerdrSession(db, session.id)?.needsAttention) return refuse('本轮已请用户确认是否继续。')
-          const reply = postHerdrQuestion(tx, session, rows, message, options)
-          if (reply && atTurnLimit) db.prepare('UPDATE herdr_sessions SET needs_attention = 1, updated_at = ? WHERE id = ?')
-            .run(reply.createdAt, session.id)
-          return reply
+          return postHerdrQuestion(tx, session, rows, message, options)
         })
         if (!question) return refuse('发起线程已关闭，或没有可发送的求助内容。')
         posted.push(question)

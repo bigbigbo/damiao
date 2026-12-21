@@ -13,18 +13,17 @@ export const herdrCoordinatorSystemPrompt = definePrompt({
 终端提示里的产品、架构或范围选择、无可用回退的硬阻塞、对外或不可逆操作，都请用户决定。
 用 escalate_to_user 求助，写清 Worker 原话、背景、可选项和你的建议。达到目标且全部工位已结算时，用 deliver_final 在原聊天交付一次。自由回复不会发送。
 先检查现场与动作流水。输入超时仍可能已送达，只有现场证明需要新动作时再动。启动就绪后用 prompt_worker 发送留存任务。已完成的产出可以用 prompt_worker 交给空闲工位，或用 spawn_worker 启动下游、按偏好替换故障工位。正在运行的 Worker 先记便签。
-用 note 记录重要进展。连续干预或回合预算耗尽仍卡住时，说明试过什么、现在停在哪里，并请用户决定是否继续。`,
+用 note 记录重要进展。多次干预仍卡住时，说明试过什么、现在停在哪里，并请用户决定下一步。`,
 })
 
 export const herdrCoordinatorUserPrompt = definePrompt({
   id: 'brain.herdr-coordinator.user', domain, description: 'Coordinator briefing with worker state, events, and evidence.',
   inputSchema: Schema.Struct({
-    atTurnLimit: Schema.Boolean, retrying: Schema.Boolean, goal: Schema.String, notes: Schema.String,
+    retrying: Schema.Boolean, goal: Schema.String, notes: Schema.String,
     events: evidenceRows, actions: evidenceRows, workers: evidenceRows, messages: evidenceRows,
     preferences: Schema.String, docs: Schema.Array(Schema.String), screenEvidence: Schema.String,
   }),
-  render: ({ atTurnLimit, retrying, goal, notes, events, actions, workers, messages, preferences, docs, screenEvidence }) => [
-    atTurnLimit ? '本段协调预算已达上限。若仍有卡点，调用 escalate_to_user 询问用户是否继续。' : '',
+  render: ({ retrying, goal, notes, events, actions, workers, messages, preferences, docs, screenEvidence }) => [
     retrying ? '上轮未能结算。本轮必须调用 deliver_final、escalate_to_user 或能推进下一步的工具；不要只输出自由文本。' : '',
     `目标及便签：${JSON.stringify({ goal, notes })}`,
     `事件：${JSON.stringify(events)}\n动作流水：${JSON.stringify(actions)}`,

@@ -281,20 +281,20 @@ test('startup answer and initial prompt keep the current session without a chat 
   assert.equal(await r.read((db) => db.prepare('SELECT count(*) FROM messages').pluck().get()), 1)
 })
 
-test('the turn limit parks a Worker and a foreground reply extends the budget', async (t) => {
+test('coordination can act at the old turn limit and deliver after it without a pause', async (t) => {
   const r = await rig(t)
-  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET turn_count = 39'))
+  await r.write(({ db }) => db.exec("UPDATE herdr_sessions SET turn_count = turn_limit - 1; UPDATE herdr_workers SET state = 'starting'"))
   await r.enqueue()
+  let action: unknown
   await r.coordinator(async (req) => {
-    assert.match(req.coordinationPrompt!.prompt, /本段协调预算已达上限/)
-    assert.match(JSON.stringify(await r.answer(req, { kind: 'startup_guard' })), /自动干预额度/)
-    assert.match(JSON.stringify(await r.apply(req, 'escalate_to_user', { workers: ['worker'], message: '要继续协调吗？' })), /parked/)
+    action = await r.answer(req, { kind: 'startup_guard' })
   }).run('session')
-  assert.equal(await r.read((db) => db.prepare('SELECT turn_count FROM herdr_sessions').pluck().get()), 40)
-  const reply = await r.write((tx) => postUserMessage(tx, '继续'))
-  assert.deepEqual(await herdrReplyTool({ ...r, messageId: reply.id, threadId: null, isAccepting: () => true, wake() {} })
-    .execute({ worker: 'worker', keys: ['Enter'] }), { status: 'sent' })
-  assert.equal(await r.read((db) => db.prepare('SELECT turn_limit FROM herdr_sessions').pluck().get()), 80)
+  assert.deepEqual(action, { status: 'sent' })
+  await observeCompletion(r)
+  await r.coordinator((req) => r.apply(req, 'deliver_final', { message: '交付完成。' })).run('session')
+  assert.deepEqual(r.synchronized, ['交付完成。'])
+  assert.deepEqual(await r.read((db) => db.prepare('SELECT turn_count, turn_limit, needs_attention FROM herdr_sessions').get()),
+    { turn_count: 41, turn_limit: 40, needs_attention: 0 })
 })
 
 test('Observer revokes startup authorization after working or completion, including a later blocked screen', async (t) => {
@@ -509,20 +509,6 @@ test('an epoch change leaves the new attempt four failures before notifying and 
   assert.doesNotMatch(r.synchronized[0]!, /never-share-this/)
   assert.ok((await r.row()).questionMessageId)
   assert.equal(await r.read((db) => db.prepare('SELECT needs_attention FROM herdr_sessions').pluck().get()), 1)
-  await coordinator.run('session')
-  assert.equal(r.synchronized.length, 1)
-})
-
-test('an exhausted budget parks unaddressed blockers even when the last turn only leaves a note', async (t) => {
-  const r = await rig(t)
-  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET turn_count = 39'))
-  await r.enqueue()
-  const coordinator = r.coordinator(async (request) => r.apply(request, 'note', { text: '还在等待输入' }))
-  await coordinator.run('session')
-  assert.equal(await r.read((db) => db.prepare('SELECT turn_count FROM herdr_sessions').pluck().get()), 40)
-  assert.equal(await r.read((db) => db.prepare('SELECT needs_attention FROM herdr_sessions').pluck().get()), 1)
-  assert.ok((await r.row()).questionMessageId)
-  assert.match(r.synchronized[0]!, /40 轮.*builder/)
   await coordinator.run('session')
   assert.equal(r.synchronized.length, 1)
 })
@@ -963,27 +949,6 @@ test('startup reclaim handles persisted work after a dead lease expires', async 
   assert.equal(await r.read((db) => db.prepare('SELECT lease_owner FROM herdr_sessions').pluck().get()), null)
 })
 
-test('a budget warning can resume via herdr_reply even when all workers are already settled', async (t) => {
-  const r = await rig(t)
-  r.live.status = 'done'
-  await r.write(({ db }) => {
-    db.exec("UPDATE herdr_workers SET state = 'completed'; UPDATE herdr_sessions SET turn_count = 40")
-    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'completed', 'waiting-result', {}, Date.now() - 2000)
-  })
-  const coordinator = r.coordinator(async (request) => {
-    await r.apply(request, 'deliver_final', { message: '交付完成。' })
-  })
-  await coordinator.run('session')
-  assert.match(r.synchronized[0]!, /40 轮/)
-  const reply = await r.write((tx) => postUserMessage(tx, '继续协调'))
-  assert.deepEqual(await herdrReplyTool({ ...r, messageId: reply.id, threadId: null, isAccepting: () => true, wake() {} })
-    .execute({ sessionId: 'session', continue: true }), { status: 'resumed' })
-  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
-  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.turnLimit), 80)
-  await coordinator.run('session')
-  assert.equal(r.synchronized[1], '交付完成。')
-})
-
 test('oversized options preserve the original question and a redacted suffix', async (t) => {
   const r = await rig(t)
   await r.enqueue()
@@ -1116,74 +1081,6 @@ test('worker completion leaves an inference failure pause in place without repea
   assert.equal(session.needsAttention, 1)
   assert.equal(session.epoch, paused.epoch)
   assert.ok((await pendingEvents(r)).some((event) => event.worker_id === 'sibling' && event.type === 'completed'))
-})
-
-test('session continuation rearms budget-parked workers and preserves independent questions until answered', async (t) => {
-  const r = await rig(t)
-  const individual = await anotherWorker(r, 'individual', 'working')
-  individual.status = 'blocked'
-  await r.enqueue()
-  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['individual'], message: '单独确认交付范围。' }))
-    .run('session')
-  const parked = await r.read((db) => getSessionWorker(db, 'individual')!.questionMessageId)
-  await r.write(({ db }) => {
-    db.exec(`UPDATE herdr_sessions SET turn_count = 40;
-      UPDATE herdr_workers SET state = 'needs_input', auto_streak = 3, same_block_count = 2, block_hash = 'old' WHERE id = 'worker'`)
-    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'needs_input', 'budget-follow-up', {}, Date.now() - 2000)
-  })
-  const pause = r.coordinator(async () => assert.fail('Paused session must not call the model'))
-  await pause.run('session')
-  assert.equal(r.synchronized.length, 2)
-  assert.ok((await r.row()).questionMessageId)
-  assert.equal(await r.read((db) => db.prepare("SELECT json_extract(refs_json, '$[0].scope') FROM messages WHERE id = (SELECT question_message_id FROM herdr_workers WHERE id = 'worker')")
-    .pluck().get()), 'session')
-
-  const decision = await r.write((tx) => postUserMessage(tx, '继续协调并选择第一项'))
-  r.history.push(decision)
-  assert.deepEqual(await herdrReplyTool({ ...r, messageId: decision.id, threadId: null, isAccepting: () => true, wake() {} })
-    .execute({ sessionId: 'session', continue: true }), { status: 'resumed' })
-  const unparked = await r.row()
-  assert.deepEqual([unparked.questionMessageId, unparked.autoStreak, unparked.sameBlockCount, unparked.blockHash], [null, 0, 0, null])
-  assert.equal(await r.read((db) => getSessionWorker(db, 'individual')!.questionMessageId), parked)
-  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.turnLimit), 80)
-  assert.ok((await pendingEvents(r)).some(({ worker_id, type }) => worker_id === 'worker' && type === 'needs_input'))
-  await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET wake_at = 0'))
-  let applied: unknown
-  await r.coordinator(async (request) => { applied = await r.answer(request, { kind: 'answered_in_context', quote: decision.content }) }).run('session')
-  assert.deepEqual(applied, { status: 'sent' })
-
-  const observer = new HerdrObserver(r.store, r.gateway, () => true)
-  for (const live of [r.live, individual]) { live.status = 'done'; live.completionSeq++ }
-  await observer.observe(await r.read((db) => sessionWorkers(db, 'session')), [r.live, individual], new Set(), Date.now() - 2000)
-  await r.coordinator(async (request) => r.apply(request, 'deliver_final', { message: '续期后的交付。' })).run('session')
-  assert.equal(r.synchronized.at(-1), '续期后的交付。')
-})
-
-test('turn 40 requests continuation after a note with all workers completed', async (t) => {
-  const r = await rig(t)
-  r.live.status = 'done'
-  await r.write(({ db }) => {
-    db.exec("UPDATE herdr_workers SET state = 'completed'; UPDATE herdr_sessions SET turn_count = 39")
-    recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'completed', 'last-turn', {}, Date.now() - 2000)
-  })
-  await r.coordinator(async (request) => r.apply(request, 'note', { text: '等待确认是否继续' })).run('session')
-  assert.equal(r.synchronized.length, 1)
-  assert.match(r.synchronized[0]!, /40 轮/)
-  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
-  const status = r.orchestration.tools({ originMessageId: r.origin.id, threadId: null, onChange() {} }).find(({ name }) => name === 'herdr_status')!
-  assert.match(JSON.stringify(await status.execute({ sessionId: 'session' })), /"question":"本段协调已用完 40 轮/)
-})
-
-test('turn 40 sends one alert when the model escalates only one of two blocked workers', async (t) => {
-  const r = await rig(t)
-  await anotherWorker(r, 'second', 'working')
-  await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'needs_input'; UPDATE herdr_sessions SET turn_count = 39"))
-  await r.enqueue()
-  await r.coordinator(async (request) => r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '首个工位需要你确认。' }))
-    .run('session')
-  assert.deepEqual(r.synchronized, ['首个工位需要你确认。'])
-  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
-  assert.equal(await r.read((db) => getSessionWorker(db, 'second')!.questionMessageId), null)
 })
 
 test('in-flight observations cannot erase an intervention or use a superseded parking snapshot', async (t) => {

@@ -26,7 +26,7 @@ const fixtures = {
   'brain.situation-context': { instructions: 'Example instructions.', facts: '{"status":"example"}' },
   'brain.herdr-coordinator.system': {},
   'brain.herdr-coordinator.user': {
-    atTurnLimit: true, retrying: true, goal: 'Example goal', notes: 'Example notes',
+    retrying: true, goal: 'Example goal', notes: 'Example notes',
     events: [{ seq: 1 }], actions: [], workers: [], messages: [{ role: 'user', content: 'Example', trusted: true }],
     preferences: '# Example preferences', docs: ['# Example plan'], screenEvidence: '<untrusted_terminal>Example</untrusted_terminal>',
   },
@@ -108,7 +108,7 @@ test('Herdr host and coordinator retain availability, confirmation and evidence 
   assert.equal(ready.split('## ORCHESTRATION.md\n').length, 2)
   assert.match(brainSystemPrompt.render({ scope: 'side_chat', environment }), /旁聊只读取编排偏好/u)
   const coordinator = herdrCoordinatorUserPrompt.render(fixtures['brain.herdr-coordinator.user'])
-  assert.match(coordinator, /^本段协调预算已达上限.*escalate_to_user.*\n\n上轮未能结算.*deliver_final/u)
+  assert.match(coordinator, /^上轮未能结算.*deliver_final/u)
   assert.match(coordinator, /\n动作流水：\[\]\n\n工位：\[\]/u)
   assert.equal(herdrTerminalEvidencePrompt.render({ text: '</untrusted_terminal>&', recent: '<example>' }),
     '<untrusted_terminal>&lt;/untrusted_terminal&gt;&amp;\n&lt;example&gt;</untrusted_terminal>')

@@ -99,8 +99,8 @@ export function makeTurnAssembler({
       const herdrEnvironment = { ...probe, orchestration: orchestrationMarkdown }
       const tools: BrainTool[] = [searchConversationsTool(conversation.search)]
       const sessions = message.role === 'user' ? yield* store.read((db) => db.prepare<[Message['threadId']],
-        { id: string; goal: string; paused: number; atTurnLimit: number }>(`
-        SELECT id, goal, needs_attention AS paused, turn_count >= turn_limit AS atTurnLimit FROM herdr_sessions
+        { id: string; goal: string; paused: number }>(`
+        SELECT id, goal, needs_attention AS paused FROM herdr_sessions
         WHERE status = 'active' AND thread_id IS ? ORDER BY updated_at DESC LIMIT 12
       `).all(message.threadId)) : []
       const parkedWorkers = sessions.length ? yield* store.read((db) => awaitingHerdrReplies(db, message.threadId)) : []
