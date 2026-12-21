@@ -8,9 +8,30 @@ importers:
 
   .:
     devDependencies:
+      '@damiao/contracts':
+        specifier: workspace:*
+        version: link:packages/contracts
+      '@damiao/testing':
+        specifier: workspace:*
+        version: link:packages/testing
+      '@tanstack/react-query':
+        specifier: ^5.108.2
+        version: 5.108.2(@types/react@19.3.0)(react@19.3.1)
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      effect:
+        specifier: ^4.1.5
+        version: 4.1.5
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+      xstate:
+        specifier: ^5.33.4
+        version: 5.33.4
 
   apps/daemon:
     dependencies:
@@ -42,12 +63,18 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
     devDependencies:
+      '@damiao/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
+      fast-check:
+        specifier: ^4.0.0
+        version: 4.11.1
 
   apps/web:
     dependencies:
@@ -112,6 +139,9 @@ importers:
         specifier: ^3.33.1
         version: 3.33.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
+      '@damiao/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.0))
@@ -121,6 +151,9 @@ importers:
       '@types/mdast':
         specifier: ^4.0.4
         version: 4.0.4
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
       '@types/react':
         specifier: ^19.3.0
         version: 19.3.0
@@ -130,6 +163,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.3.0
         version: 6.3.0(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.0))
+      fast-check:
+        specifier: ^4.0.0
+        version: 4.11.1
       jsdom:
         specifier: ^30.1.3
         version: 30.1.3
@@ -148,6 +184,13 @@ importers:
       effect:
         specifier: ^4.1.5
         version: 4.1.5
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.0.0
+        version: 4.11.1
 
   packages/prompts: {}
 

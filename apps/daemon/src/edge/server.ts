@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { createAdaptorServer } from '@hono/node-server'
-import { type Clock, Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
+import { Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
 import { AssetsService } from '../contexts/assets/index.js'
 import { readBackgroundTokenCap } from '../contexts/brain/background.js'
 import { CapabilitySettings } from '../contexts/brain/capabilities.js'
@@ -35,7 +35,8 @@ export interface DaemonOptions {
   /** Without an inference layer the daemon serves storage and APIs only; user messages get no reply. */
   inference?: Layer.Layer<BrainInference>
   config?: Layer.Layer<DaemonConfig>
-  clock?: Layer.Layer<Clock.Clock>
+  /** Installs an optional Effect Clock reference (for example TestClock.layer()). */
+  clock?: Layer.Layer<never>
   herdrPollIntervalMs?: number
   herdrGateway?: Layer.Layer<HerdrGateway>
   commandRunner?: Layer.Layer<CommandRunner>

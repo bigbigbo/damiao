@@ -3,7 +3,7 @@ import {
   ConflictError, NotFoundError, ValidationError, quoteExcerpt, type CreateSchedule, type Schedule, type ScheduleAction,
   type ScheduleCommandInput, type ScheduleDefinition, ScheduleList as ScheduleListSchema, type ScheduleRule, type ScheduleRun, type UpdateSchedule,
 } from '@damiao/contracts'
-import { Clock, Context, Effect, Exit, Layer, Scope } from 'effect'
+import { Cause, Clock, Context, Deferred, Effect, Exit, Layer, Scope } from 'effect'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { postOriginReply } from '../conversation/infra.js'
 import { dueScheduleSlot, exactScheduleInstant, nextScheduleFire, scheduleLocalTime } from './clock.js'
@@ -121,7 +121,7 @@ export function makeSchedules(store: Store, {
   let bridge: ScheduleBridge | undefined
   let pollScope: Scope.Closeable | undefined
   let controller = new AbortController()
-  let scan: Promise<void> | undefined
+  let scan: Deferred.Deferred<void, ConflictError | NotFoundError | ValidationError> | undefined
   let query: Promise<void> | undefined
   let sync: Promise<void> | undefined
 
@@ -367,12 +367,17 @@ export function makeSchedules(store: Store, {
         break
       }
     }
-    await run(store.write((tx) => settle(tx, claim, result, now())))
+    await run(store.write((tx) => {
+      settle(tx, claim, result, now())
+      // The next scan must see the slot as free as soon as the settled run is visible.
+      query = undefined
+    }))
   }
 
   function launchQuery(claim: Claim, activeBridge: ScheduleBridge | undefined, signal: AbortSignal) {
-    query = Promise.resolve().then(() => runQuery(claim, activeBridge, signal))
-      .catch(console.error).finally(() => { query = undefined })
+    const task = Promise.resolve().then(() => runQuery(claim, activeBridge, signal))
+      .catch(console.error).finally(() => { if (query === task) query = undefined })
+    query = task
   }
 
   async function syncReplies(activeBridge: ScheduleBridge, signal: AbortSignal) {
@@ -406,10 +411,11 @@ export function makeSchedules(store: Store, {
     })
   })
 
-  function tick(signal = controller.signal) {
-    if (signal.aborted) return Promise.resolve()
-    if (scan) return scan
-    scan = run(Effect.gen(function* () {
+  const scanOnce = (signal: AbortSignal) => Effect.suspend(() => {
+    if (signal.aborted) return Effect.void
+    if (scan) return Deferred.await(scan)
+    const done = scan = Deferred.makeUnsafe<void, ConflictError | NotFoundError | ValidationError>()
+    return Effect.gen(function* () {
       const current = yield* time
       if (!query) yield* recover(current)
       const hasDue = yield* store.read((db) => db.prepare(`SELECT 1 FROM schedules WHERE status = 'active'
@@ -421,9 +427,13 @@ export function makeSchedules(store: Store, {
       if (!sync && bridge && !signal.aborted) {
         sync = syncReplies(bridge, signal).catch((error) => { if (!signal.aborted) console.error(error) }).finally(() => { sync = undefined })
       }
-    })).finally(() => { scan = undefined })
-    return scan
-  }
+    }).pipe(Effect.onExit((exit) => Effect.sync(() => {
+      scan = undefined
+      Deferred.doneUnsafe(done, exit)
+    })))
+  }).pipe(Effect.uninterruptible)
+
+  const tick = (signal = controller.signal) => run(scanOnce(signal))
 
   const listRunningRuns = () => store.read((db) =>
     db.prepare<[], { readonly id: string; readonly title: string; readonly startedAt: string }>(`
@@ -442,7 +452,7 @@ export function makeSchedules(store: Store, {
       pollScope = undefined
       await run(Scope.close(scope, Exit.void))
     }
-    await scan
+    if (scan) await run(Deferred.await(scan))
     await Promise.all([query, sync])
   }
 
@@ -454,7 +464,7 @@ export function makeSchedules(store: Store, {
       if (pollScope) return
       const scope = pollScope = Scope.makeUnsafe()
       const signal = (controller = new AbortController()).signal
-      const poll = Effect.promise(() => tick(signal).catch(console.error))
+      const poll = scanOnce(signal).pipe(Effect.catchCause((cause) => Effect.sync(() => console.error(Cause.squash(cause)))))
       try {
         await run(time.pipe(
           Effect.flatMap((current) => recover(current, true)),

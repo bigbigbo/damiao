@@ -23,11 +23,19 @@
     "dev:web": "pnpm --filter @damiao/web dev",
     "preview:web": "pnpm --filter @damiao/web build && pnpm --filter @damiao/web preview",
     "build": "pnpm --filter @damiao/web build",
-    "typecheck": "pnpm -r typecheck",
-    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify",
+    "typecheck": "pnpm -r typecheck && tsc -p test/tsconfig.json",
+    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack",
+    "test:fullstack": "node --import tsx --test test/*.test.ts",
     "launchd:plist": "pnpm --silent --filter @damiao/daemon launchd:plist"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "@damiao/contracts": "workspace:*",
+    "@damiao/testing": "workspace:*",
+    "@tanstack/react-query": "^5.108.2",
+    "@types/node": "^24.19.2",
+    "effect": "^4.1.5",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "xstate": "^5.33.4"
   }
 }
