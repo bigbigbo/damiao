@@ -1,7 +1,7 @@
 import { JsonValue, type SourceId } from '@damiao/contracts'
 import { Schema } from 'effect'
-import type { ConnectorReadOnlyClient } from './registry.js'
-import { isPlainObject } from './store-utils.js'
+import type { ConnectorReadOnlyClient, ConnectorRegistry } from './registry.js'
+import { isPlainObject, runWithTimeout } from './store-utils.js'
 
 type Args = Readonly<Record<string, JsonValue>>
 export interface Locator { readonly kind: string; readonly version: number; readonly args: Args }
@@ -76,4 +76,62 @@ export function bindVerification(value: unknown): ConnectorVerification | null {
   const capability = value as unknown as ConnectorVerification
   return { locatorKinds: [...capability.locatorKinds], canProveCompletion: capability.canProveCompletion,
     parseLocator: capability.parseLocator.bind(value), verify: capability.verify.bind(value) }
+}
+
+export async function verifyConnectorObservation(
+  registry: Pick<ConnectorRegistry, 'getPlugin' | 'revision' | 'getRawConfig' | 'getReadOnlyClient'>,
+  now: () => Date,
+  target: VerifyTarget,
+  signal: AbortSignal,
+): Promise<VerifiedObservation> {
+  const { connectorId } = target
+  const plugin = registry.getPlugin(connectorId)
+  const revision = registry.revision(connectorId)
+  const unavailable = { status: 'unknown', reason: 'unsupported' } as const
+  const stale = { status: 'unknown', reason: 'stale' } as const
+  if (!plugin) return unavailable
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(4000)])
+  try {
+    return await runWithTimeout<VerifiedObservation>(async (bounded) => {
+      const config = await registry.getRawConfig(connectorId)
+      if (!config.enabled || (config.bindingId ?? connectorId) !== target.bindingId || registry.revision(connectorId) !== revision) return stale
+      let result: unknown
+      let canProveCompletion = false
+      if (plugin.kind === 'local-plugin') {
+        const capability = plugin.verification
+        if (!capability || !capability.locatorKinds.includes(target.locator.kind)) return unavailable
+        canProveCompletion = capability.canProveCompletion
+        if (target.purpose !== 'speak' && !canProveCompletion) return unavailable
+        const locator = decodeLocator(capability.parseLocator(target.locator))
+        if (!locator || locator.kind !== target.locator.kind || locator.version !== target.locator.version) return unavailable
+        const client = await registry.getReadOnlyClient(connectorId, 4000, bounded)
+        bounded.throwIfAborted()
+        result = await capability.verify({ ...target, locator }, client, bounded)
+      } else {
+        const mapping = decodeVerifyTool(config.config.verifyTool)
+        const allowlist = config.config.readOnlyTools
+        if (!mapping || target.purpose !== 'speak' || target.locator.kind !== 'mcp' || target.locator.version !== 1
+          || !(Array.isArray(allowlist) && allowlist.includes(mapping.toolName))
+            && !plugin.readOnlyToolAllowlist?.includes(mapping.toolName)) return unavailable
+        const args = Object.fromEntries(mapping.mappings.flatMap(([param, field]) =>
+          Object.hasOwn(target.locator.args, field) ? [[param, target.locator.args[field]!]] : []))
+        if (Object.keys(args).length !== mapping.mappings.length) return unavailable
+        const client = await registry.getReadOnlyClient(connectorId, 4000, bounded)
+        if (!client.readOnlyToolNames.includes(mapping.toolName)) return unavailable
+        bounded.throwIfAborted()
+        const response = await client.callReadOnly(mapping.toolName, args, bounded)
+        if (isPlainObject(response) && response.isError !== true && isPlainObject(response.structuredContent)
+          && response.structuredContent.objectKey === target.objectKey) result = response.structuredContent
+      }
+      bounded.throwIfAborted()
+      if (registry.revision(connectorId) !== revision) return stale
+      const verified = decodeVerificationResult(result)
+      if (!verified || verified.status === 'confirmed' && target.purpose !== 'reopen' && verified.revision !== target.revision) {
+        return { status: 'unknown', reason: 'unverified' }
+      }
+      return { ...verified, target, canProveCompletion, validUntil: new Date(now().getTime() + 30_000).toISOString() }
+    }, 4000, 'Connector verification', deadline)
+  } catch {
+    return { status: 'unknown', reason: deadline.aborted ? 'timeout' : 'unverified' }
+  }
 }
