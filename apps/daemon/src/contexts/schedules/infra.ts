@@ -212,6 +212,7 @@ export function makeSchedules(store: Store, {
     const activeBridge = bridge
     const signal = controller.signal
     return store.command(`schedule.run-now:${id}`, input, (tx) => {
+      if (signal.aborted) throw new ValidationError({ message: '定时任务服务已停止，暂无法立即运行' })
       const row = getRow(tx.db, id)
       if (row.status === 'cancelled') throw new ValidationError({ message: '已取消的定时任务无法立即运行' })
       if (row.status === 'completed') throw new ValidationError({ message: '已完成的定时任务无法立即运行' })
@@ -219,7 +220,7 @@ export function makeSchedules(store: Store, {
       checkVersion(row, input.expectedVersion)
       if (row.kind === 'readonly_query') {
         if (query) throw new ConflictError({ message: '当前已有其他后台定时任务正在运行，请稍后再试' })
-        if (!activeBridge || signal.aborted) throw new ValidationError({ message: '推理服务尚未就绪，暂无法立即运行' })
+        if (!activeBridge) throw new ValidationError({ message: '推理服务尚未就绪，暂无法立即运行' })
       }
       const stamp = new Date(now()).toISOString()
       const runId = `${manualRunPrefix}${randomUUID()}`
@@ -440,7 +441,8 @@ export function makeSchedules(store: Store, {
     })))
   }).pipe(Effect.uninterruptible)
 
-  const tick = (signal = controller.signal) => run(scanOnce(signal))
+  const tick = (signal?: AbortSignal) =>
+    run(scanOnce(signal ? AbortSignal.any([controller.signal, signal]) : controller.signal))
 
   const listRunningRuns = () => store.read((db) =>
     db.prepare<[], { readonly id: string; readonly title: string; readonly startedAt: string }>(`

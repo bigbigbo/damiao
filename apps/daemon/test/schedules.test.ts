@@ -960,6 +960,19 @@ test('TestClock aborts a readonly query at its exact millisecond deadline', { ti
   }).pipe(Effect.provide(TestClock.layer())))
 })
 
+test('stopped schedules reject new manual reminders and ignore ticks with a caller signal', async (context) => {
+  const app = await retryFixture(context)
+  let time = ms('2026-11-25T01:05Z')
+  const schedules = makeSchedules(app.store, { now: () => time })
+  const row = await Effect.runPromise(schedules.create(reminder(app.schedule.originMessageId, '2026-11-25T01:06:00Z')))
+  await schedules.stop()
+  await assert.rejects(Effect.runPromise(schedules.runNow(row.id, command(row.version))), ValidationError)
+
+  time = ms('2026-11-25T01:07Z')
+  await schedules.tick(new AbortController().signal)
+  assert.deepEqual((await Effect.runPromise(schedules.get(row.id))).runs, [])
+})
+
 test('stop drains query and reply sync even when a concurrent tick fails', { timeout: 5_000 }, async (context) => {
   const app = await retryFixture(context)
   const scanStarted = deferred<void>()
