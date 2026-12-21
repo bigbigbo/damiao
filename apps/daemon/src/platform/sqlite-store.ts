@@ -253,6 +253,7 @@ function migrateToV24(db: Connection, directory: string, version: number) {
 async function openDatabase(path: string, directory: string) {
   const db = new Database(path)
   try {
+    if (db.memory) db.pragma('temp_store = MEMORY')
     if (db.pragma('user_version', { simple: true }) !== SCHEMA_VERSION) {
       db.pragma('foreign_keys = OFF')
       db.exec('BEGIN IMMEDIATE')
@@ -275,7 +276,7 @@ async function openDatabase(path: string, directory: string) {
       }
       db.exec('COMMIT')
     }
-    db.pragma('journal_mode = WAL')
+    if (!db.memory) db.pragma('journal_mode = WAL')
     db.pragma('foreign_keys = ON')
     return db
   } catch (error) {
@@ -383,7 +384,7 @@ export class SqliteStore extends Context.Service<SqliteStore, ReturnType<typeof 
     const config = yield* DaemonConfig
     const notifications = yield* EventPubSub
     const db = yield* Effect.acquireRelease(
-      Effect.promise(() => openDatabase(join(config.directory, 'damiao.db'), config.directory)),
+      Effect.promise(() => openDatabase(config.sqliteInMemory ? ':memory:' : join(config.directory, 'damiao.db'), config.directory)),
       (connection) => Effect.sync(() => connection.close()),
     )
     return makeStore(db, notifications)

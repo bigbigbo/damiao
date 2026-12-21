@@ -107,13 +107,24 @@ function toIndexed(row: Row): IndexedAsset {
 }
 
 function createSchema(db: Database.Database): void {
-  db.pragma('journal_mode = WAL')
+  if (db.memory) db.pragma('temp_store = MEMORY')
+  else db.pragma('journal_mode = WAL')
   db.exec(SCHEMA)
   db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('schema_version', String(ASSET_INDEX_VERSION))
 }
 
 /** Opens the derived index, recreating it from scratch when missing, corrupted or outdated. */
 export function openAssetIndexDb(path: string): Database.Database {
+  if (path === ':memory:') {
+    const db = new Database(path)
+    try {
+      createSchema(db)
+      return db
+    } catch (error) {
+      db.close()
+      throw error
+    }
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const open = () => new Database(path)
   // A file so broken that opening it throws is still only derived data worth deleting.

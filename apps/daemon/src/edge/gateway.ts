@@ -131,6 +131,8 @@ async function eventStream(
 
 export interface GatewayOptions {
   readonly directory?: string
+  readonly home?: string
+  readonly piAgentDir?: string
   readonly modelConfig?: BrainModelConfigStore
   readonly schedules?: Schedules['Service']
   readonly assets?: Assets
@@ -157,8 +159,8 @@ export function createGateway(
 ) {
   const app = new Hono().basePath('/v1')
   const tokenBytes = Buffer.from(token)
-  const modelConfig = options?.modelConfig ?? new BrainModelConfigStore(options?.directory)
-  const capabilities = new CapabilitySettings(options?.directory ?? defaultStateDirectory())
+  const modelConfig = options?.modelConfig ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
+  const capabilities = new CapabilitySettings(options?.directory ?? defaultStateDirectory(), options?.home, options?.piAgentDir)
   const orchestration = new OrchestrationPreferences(capabilities.directory)
   const resolveEffectiveModel = () =>
     modelConfig.getEffectiveModel(options?.directory).catch(() => NONE_EFFECTIVE_MODEL)

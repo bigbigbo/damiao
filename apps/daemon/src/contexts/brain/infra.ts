@@ -1137,7 +1137,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
     const ambientContext = Option.getOrUndefined(yield* Effect.serviceOption(AmbientContextService))
     const config = yield* DaemonConfig
     const { directory } = config
-    const capabilities = new CapabilitySettings(directory)
+    const capabilities = new CapabilitySettings(directory, config.home, config.piAgentDir)
     const orchestration = new OrchestrationPreferences(directory)
     const probeHerdrForTurn = Effect.tryPromise(() => probeHerdrEnvironment(herdr, capabilities)).pipe(
       Effect.orElseSucceed(() => ({ state: 'absent' as const, skillEnabled: false, binaryPath: null })),

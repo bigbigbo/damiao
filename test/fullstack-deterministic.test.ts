@@ -1,12 +1,61 @@
 import assert from 'node:assert/strict'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { ClientRequestId } from '@damiao/contracts'
 import { advanceTime, virtualTimeMillis } from '@damiao/testing'
 import { Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { BrainInference } from '../apps/daemon/src/contexts/brain/domain.js'
+import { DaemonConfig } from '../apps/daemon/src/platform/config.js'
+import { SCHEMA_VERSION } from '../apps/daemon/src/platform/sqlite-store.js'
 import { UnauthorizedError } from '../apps/web/src/services/errors.js'
 import { forbidSockets, makeFixture, webClient, webProjection } from './fixtures/in-process.js'
+
+test('concurrent in-process daemons isolate SQLite, configuration, and teardown', { timeout: 5_000 }, async (t) => {
+  forbidSockets(t)
+  const started = performance.now()
+  const environment = { ...process.env }
+  const start = async () => {
+    const fixture = await makeFixture()
+    t.after(fixture.stop)
+    const { directory } = await fixture.runtime.runPromise(DaemonConfig)
+    const api = webClient(fixture.fetch, () => fixture.token)
+    return { ...fixture, directory, api }
+  }
+  const [first, second] = await Promise.all([start(), start()])
+  assert.notEqual(first.directory, second.directory)
+  assert.deepEqual({ ...process.env }, environment)
+  await assert.rejects(Effect.runPromise(webClient(second.fetch, () => first.token).bootstrap()), UnauthorizedError)
+
+  const post = (fixture: typeof first, content: string, id: string) => Effect.runPromise(fixture.api.postMessage({
+    content, clientRequestId: ClientRequestId.make(id),
+  }))
+  const messages = await Promise.all([
+    post(first, 'First fixture only', 'shared-id'),
+    post(second, 'Second fixture only', 'shared-id'),
+  ])
+  for (const [index, fixture] of [first, second].entries()) {
+    const storage = await fixture.runtime.runPromise(fixture.store.read((db) => ({
+      memory: db.memory, schemaVersion: db.pragma('user_version', { simple: true }),
+    })))
+    assert.deepEqual(storage, { memory: true, schemaVersion: SCHEMA_VERSION })
+    const { id, seq, content } = messages[index]!.message
+    assert.deepEqual(await fixture.persistedMessages(), [{ id, seq, content }])
+    const assets = await Effect.runPromise(fixture.api.listAssets())
+    assert.equal(assets.rootDir, join(fixture.directory, 'assets'))
+    assert.deepEqual((await readdir(fixture.directory, { recursive: true })).filter((name) => /\.db(?:$|-)/.test(name)), [])
+  }
+
+  await first.stop()
+  assert.deepEqual({ ...process.env }, environment)
+  await post(second, 'Second fixture still running', 'after-stop')
+  assert.deepEqual((await second.persistedMessages()).map(({ content }) => content),
+    ['Second fixture only', 'Second fixture still running'])
+  await second.stop()
+  assert.deepEqual({ ...process.env }, environment)
+  t.diagnostic(`Two concurrent fixtures, isolated writes and teardown: ${(performance.now() - started).toFixed(2)} ms`)
+})
 
 test('real daemon and web project a persisted reminder after 24 virtual hours without TCP', { timeout: 5_000 }, async (t) => {
   forbidSockets(t)

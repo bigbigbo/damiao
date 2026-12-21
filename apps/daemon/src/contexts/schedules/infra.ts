@@ -345,16 +345,23 @@ export function makeSchedules(store: Store, {
         result = { ok: false, error: '服务已停止，任务中断', tokens: totalTokens }
         break
       }
-      const taskSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-      try {
-        if (!activeBridge) throw new Error('没有配置可用的推理服务')
-        const saved = manual ? null : claim.row.lastStateJson
-        const previous = saved === null ? null : JSON.parse(saved) as unknown
-        result = await activeBridge.query(manual ? { ...schedule, reportMode: 'always' } : schedule,
-          typeof previous === 'string' ? previous : saved, taskSignal, { manual })
-      } catch (error) {
-        result = { ok: false, error: error instanceof Error ? error.message : String(error), tokens: 0 }
-      }
+      const timeout = new AbortController()
+      const taskSignal = AbortSignal.any([signal, timeout.signal])
+      result = await run(Effect.scoped(Effect.sleep(timeoutMs).pipe(
+        Effect.andThen(Effect.sync(() => timeout.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')))),
+        Effect.forkScoped({ startImmediately: true }),
+        Effect.andThen(Effect.promise(async (): Promise<ScheduleQueryResult> => {
+          try {
+            if (!activeBridge) throw new Error('没有配置可用的推理服务')
+            const saved = manual ? null : claim.row.lastStateJson
+            const previous = saved === null ? null : JSON.parse(saved) as unknown
+            return await activeBridge.query(manual ? { ...schedule, reportMode: 'always' } : schedule,
+              typeof previous === 'string' ? previous : saved, taskSignal, { manual })
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error), tokens: 0 }
+          }
+        })),
+      )))
       totalTokens += result.tokens
       result = { ...result, tokens: totalTokens }
       if (taskSignal.aborted) result = { ok: false, error: signal.aborted ? '服务已停止，任务中断' : '任务超时', tokens: totalTokens }
@@ -452,7 +459,7 @@ export function makeSchedules(store: Store, {
       pollScope = undefined
       await run(Scope.close(scope, Exit.void))
     }
-    if (scan) await run(Deferred.await(scan))
+    if (scan) await run(Deferred.await(scan).pipe(Effect.ignoreCause))
     await Promise.all([query, sync])
   }
 

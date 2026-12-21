@@ -20,6 +20,10 @@ function loadToken(path: string) {
 export class DaemonConfig extends Context.Service<DaemonConfig, {
   directory: string
   token: string
+  sqliteInMemory?: boolean
+  home?: string
+  piAgentDir?: string
+  assetsDirectory?: string
 }>()('@damiao/daemon/DaemonConfig') {
   static readonly layer = Layer.effect(this, Effect.sync(() => {
     const directory = resolve(process.env.DAMIAO_DIR || join(homedir(), '.damiao'))

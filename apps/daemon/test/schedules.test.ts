@@ -9,8 +9,9 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
-import { ClientRequestId, EventSeq, ScheduleList, ScheduleRule, type Bootstrap, type MessageResult, type Schedule, type Thread } from '@damiao/contracts'
-import { Effect, Layer, Schema } from 'effect'
+import { ClientRequestId, EventSeq, ScheduleList, ScheduleRule, ValidationError, type Bootstrap, type MessageId, type MessageResult, type Schedule, type Thread } from '@damiao/contracts'
+import { Effect, Layer, Schema, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { BrainInference } from '../src/contexts/brain/domain.js'
 import { toValidPiSessionId } from '../src/contexts/brain/infra.js'
@@ -31,8 +32,14 @@ const managementRequests = [
   ['周报提醒改到十点', 'update'], ['帮我把周报提醒取消掉', 'cancel'],
 ] as const
 
-function reminder(originMessageId: string, at: string) {
-  return { ...command(), originMessageId, kind: 'reminder', title: '交周报', messageText: '提交本周周报', timezone: 'Asia/Shanghai', rule: { kind: 'once', at } }
+function reminder(originMessageId: MessageId, at: string) {
+  return { ...command(), originMessageId, kind: 'reminder', title: '交周报', messageText: '提交本周周报', timezone: 'Asia/Shanghai', rule: { kind: 'once', at } } as const
+}
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  const promise = new Promise<Value>((done) => { resolve = done })
+  return { promise, resolve }
 }
 
 async function eventually<Result>(load: () => Result | Promise<Result>, ready: (result: Result) => boolean) {
@@ -889,12 +896,12 @@ test('query retries thrown network errors and preserves silent success', async (
   assert.equal((await app.messages()).length, 1)
 })
 
-test('each retry gets a fresh timeout, and an expired attempt never retries', async (context) => {
+test('finished attempts cancel their timers, and an expired attempt never retries', async (context) => {
   const signals: AbortSignal[] = []
   const app = await retryFixture(context, { timeoutMs: 25, retryDelaysMs: [1, 1], sleep: async (ms, signal) => {
     assert.equal(ms, 1)
     await delay(50, undefined, { signal })
-    assert.equal(signals[0]?.aborted, true)
+    assert.equal(signals[0]?.aborted, false)
   } })
   app.schedules.bind({ async query(_row, _previous, signal) {
     signals.push(signal)
@@ -910,6 +917,112 @@ test('each retry gets a fresh timeout, and an expired attempt never retries', as
   assert.equal(row.lastError, '任务超时')
   assert.equal(row.runs[0]?.tokensUsed, 15)
   assert.equal(row.consecutiveFailures, 1)
+})
+
+test('TestClock aborts a readonly query at its exact millisecond deadline', { timeout: 5_000 }, async (context) => {
+  const app = await retryFixture(context)
+  const start = ms('2026-11-25T01:05Z')
+  const timeoutMs = 60_000
+  await Effect.runPromise(Effect.gen(function* () {
+    yield* TestClock.setTime(start)
+    const schedules = makeSchedules(app.store, { timeoutMs }, yield* Effect.context())
+    const started = deferred<AbortSignal>()
+    schedules.bind({
+      query: (_row, _previous, signal) => new Promise<ScheduleQueryResult>((resolve) => {
+        signal.addEventListener('abort', () => resolve({ ok: false, error: 'aborted', tokens: 3 }), { once: true })
+        started.resolve(signal)
+      }),
+      async writeSession() {},
+    })
+    try {
+      yield* Effect.promise(() => schedules.tick())
+      const signal = yield* Effect.promise(() => started.promise)
+      const { maxSeq } = yield* app.store.eventBounds
+      const wallStart = performance.now()
+      yield* TestClock.adjust(timeoutMs - 1)
+      assert.equal(signal.aborted, false)
+      yield* TestClock.adjust(1)
+      assert.equal(signal.aborted, true)
+      assert.equal(signal.reason.name, 'TimeoutError')
+      yield* app.store.followEvents(maxSeq).pipe(
+        Stream.filter((event) => event.type === 'schedule.updated' && event.entityId === app.schedule.id),
+        Stream.runHead,
+      )
+      const run = (yield* schedules.get(app.schedule.id)).runs[0]!
+      assert.equal(run.status, 'failed')
+      assert.equal(run.error, '任务超时')
+      assert.equal(run.tokensUsed, 3)
+      assert.equal(run.finishedAt, new Date(start + timeoutMs).toISOString())
+      context.diagnostic(`${timeoutMs - 1} + 1 virtual ms; timeout and persistence: ${(performance.now() - wallStart).toFixed(2)} ms wall time`)
+    } finally {
+      yield* Effect.promise(() => schedules.stop())
+    }
+  }).pipe(Effect.provide(TestClock.layer())))
+})
+
+test('stop drains query and reply sync even when a concurrent tick fails', { timeout: 5_000 }, async (context) => {
+  const app = await retryFixture(context)
+  const scanStarted = deferred<void>()
+  const releaseScan = deferred<void>()
+  const failure = new ValidationError({ message: 'Fixture scan failed' })
+  let blockScan = false
+  const schedules = makeSchedules({
+    ...app.store,
+    read: (read) => blockScan ? Effect.promise(() => {
+      scanStarted.resolve()
+      return releaseScan.promise
+    }).pipe(Effect.andThen(Effect.fail(failure))) : app.store.read(read),
+  }, { now: () => ms('2026-11-25T01:05Z') })
+  const queryStarted = deferred<AbortSignal>()
+  const syncStarted = deferred<AbortSignal>()
+  const releaseQuery = deferred<void>()
+  const releaseSync = deferred<void>()
+  schedules.bind({
+    async query(_row, _previous, signal) {
+      queryStarted.resolve(signal)
+      await releaseQuery.promise
+      return { ok: false, error: 'aborted', tokens: 7 }
+    },
+    async writeSession(_reply, signal) {
+      syncStarted.resolve(signal)
+      await releaseSync.promise
+    },
+  })
+  try {
+    const reminderRow = await Effect.runPromise(schedules.create(
+      reminder(app.schedule.originMessageId, '2026-11-25T01:06:00Z'),
+    ))
+    await Effect.runPromise(schedules.runNow(reminderRow.id, command(reminderRow.version)))
+    await schedules.tick()
+    const signals = await Promise.all([queryStarted.promise, syncStarted.promise])
+    blockScan = true
+    const failed = assert.rejects(schedules.tick(), failure)
+    await scanStarted.promise
+    let stopped = false
+    const stopping = Promise.allSettled([schedules.stop().then(() => { stopped = true })])
+    releaseScan.resolve()
+    await failed
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(stopped, false)
+    assert.ok(signals.every((signal) => signal.aborted))
+    releaseQuery.resolve()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(stopped, false, 'stop must still wait for reply sync')
+    releaseSync.resolve()
+    assert.deepEqual(await stopping, [{ status: 'fulfilled', value: undefined }])
+    blockScan = false
+    const queryRun = (await Effect.runPromise(schedules.get(app.schedule.id))).runs[0]!
+    assert.equal(queryRun.error, '服务已停止，任务中断')
+    assert.equal(queryRun.tokensUsed, 7)
+    assert.ok(await Effect.runPromise(app.store.read((db) => db.prepare(
+      'SELECT 1 FROM schedule_runs WHERE schedule_id = ? AND pi_synced_at IS NOT NULL',
+    ).get(reminderRow.id))))
+  } finally {
+    releaseScan.resolve()
+    releaseQuery.resolve()
+    releaseSync.resolve()
+    await schedules.stop()
+  }
 })
 
 test('daemon stop aborts the default retry backoff promptly and preserves consumed tokens', { timeout: 5000 }, async (context) => {

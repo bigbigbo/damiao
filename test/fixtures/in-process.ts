@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { EventEmitter, on } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { Server, Socket } from 'node:net'
@@ -27,29 +28,22 @@ export function forbidSockets(t: TestContext) {
 
 export async function makeFixture(options: Pick<DaemonOptions, 'clock' | 'scheduleClock' | 'inference'> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'damiao-in-process-'))
-  const environment = {
-    HOME: directory, DAMIAO_DIR: directory,
-    PI_CODING_AGENT_DIR: join(directory, 'pi'), DAMIAO_ASSETS_DIR: join(directory, 'assets'),
-  }
-  const original = Object.keys(environment).map((key) => [key, process.env[key]] as const)
-  Object.assign(process.env, environment)
-
   let daemon: Awaited<ReturnType<typeof createDaemon>> | undefined
-  const stop = async () => {
+  let stopping: Promise<void> | undefined
+  const stop = () => stopping ??= (async () => {
     try {
       await daemon?.stop()
     } finally {
-      for (const [key, value] of original) {
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
-      }
       await rm(directory, { recursive: true, force: true })
     }
-  }
+  })()
   try {
-    const token = 'ab'.repeat(32)
+    const token = randomBytes(32).toString('hex')
     const active = daemon = await createDaemon({
-      config: Layer.succeed(DaemonConfig, { directory, token }),
+      config: Layer.succeed(DaemonConfig, {
+        directory, token, sqliteInMemory: true,
+        home: directory, piAgentDir: join(directory, 'pi'), assetsDirectory: join(directory, 'assets'),
+      }),
       herdrGateway: offlineHerdr,
       commandRunner: Layer.succeed(CommandRunner, { run: () => Effect.die('Unexpected external command') }),
       connectors: { autoPoll: false },

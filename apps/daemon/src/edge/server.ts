@@ -74,7 +74,7 @@ export async function createDaemon({
   const runtime = ManagedRuntime.make(clock ? daemonLayer.pipe(Layer.provideMerge(clock)) : daemonLayer)
   try {
     const app = await runtime.runPromise(Effect.gen(function* () {
-      const { directory, token } = yield* DaemonConfig
+      const { directory, token, home, piAgentDir } = yield* DaemonConfig
       yield* Effect.promise(() => initializeSoul(directory))
       const proactive = yield* ProactiveService
       yield* proactive.initialize()
@@ -84,7 +84,7 @@ export async function createDaemon({
       yield* Effect.promise(() => herdrOrchestration.reconcileAtStartup())
       if (!inference) {
         const store = yield* SqliteStore
-        const capabilities = new CapabilitySettings(directory)
+        const capabilities = new CapabilitySettings(directory, home, piAgentDir)
         const observer = new HerdrObserver(store, herdr, () => {
           try { return capabilities.herdrEnabled() } catch { return false }
         }, undefined, herdrPollIntervalMs)
@@ -105,7 +105,7 @@ export async function createDaemon({
       }) : null
       if (worker) yield* worker.start()
       return createGateway(runtime, token, brain, {
-        directory, schedules, assets, herdr, codingClis, herdrOrchestration, proactive, presence, proactiveRuns: worker?.runs,
+        directory, home, piAgentDir, schedules, assets, herdr, codingClis, herdrOrchestration, proactive, presence, proactiveRuns: worker?.runs,
       })
     }).pipe(Scope.provide(runtime.scope)))
     return { app, runtime, stop: () => runtime.dispose() }

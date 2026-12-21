@@ -41,6 +41,8 @@ export interface AllocateAssetInput {
 export interface MakeAssetsOptions {
   readonly now?: () => number
   readonly env?: NodeJS.ProcessEnv
+  readonly rootDir?: string
+  readonly sqliteInMemory?: boolean
   readonly reveal?: (absolutePath: string) => Promise<void>
 }
 
@@ -116,12 +118,12 @@ function readExcerpt(path: string, limit: number): { readonly text: string; read
 
 export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
   const now = options.now ?? Date.now
-  const rootDir = resolveAssetsRoot(agentHome, options.env)
+  const rootDir = options.rootDir ?? resolveAssetsRoot(agentHome, options.env)
   const libraryRoot = join(rootDir, LIBRARY_DIR)
   const uploads = resolve(agentHome, 'uploads')
   ensureAssetDirs(rootDir)
   const manifest = new AssetManifest(join(rootDir, MANIFEST_FILE))
-  const index = new AssetIndex(join(agentHome, INDEX_DB_FILE))
+  const index = new AssetIndex(options.sqliteInMemory ? ':memory:' : join(agentHome, INDEX_DB_FILE))
   const reveal = options.reveal ?? revealWithFinder
   let cleanupTimer: ReturnType<typeof setInterval> | undefined
 
@@ -680,9 +682,9 @@ export type Assets = ReturnType<typeof makeAssets>
 
 export class AssetsService extends Context.Service<AssetsService, Assets>()('@damiao/daemon/AssetsService') {
   static readonly layer = Layer.effect(this, Effect.gen(function* () {
-    const { directory } = yield* DaemonConfig
+    const { directory, assetsDirectory, sqliteInMemory } = yield* DaemonConfig
     return yield* Effect.acquireRelease(
-      Effect.sync(() => makeAssets(directory)),
+      Effect.sync(() => makeAssets(directory, { rootDir: assetsDirectory, sqliteInMemory })),
       (service) => Effect.sync(() => service.stop()),
     )
   }))

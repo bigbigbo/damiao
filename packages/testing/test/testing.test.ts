@@ -31,6 +31,45 @@ test('schema-generated values round trip and failed assertions report a replay s
   ), /seed: 7821, path:/)
 })
 
+test('fast-check shrinks a schema-generated counterexample without changing its seed', (t) => {
+  const schema = Schema.Struct({ count: Schema.Int, label: Schema.String })
+  const property = fc.property(schemaArbitrary(schema), ({ count }) => count < 10)
+  const result = fc.check(property, { seed: 7821 })
+  assert.equal(result.failed, true)
+  assert.ok(result.numShrinks > 0)
+  assert.deepEqual(result.counterexample, [{ count: 10, label: '' }])
+  const replay = fc.check(property, { seed: result.seed, path: result.counterexamplePath! })
+  assert.deepEqual(replay.counterexample, result.counterexample)
+  t.diagnostic(`${result.numShrinks} shrinks; seed ${result.seed}, path ${result.counterexamplePath}`)
+})
+
+test('filtered schema shrinking bounds discarded candidates and replays valid shrinks', (t) => {
+  let inspected = 0
+  const schema = Schema.String.check(Schema.makeFilter((value) => {
+    assert.ok(++inspected <= 5_000, 'Filtered shrink traversal did not terminate within the inspection limit')
+    return /^-?[0-9]+$/.test(value)
+  }))
+  const property = fc.property(schemaArbitrary(schema), () => false)
+  const check = (seed: number, path?: string) => {
+    inspected = 0
+    return fc.check(property, { seed, path, numRuns: 1 })
+  }
+
+  const started = performance.now()
+  const sparse = check(7821)
+  assert.deepEqual(sparse.counterexample, ['-1'])
+  const sparseInspections = inspected
+
+  const shrunk = check(42)
+  assert.ok(shrunk.numShrinks > 0)
+  assert.deepEqual(shrunk.counterexample, ['4'])
+  const replay = check(shrunk.seed, shrunk.counterexamplePath!)
+  assert.deepEqual(replay.counterexample, shrunk.counterexample)
+  assert.equal(replay.counterexamplePath, shrunk.counterexamplePath)
+  t.diagnostic(`Sparse seed: ${sparseInspections} filter evaluations; ${shrunk.numShrinks} shrinks for seed 42, `
+    + `path ${shrunk.counterexamplePath}; both checks and replay: ${(performance.now() - started).toFixed(2)} ms`)
+})
+
 test('in-process fetch preserves request data and streams a response before the producer closes', async () => {
   const produce = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
   const fetch = makeInProcessFetch(async (request) => {
