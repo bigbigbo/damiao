@@ -15,6 +15,7 @@ import {
   SourceId,
   ValidationError,
 } from '@damiao/contracts'
+import { agentPatrolUserPrompt } from '@damiao/prompts'
 import { Option, Schema } from 'effect'
 import type {
   AgentPatrolExecutionResult,
@@ -1051,14 +1052,9 @@ export class SensorRuntime {
                 message: `Agent-patrol sensor "${sensorId}" produced an empty prompt.`,
               })
             }
-            const toolClause =
-              readOnlyToolNames.length > 0
-                ? `Allowed read-only tools: ${readOnlyToolNames.join(', ')}.`
-                : 'Do not invoke any mutating or write tools.'
-            const guardedPrompt = `${rawPrompt}\n\n[Read-Only Guardrail] Strictly read-only patrol: never perform write, create, update, or delete actions. ${toolClause}`
             return await executor({
               sensorId,
-              prompt: guardedPrompt,
+              prompt: agentPatrolUserPrompt.render({ rawPrompt, readOnlyToolNames }),
               connectorId: effectiveConnectorId,
               readOnlyToolNames,
               cursor: prevState.cursor,
@@ -1759,18 +1755,12 @@ export class SensorRuntime {
     if (!rawPrompt) {
       throw new ValidationError({ message: `Agent-patrol sensor "${sensorId}" produced an empty prompt.` })
     }
-    // M7: Explicitly enforce read-only execution guardrail in the returned patrol prompt.
-    const toolClause =
-      readOnlyToolNames.length > 0
-        ? `Allowed read-only tools: ${readOnlyToolNames.join(', ')}.`
-        : 'Do not invoke any mutating or write tools.'
-    const prompt = `${rawPrompt}\n\n[Read-Only Guardrail] Strictly read-only patrol: never perform write, create, update, or delete actions. ${toolClause}`
     return {
       sensorId,
       connectorId: effectiveConnectorId,
       intervalSec: cfg.intervalSec ?? plugin.defaultIntervalSec ?? 1800,
       readOnlyToolNames,
-      prompt,
+      prompt: agentPatrolUserPrompt.render({ rawPrompt, readOnlyToolNames }),
     }
   }
 

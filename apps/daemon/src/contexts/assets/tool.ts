@@ -12,11 +12,7 @@ const decodePath = Schema.decodeUnknownSync(AssetPathToolInput, { onExcessProper
 const decodeAsset = Schema.decodeUnknownSync(AssetToolInput, { onExcessProperty: 'error' })
 const decodeReadOnlyAsset = Schema.decodeUnknownSync(ReadOnlyAssetToolInput, { onExcessProperty: 'error' })
 
-/** The two prompt lines that keep deliverables out of `/tmp` and out of `memory/`. */
-export const assetRule = [
-  '- **产出落点**：给用户看的交付物（报告、审计、方案、长文草稿、调研、评审意见、截图、导出物）在写之前先调 `asset_path`（`zone: "artifact"`）拿规范路径，然后自己写或把该路径交给子代理写。不要写进 `/tmp`，也不要写进 `memory/`；找以前的产出或资料库文件用 `asset`。',
-  '- **中间物落点**：可重算的一次性文件（子代理提示词、diff、抓取缓存、脚本输出）调 `asset_path`（`zone: "scratch"`）拿路径，7 天后自动清理。代码仓里的文件照常直接写。',
-].join('\n')
+export { assetRule } from '@damiao/prompts'
 
 export interface AssetToolOrigin {
   readonly threadId?: string | null

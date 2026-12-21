@@ -1,8 +1,7 @@
-import { defaultAssistantName, type JsonValue, type SourceId } from '@damiao/contracts'
-import { noScheduledReply, scheduledQueryInstructions } from '../schedules/query.js'
+import type { JsonValue, SourceId } from '@damiao/contracts'
 import { isPlainObject } from './store-utils.js'
 
-export const AGENT_PATROL_NO_CHANGE_SENTINEL = 'NO_CHANGE'
+export { AGENT_PATROL_NO_CHANGE_SENTINEL, buildAgentPatrolInstructions } from '@damiao/prompts'
 
 export interface AgentPatrolExecutionInput {
   readonly sensorId: SourceId
@@ -60,31 +59,6 @@ function tryExtractJsonObject(raw: string): Record<string, unknown> | null {
   } catch {
     return null
   }
-}
-
-/**
- * Builds strict read-only patrol instructions reusing the existing `schedules`
- * `readonly_query` instruction contract plus an explicit `NO_CHANGE` quiet sentinel.
- */
-export function buildAgentPatrolInstructions(
-  readOnlyToolNames: readonly string[],
-  assistantName = defaultAssistantName,
-): string {
-  const base = scheduledQueryInstructions('on_change', assistantName)
-  const toolClause =
-    readOnlyToolNames.length > 0
-      ? `允许使用的只读工具：${readOnlyToolNames.join(', ')}。`
-      : '严禁调用任何写入、修改、创建或删除类工具。'
-  return [
-    base,
-    [
-      '当前任务为后台只读感知巡检（agent-patrol）：',
-      '- 严禁执行任何写操作、修改本地文件（包括 memory/FOCUS.md）或触发外部副作用。',
-      `- ${toolClause}`,
-      `- 如果本次巡检未发现值得记录或关注的新变化，请精确输出 ${AGENT_PATROL_NO_CHANGE_SENTINEL}（或 ${noScheduledReply}），不要附加任何解释或多余字符。`,
-      '- 如果发现新变化，请直接输出 1-3 句简明、客观的事实摘要。',
-    ].join('\n'),
-  ].join('\n\n')
 }
 
 /**

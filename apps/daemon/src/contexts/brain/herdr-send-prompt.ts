@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { herdrWorkerFilePrompt } from '@damiao/prompts'
 import type { HerdrGateway } from '../../platform/herdr-gateway.js'
 
 export async function sendPrompt(gateway: HerdrGateway['Service'], target: string, prompt: string, signal?: AbortSignal, waitForStart?: boolean) {
@@ -9,7 +10,7 @@ export async function sendPrompt(gateway: HerdrGateway['Service'], target: strin
   const file = join(directory, 'prompt.md')
   try {
     await writeFile(file, prompt, { flag: 'wx', mode: 0o600 })
-    const result = await gateway.promptAgent({ target, waitForStart, prompt: `Read and follow the complete task in this Markdown file: ${file}` }, signal)
+    const result = await gateway.promptAgent({ target, waitForStart, prompt: herdrWorkerFilePrompt.render({ file }) }, signal)
     // The worker may not read the file until after Herdr acknowledges submission.
     setTimeout(() => { void rm(directory, { recursive: true, force: true }).catch(() => {}) }, 86_400_000).unref()
     return result
