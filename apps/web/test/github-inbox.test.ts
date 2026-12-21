@@ -13,7 +13,7 @@ function makeFixtureState(markup = '<img src=x onerror="window.injected=true">')
     body: markup,
     createdAt: older,
     url: 'https://github.com/acme/web/pull/7#discussion_r99',
-    path: 'packages/web/src/App.tsx',
+    path: 'apps/web/src/App.tsx',
     isResolved: false,
     isFromViewer: false,
   }
@@ -143,7 +143,7 @@ test('GitHub Inbox renders Master-Detail safely, parses Markdown code/quotes, di
     const commentCards = [...document.querySelectorAll<HTMLElement>('.comment-card')]
     assert.equal(commentCards.length, 2)
     assert.equal(commentCards[0]!.querySelector('.comment-body p')?.textContent, markup)
-    assert.equal(commentCards[0]!.querySelector('.file-path')?.textContent, 'packages/web/src/App.tsx')
+    assert.equal(commentCards[0]!.querySelector('.file-path')?.textContent, 'apps/web/src/App.tsx')
     const anchorLink1 = commentCards[0]!.querySelector<HTMLAnchorElement>('a.comment-link')!
     assert.equal(anchorLink1.href, 'https://github.com/acme/web/pull/7#discussion_r99')
     assert.equal(anchorLink1.getAttribute('aria-label'), '在 GitHub 查看此条评论')

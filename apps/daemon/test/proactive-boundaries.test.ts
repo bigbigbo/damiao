@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const source = fileURLToPath(new URL('../src', import.meta.url))
-const contracts = fileURLToPath(new URL('../../contracts/src', import.meta.url))
+const contracts = fileURLToPath(new URL('../../../packages/contracts/src', import.meta.url))
 const read = (file: string) => readFile(file, 'utf8')
 const tsFiles = async (directory: string) => (await readdir(directory, { recursive: true }))
   .filter((name) => name.endsWith('.ts')).map((name) => join(directory, name))

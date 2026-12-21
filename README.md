@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="packages/web/public/damiao-scenes/idle.gif" alt="Damiao desk companion" width="220" />
+<img src="apps/web/public/damiao-scenes/idle.gif" alt="Damiao desk companion" width="220" />
 
 # Damiao
 
@@ -101,7 +101,7 @@ All personal state, memory, and settings live locally in **`~/.damiao/`** (never
 ## Acknowledgements
 
 - **Special thanks to Muse** — for the constant inspiration, sharp thinking, and guidance that shaped so many of the ideas behind Damiao.
-- Built on the shoulders of great open-source projects, especially [Pi](https://github.com/earendil-works/pi) and [Herdr](https://github.com/herdrdev/herdr) (whose upstream license is preserved in [`packages/daemon/assets/herdr/LICENSE`](packages/daemon/assets/herdr/LICENSE)).
+- Built on the shoulders of great open-source projects, especially [Pi](https://github.com/earendil-works/pi) and [Herdr](https://github.com/herdrdev/herdr) (whose upstream license is preserved in [`apps/daemon/assets/herdr/LICENSE`](apps/daemon/assets/herdr/LICENSE)).
 
 ## License
 

@@ -19,7 +19,7 @@ In the second terminal, set `DAMIAO_DIR` to that same absolute path, run `pnpm d
 ## Make the change
 
 - Keep shared protocol schemas in `packages/contracts` and use them on both sides of the HTTP and SSE boundary.
-- Keep persistence, inference and tool execution in `packages/daemon`. In `packages/web`, use TanStack Query for server data and XState for interaction and connection state.
+- Keep persistence, inference and tool execution in `apps/daemon`. In `apps/web`, use TanStack Query for server data and XState for interaction and connection state. See [AGENTS.md](AGENTS.md) for dependency and architecture rules.
 - For a bug fix, reproduce the failure and cover it with a targeted regression test. For a UI change, check the affected interaction in the browser and include a sanitized example in the pull request.
 - Use synthetic fixtures with reserved example domains. Keep local state, credentials, private paths, customer data, captured sessions and generated builds out of commits. Do not suppress secret scanner findings to make a test pass.
 

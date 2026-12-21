@@ -12,20 +12,14 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
-  packages/contracts:
-    dependencies:
-      effect:
-        specifier: ^4.1.5
-        version: 4.1.5
-
-  packages/daemon:
+  apps/daemon:
     dependencies:
       '@composio/core':
         specifier: ^0.33.0
         version: 0.33.0(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(effect@4.1.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
       '@damiao/contracts':
         specifier: workspace:*
-        version: link:../contracts
+        version: link:../../packages/contracts
       '@earendil-works/pi-coding-agent':
         specifier: 1.6.0
         version: 1.6.0(@aws-sdk/credential-provider-node@3.972.97)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.8)(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
@@ -55,14 +49,14 @@ importers:
         specifier: ^24.19.2
         version: 24.19.2
 
-  packages/web:
+  apps/web:
     dependencies:
       '@base-ui/react':
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@damiao/contracts':
         specifier: workspace:*
-        version: link:../contracts
+        version: link:../../packages/contracts
       '@tanstack/react-query':
         specifier: ^5.108.2
         version: 5.108.2(@types/react@19.3.0)(react@19.3.1)
@@ -148,6 +142,16 @@ importers:
       vite:
         specifier: ^8.3.8
         version: 8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.0)
+
+  packages/contracts:
+    dependencies:
+      effect:
+        specifier: ^4.1.5
+        version: 4.1.5
+
+  packages/prompts: {}
+
+  packages/testing: {}
 
 packages:
 

@@ -172,9 +172,9 @@ test('promoted artifacts and library files are protected from agent writes while
 
   assert.equal(blocked('write', { path: draft.path }), undefined, '未入库的产出可继续迭代')
   assert.equal(blocked('write', { path: '/tmp/scratch-fixture.md' }), undefined, '/tmp 零拦截')
-  assert.equal(blocked('write', { path: 'packages/web/src/components/library/LibraryView.tsx' }), undefined, '代码仓零拦截')
+  assert.equal(blocked('write', { path: 'apps/web/src/components/library/LibraryView.tsx' }), undefined, '代码仓零拦截')
   assert.equal(blocked('edit', { path: join(repo, 'src/library/index.ts') }), undefined)
-  assert.equal(blocked('bash', { command: 'rm -rf packages/web/src/components/library' }), undefined, '同名前端目录零误伤')
+  assert.equal(blocked('bash', { command: 'rm -rf apps/web/src/components/library' }), undefined, '同名前端目录零误伤')
   assert.equal(blocked('bash', { command: `echo build > ${join(repo, 'out.txt')}` }), undefined, '仓库内重定向零拦截')
   assert.equal(blocked('bash', { command: `rm -rf ${join(directory, 'scratch/旧任务')}` }), undefined, '中间物可以自行清理')
   assert.equal(blocked('bash', { command: `cat '${spaced}' | head -5` }), undefined, '读取管道零拦截')

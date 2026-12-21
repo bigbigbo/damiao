@@ -176,7 +176,7 @@ test('MarkdownContent does not linkify URLs inside inline code, fenced code bloc
 
 test('MarkdownContent preserves local file path badges (relative and file://) and rejects dangerous protocols', () => {
   const md = [
-    '相对路径 [MessageItem.tsx](packages/web/src/components/MessageItem.tsx)',
+    '相对路径 [MessageItem.tsx](apps/web/src/components/MessageItem.tsx)',
     '',
     '绝对路径 [index.ts](file:///example/project/index.ts)',
     '',
@@ -201,8 +201,8 @@ test('MarkdownContent preserves local file path badges (relative and file://) an
     {
       tag: 'SPAN',
       text: 'MessageItem.tsx',
-      path: 'packages/web/src/components/MessageItem.tsx',
-      title: 'packages/web/src/components/MessageItem.tsx',
+      path: 'apps/web/src/components/MessageItem.tsx',
+      title: 'apps/web/src/components/MessageItem.tsx',
     },
     {
       tag: 'SPAN',

@@ -7,7 +7,7 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/bigbigbo/damiao.git",
-    "directory": "packages/daemon"
+    "directory": "apps/daemon"
   },
   "homepage": "https://github.com/bigbigbo/damiao#readme",
   "bugs": {

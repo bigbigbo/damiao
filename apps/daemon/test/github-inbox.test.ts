@@ -108,8 +108,8 @@ test('one paginated PR read preserves legacy fields and normalizes substantive r
       { ...comment('approval', 'alice', 8, ''), state: 'APPROVED', submittedAt: timestamp(8) },
     ] },
     reviewThreads: { pageInfo: { hasPreviousPage: true }, nodes: [
-      { isResolved: false, path: 'packages/web/src/App.tsx', comments: { nodes: [comment('inline', 'bob', 10), comment('older', 'bob', 1)] } },
-      { isResolved: true, path: 'packages/daemon/src/index.ts', comments: { nodes: [comment('fixed', 'bob', 2)] } },
+      { isResolved: false, path: 'apps/web/src/App.tsx', comments: { nodes: [comment('inline', 'bob', 10), comment('older', 'bob', 1)] } },
+      { isResolved: true, path: 'apps/daemon/src/index.ts', comments: { nodes: [comment('fixed', 'bob', 2)] } },
     ] },
   }, null]), page([row, { ...row, number: 2, author: undefined, totalCommentsCount: undefined, comments: undefined, reviewThreads: undefined, reviewRequests: null }])])
   const [first, legacy] = await Effect.runPromise(readGithubPullRequests(runner, 'acme/web'))
@@ -147,10 +147,10 @@ test('one paginated PR read preserves legacy fields and normalizes substantive r
     ['self', 'invisible', 'inline', 'approval', 'discussion', 'long', 'midfence', 'boundary', 'close-overflow', 'close-fit', 'fixed', 'nested4', 'older', 'nested4-trunc', 'close-prose', 'indent4', 'unclosed-ws', 'emoji-close'],
   )
   const inlineFull = first?.replies.find(({ id }) => id === 'inline')
-  assert.equal(inlineFull?.path, 'packages/web/src/App.tsx')
+  assert.equal(inlineFull?.path, 'apps/web/src/App.tsx')
   assert.equal(inlineFull?.isResolved, false)
   const fixedFull = first?.replies.find(({ id }) => id === 'fixed')
-  assert.equal(fixedFull?.path, 'packages/daemon/src/index.ts')
+  assert.equal(fixedFull?.path, 'apps/daemon/src/index.ts')
   assert.equal(fixedFull?.isResolved, true)
   const longFull = first?.replies.find(({ id }) => id === 'long')
   assert.ok(longFull?.body.startsWith('> 引用原话\n\n```ts\nconst x = 1   \n  return x\n```\n\n'))

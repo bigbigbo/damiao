@@ -300,7 +300,7 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
     '',
     '已完成 **聊天气泡** 与 *富文本渲染*，并修复 `readReceipts` 同步。',
     '',
-    '- 检查 [MessageItem.tsx](packages/web/src/components/MessageItem.tsx) 气泡样式',
+    '- 检查 [MessageItem.tsx](apps/web/src/components/MessageItem.tsx) 气泡样式',
     '- 查看 [官方文档](https://example.com/docs) 与 [拦截脚本](javascript:alert(1))',
     '',
     '1. 右对齐用户深色气泡',
@@ -323,10 +323,10 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
   assert.match(mdHtml, /<blockquote[^>]*>/)
   assert.match(mdHtml, /<pre[^>]*><code[^>]*>const ok = true<\/code><\/pre>/)
   assert.match(mdHtml, /href="https:\/\/example\.com\/docs"/)
-  assert.match(mdHtml, /data-file-path="packages\/web\/src\/components\/MessageItem\.tsx"/)
+  assert.match(mdHtml, /data-file-path="apps\/web\/src\/components\/MessageItem\.tsx"/)
   // Zero raw ** asterisks, zero raw (<path>), zero unsafe javascript: href!
   assert.doesNotMatch(mdHtml, /\*\*/)
-  assert.doesNotMatch(mdHtml, /\(packages\/web\/src\/components\/MessageItem\.tsx\)/)
+  assert.doesNotMatch(mdHtml, /\(apps\/web\/src\/components\/MessageItem\.tsx\)/)
   assert.doesNotMatch(mdHtml, /javascript:alert/)
 
   const userMessage: Message = {
@@ -365,7 +365,7 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
     seq: EventSeq.make(11),
     threadId: null,
     role: 'assistant',
-    content: '已更新 **气泡组件**，请检查 [MarkdownContent.tsx](packages/web/src/components/MarkdownContent.tsx)。',
+    content: '已更新 **气泡组件**，请检查 [MarkdownContent.tsx](apps/web/src/components/MarkdownContent.tsx)。',
     refs: [],
     version: 1,
     createdAt: '2026-11-22T00:10:05.000Z',

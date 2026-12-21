@@ -33,7 +33,7 @@ const makeAgent = (pane: string, agent: string, status: string) => ({
   pane_id: pane, workspace_id: 'w1M', tab_id: 'w1M:t1', agent, agent_status: status,
 })
 const agents = [
-  { ...makeAgent('w1M:pB', 'codex', 'working'), name: 'studio-dev', cwd: join(homedir(), 'feature-studio', 'packages', 'web'),
+  { ...makeAgent('w1M:pB', 'codex', 'working'), name: 'studio-dev', cwd: join(homedir(), 'feature-studio', 'apps', 'web'),
     terminal_title_stripped: 'pnpm test --token terminal-secret', interactive_ready: true, focused: true },
   makeAgent('w1M:p2', 'agy', 'blocked'),
   makeAgent('w1M:p3', 'claude', 'done'),
@@ -119,7 +119,7 @@ test('herdr.read exposes a sanitized snapshot and degrades when Herdr cannot be 
     assert.equal(online.available, true)
     assert.deepEqual(online.workspaces[0], { id: 'w1M', label: 'Studio branch', projectName: 'example-notes-web', checkout_path: '/repos/feature-studio', agent_status: 'working' })
     assert.deepEqual(online.agents[0], {
-      ...agents[0], cwd: '~/feature-studio/packages/web', projectName: 'web', terminal_title_stripped: 'pnpm test --token [REDACTED]',
+      ...agents[0], cwd: '~/feature-studio/apps/web', projectName: 'web', terminal_title_stripped: 'pnpm test --token [REDACTED]',
     })
     assert.deepEqual(online.agents[1], {
       ...agents[1], name: null, cwd: null, projectName: null, terminal_title_stripped: null, interactive_ready: false, focused: false,
@@ -241,7 +241,7 @@ test('live daemon hot-upgrades the office, serves all endpoints and publishes th
       ['w4:p1', 'example-notes-mobile', 'Remote branch'], ['w5:p1', 'demo-studio', 'demo-studio'],
       ['w5:p2', 'demo-studio-next', 'demo-studio'], ['w9:p1', 'demo-notes', 'w9'],
     ])
-    assert.equal(office.workspaces[0]?.seats[0]?.cwd, '~/feature-studio/packages/web')
+    assert.equal(office.workspaces[0]?.seats[0]?.cwd, '~/feature-studio/apps/web')
     assert.equal((await daemon.runtime.runPromise(store.eventBounds)).maxSeq, cursor)
 
     const previousCallCount = runner.calls.length
@@ -313,7 +313,7 @@ test('herdr.read uses one online socket snapshot and probes precise failure reas
     assert.equal(snapshot.available, true)
     assert.deepEqual(snapshot.workspaces[0], { id: 'w1M', label: 'Studio branch', projectName: 'example-notes-web', checkout_path: '/repos/feature-studio', agent_status: 'working' })
     assert.deepEqual(snapshot.agents[0], {
-      ...agents[0], cwd: '~/feature-studio/packages/web', projectName: 'web', terminal_title_stripped: 'pnpm test --token [REDACTED]',
+      ...agents[0], cwd: '~/feature-studio/apps/web', projectName: 'web', terminal_title_stripped: 'pnpm test --token [REDACTED]',
     })
     assert.deepEqual(fake.requests.map(({ method }) => method), ['session.snapshot'])
     assert.equal(fake.activeSubscriptions, 0)
