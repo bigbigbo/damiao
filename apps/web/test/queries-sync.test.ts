@@ -10,9 +10,10 @@ import {
   type Decision,
   type Message,
   type MessagePage,
+  type Thread,
   type ThreadPage,
 } from '@damiao/contracts'
-import { QueryClient, type InfiniteData } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
 import { queryKeys, type WorkspaceMetaSnapshot } from '../src/queries/keys.js'
 import {
   appendMainMessage,
@@ -26,6 +27,68 @@ import {
   refreshWorkspaceMeta,
 } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
+import { mountDom } from './workspace-dom.js'
+
+test('a late HTTP refetch or bootstrap cannot overwrite the thread version projected by SSE', { timeout: 5000 }, async (t) => {
+  const { window, restore } = mountDom()
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { useThreadMessages, useThreads } = await import('../src/queries/hooks.js')
+  const root = createRoot(window.document.getElementById('root')!)
+  const client = new QueryClient()
+  t.after(async () => { await act(() => root.unmount()); client.clear(); restore() })
+
+  const id = ThreadId.make('thread-race')
+  const message = makeMessage(2, id)
+  const stale: Thread = { id, title: null, summary: null, status: 'open', version: 1, updatedAt: message.createdAt }
+  const fresh = { ...stale, title: 'New title', version: 2 }
+  const stalePage = { thread: stale, messages: [], nextBefore: null }
+  const staleList = Promise.withResolvers<Response>()
+  const staleDetail = Promise.withResolvers<Response>()
+  const requestsStarted = Promise.withResolvers<void>()
+  let requests = 0
+  const api = createApiClient({
+    getToken: () => 'fixture',
+    async fetchImpl(input) {
+      requests += 1
+      if (requests === 2) requestsStarted.resolve()
+      if (String(input).startsWith(`/v1/threads/${id}`)) {
+        return requests <= 2 ? staleDetail.promise : Response.json({ ...stalePage, thread: fresh, messages: [message] })
+      }
+      return staleList.promise
+    },
+  })
+  const detail = () => client.getQueryData<InfiniteData<ThreadPage>>(queryKeys.thread(id))?.pages[0]
+  const sidebar = () => client.getQueryData<Thread[]>(queryKeys.threads)?.[0]
+  client.setQueryData(queryKeys.threads, [stale])
+  client.setQueryData(queryKeys.thread(id), { pages: [stalePage], pageParams: [undefined] })
+  function Harness() {
+    useThreadMessages(api, id)
+    useThreads(api, true)
+    return null
+  }
+  await act(() => root.render(createElement(QueryClientProvider, { client }, createElement(Harness))))
+  await act(async () => {
+    const refetch = client.refetchQueries({ type: 'active' })
+    await requestsStarted.promise
+    await applySseEvent(client, api, {
+      seq: message.seq, type: 'message.created', entityId: message.id, createdAt: message.createdAt, version: message.version,
+      summary: { threadId: id, threadVersion: fresh.version, threadTitle: fresh.title, role: message.role },
+    }, id)
+    assert.equal(detail()?.thread.version, 2)
+    staleDetail.resolve(Response.json(stalePage))
+    staleList.resolve(Response.json([stale]))
+    await refetch
+  })
+  assert.deepEqual(detail()?.thread, fresh)
+  assert.deepEqual(detail()?.messages, [message])
+  assert.deepEqual(sidebar(), fresh)
+  applyBootstrapSnapshot(client, {
+    cursorSeq: EventSeq.make(1), messages: [], nextBefore: null, threads: [stale],
+    brief: [], pendingDecisions: [], enabledMiniApps: [], lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+  })
+  assert.deepEqual(sidebar(), fresh)
+})
 
 test('Damiao presence settles the matching reply, receipt or failure without clearing another turn', async () => {
   const queryClient = new QueryClient()

@@ -93,6 +93,13 @@ export function projectLatestThreadPage(prev: ConversationPages<ThreadPage> | un
   }))
 }
 
+export function projectThreadRefetch(previous: ConversationPages<ThreadPage> | undefined, incoming: ConversationPages<ThreadPage>) {
+  const head = previous?.pages[0]
+  const fetched = incoming.pages[0]
+  if (!head || !fetched || head.thread.version <= fetched.thread.version) return incoming
+  return projectLatestThreadPage(incoming, { ...head, nextBefore: fetched.nextBefore })
+}
+
 export function projectBookmarks(ids: readonly MessageId[], messageId: MessageId, active: boolean) {
   if (!active) return ids.filter((id) => id !== messageId)
   return ids.includes(messageId) ? ids : [...ids, messageId]

@@ -48,7 +48,7 @@ import {
   upsertMessagesChronological,
 } from './conversationProjection.js'
 import {
-  filterArchivedThreads, projectOpenThread, projectOpenThreadTouch, projectThreadRename,
+  filterArchivedThreads, projectOpenThread, projectOpenThreadSnapshot, projectOpenThreadTouch, projectThreadRename,
   projectThreadStatus, projectThreadTouch, selectLatestThread, sortThreads,
 } from './threadProjection.js'
 
@@ -93,8 +93,9 @@ export function applyBrainModelUpdate(
 }
 
 function applyOpenThreadSnapshot(queryClient: QueryClient, threads: readonly Thread[]) {
-  const open = sortThreads(threads, 'open')
-  queryClient.setQueryData<readonly Thread[]>(queryKeys.threads, open)
+  const open = queryClient.setQueryData<readonly Thread[]>(queryKeys.threads,
+    (previous) => projectOpenThreadSnapshot(previous, threads))
+  if (!open) return
   queryClient.setQueryData<readonly Thread[]>(queryKeys.archivedThreads, (prev) => prev && filterArchivedThreads(prev, open))
 }
 

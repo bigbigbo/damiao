@@ -6,6 +6,14 @@ export function sortThreads(threads: readonly Thread[], status: Thread['status']
   )
 }
 
+export function projectOpenThreadSnapshot(previous: readonly Thread[] | undefined, incoming: readonly Thread[]) {
+  const cached = new Map(previous?.map((thread) => [thread.id, thread]))
+  return sortThreads(incoming.map((thread) => {
+    const old = cached.get(thread.id)
+    return old && old.version > thread.version ? old : thread
+  }), 'open')
+}
+
 export function filterArchivedThreads(threads: readonly Thread[], open: readonly Thread[] = []): readonly Thread[] {
   const openVersions = new Map(open.map(({ id, version }) => [id, version]))
   return threads.filter(({ id, status, version }) => status === 'closed' && version > (openVersions.get(id) ?? -1))

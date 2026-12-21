@@ -33,6 +33,7 @@ import type {
   UserPluginsSnapshot,
 } from '@damiao/contracts'
 import {
+  replaceEqualDeep,
   useInfiniteQuery,
   useMutation,
   useMutationState,
@@ -69,7 +70,8 @@ import {
   upsertThread,
 } from './sync.js'
 import { removeStreamingDraft } from './activityProjection.js'
-import { EMPTY_READ_RECEIPTS, flattenTimelinePages, projectBookmarks, selectConversationPages } from './conversationProjection.js'
+import { EMPTY_READ_RECEIPTS, flattenTimelinePages, projectBookmarks, projectThreadRefetch, selectConversationPages } from './conversationProjection.js'
+import { projectOpenThreadSnapshot } from './threadProjection.js'
 
 const EMPTY_DECISIONS: ReadonlyArray<Decision> = []
 const EMPTY_THREADS: ReadonlyArray<Thread> = []
@@ -487,6 +489,10 @@ export function useThreadMessages(api: ApiClient, threadId: ThreadId | null) {
       return page
     },
     getNextPageParam: (lastPage) => lastPage.nextBefore ?? undefined,
+    structuralSharing: (previous, incoming) => replaceEqualDeep(previous, projectThreadRefetch(
+      previous as InfiniteData<ThreadPage, EventSeq | undefined> | undefined,
+      incoming as InfiniteData<ThreadPage, EventSeq | undefined>,
+    )),
     enabled: threadId !== null,
     staleTime: Infinity,
   })
@@ -529,6 +535,9 @@ export function useThreads(api: ApiClient, enabled: boolean) {
   const query = useQuery({
     queryKey: queryKeys.threads,
     queryFn: ({ signal }) => Effect.runPromise(api.listThreads(signal)),
+    structuralSharing: (previous, incoming) => replaceEqualDeep(previous, projectOpenThreadSnapshot(
+      previous as readonly Thread[] | undefined, incoming as readonly Thread[],
+    )),
     enabled,
     staleTime: Infinity,
   })
