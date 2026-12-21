@@ -27,6 +27,7 @@ export interface ConnectionContext {
   readonly connected: boolean
   readonly retryCount: number
   readonly resyncCount: number
+  readonly resyncPending: boolean
   readonly error: string | null
   readonly baseRetryMs: number
   readonly maxRetryMs: number
@@ -136,6 +137,7 @@ export const connectionMachine = setup({
     hasNonEmptySubmittedToken: ({ event }) =>
       event.type === 'SUBMIT_TOKEN' && event.token.trim().length > 0,
     hasCursor: ({ context }) => context.cursorSeq !== null,
+    hasPendingResync: ({ context }) => context.resyncPending,
     isUnauthorizedError: ({ event }) => 'error' in event && isUnauthorized(event.error),
   },
   delays: {
@@ -153,6 +155,7 @@ export const connectionMachine = setup({
     connected: false,
     retryCount: 0,
     resyncCount: 0,
+    resyncPending: false,
     error: null,
     baseRetryMs: input.baseRetryMs ?? 1000,
     maxRetryMs: input.maxRetryMs ?? 15_000,
@@ -171,6 +174,7 @@ export const connectionMachine = setup({
         cursorSeq: null,
         connected: false,
         retryCount: 0,
+        resyncPending: false,
         error: null,
       }),
     },
@@ -181,6 +185,7 @@ export const connectionMachine = setup({
         cursorSeq: null,
         connected: false,
         retryCount: 0,
+        resyncPending: false,
         error: null,
       }),
     },
@@ -221,6 +226,8 @@ export const connectionMachine = setup({
               token: null,
               cursorSeq: null,
               connected: false,
+              retryCount: 0,
+              resyncPending: false,
               error: ({ event }) => formatApiError(event.error),
             }),
           },
@@ -274,6 +281,8 @@ export const connectionMachine = setup({
             token: null,
             cursorSeq: null,
             connected: false,
+            retryCount: 0,
+            resyncPending: false,
             error: ({ event }) => event.message,
           }),
         },
@@ -299,12 +308,14 @@ export const connectionMachine = setup({
       }),
       after: {
         reconnectDelay: [
+          { guard: 'hasPendingResync', target: 'resyncRequired' },
           { guard: 'hasCursor', target: 'streaming' },
           { target: 'bootstrapping' },
         ],
       },
       on: {
         RETRY_NOW: [
+          { guard: 'hasPendingResync', target: 'resyncRequired' },
           { guard: 'hasCursor', target: 'streaming' },
           { target: 'bootstrapping' },
         ],
@@ -318,6 +329,7 @@ export const connectionMachine = setup({
       },
     },
     resyncRequired: {
+      entry: assign({ resyncPending: true }),
       invoke: {
         src: 'bootstrapActor',
         input: ({ context }) => ({
@@ -334,6 +346,7 @@ export const connectionMachine = setup({
               cursorSeq: ({ event }) => event.output.cursorSeq,
               retryCount: 0,
               resyncCount: ({ context }) => context.resyncCount + 1,
+              resyncPending: false,
               connected: false,
               error: null,
             }),
@@ -347,13 +360,14 @@ export const connectionMachine = setup({
               token: null,
               cursorSeq: null,
               connected: false,
+              retryCount: 0,
+              resyncPending: false,
               error: ({ event }) => formatApiError(event.error),
             }),
           },
           {
             target: 'reconnecting',
             actions: assign({
-              cursorSeq: null,
               connected: false,
               error: ({ event }) => formatApiError(event.error),
             }),

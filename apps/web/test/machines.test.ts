@@ -6,7 +6,7 @@ import {
   type AgentEvent,
   type Bootstrap,
 } from '@damiao/contracts'
-import { createActor, waitFor } from 'xstate'
+import { createActor, SimulatedClock, waitFor } from 'xstate'
 import { composerMachine } from '../src/machines/composerMachine.js'
 import { connectionMachine } from '../src/machines/connectionMachine.js'
 import { workspaceMachine } from '../src/machines/workspaceMachine.js'
@@ -104,6 +104,52 @@ test('connectionMachine handles token submission, streaming cursor updates, and 
   assert.equal(actor.getSnapshot().context.token, null)
   activeStreamResolve?.()
   actor.stop()
+})
+
+test('a failed 409 resync retains the cursor and retries the resync before streaming', async (t) => {
+  const clock = new SimulatedClock()
+  const resyncs: boolean[] = []
+  const cursors: number[] = []
+  let bootstraps = 0
+  const actor = createActor(connectionMachine, {
+    clock,
+    input: {
+      initialToken: VALID_TOKEN,
+      baseRetryMs: 1,
+      loadBootstrap: async () => {
+        bootstraps += 1
+        if (bootstraps === 2) throw new NetworkError({ message: 'Temporary outage' })
+        return sampleBootstrap(bootstraps === 1 ? 10 : 42)
+      },
+      connectStream: async ({ after, signal, onOpen, onEvent }) => {
+        cursors.push(after)
+        if (cursors.length === 1) {
+          onOpen()
+          onEvent(sampleEvent(11))
+          throw new NetworkError({ message: 'Stream disconnected' })
+        }
+        if (cursors.length === 2) {
+          throw new CursorExpiredError({ message: 'Cursor expired' })
+        }
+        onOpen()
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      },
+      onBootstrap: (_, { resync }) => resyncs.push(resync),
+    },
+  })
+  t.after(() => actor.stop())
+  actor.start()
+  await waitFor(actor, ({ context }) => context.retryCount === 1, { timeout: 1000 })
+  clock.increment(1)
+  const backingOff = await waitFor(actor, ({ context }) => context.retryCount === 2, { timeout: 1000 })
+  assert.equal(backingOff.context.cursorSeq, 11)
+  assert.equal(backingOff.context.connected, false)
+
+  clock.increment(2)
+  const recovered = await waitFor(actor, ({ context }) => context.connected, { timeout: 1000 })
+  assert.equal(recovered.context.resyncCount, 1)
+  assert.deepEqual(resyncs, [false, true])
+  assert.deepEqual(cursors, [10, 11, 42])
 })
 
 test('connectionMachine returns to needsToken on 401 and reconnects after transient disconnect', async () => {
