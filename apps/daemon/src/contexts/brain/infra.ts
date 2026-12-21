@@ -8,7 +8,7 @@ import {
   type JsonValue, type Message, type ThreadId,
 } from '@damiao/contracts'
 import {
-  agentPatrolSystemPrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt, conversationHistoryPrompt,
+  agentPatrolSystemPrompt, brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt, conversationHistoryPrompt,
   deliveredMessagePrompt, memoryMetabolismSystemPrompt, orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt,
   parkedHerdrContextPrompt, proactiveTurnInstructions, scheduledQueryPrompt, scheduleTimeContextPrompt, sideChatRule, sideChatSeedPrompt,
   situationContextPrompt, standingContextPrompt,
@@ -877,8 +877,7 @@ export const PiInference = Layer.succeed(BrainInference, {
               void session.sendCustomMessage(
                 {
                   customType: 'pacing-nudge',
-                  content:
-                    `[节奏提示] 当前回合已连续执行 ${completedToolCalls} 次工具调用。若已摸清关键上下文，请立即先向用户简明汇报结论；如还有工作，简述目前进展并继续处理。`,
+                  content: brainPacingNudgePrompt.render({ completedToolCalls }),
                   display: false,
                 },
                 { deliverAs: 'steer' },

@@ -1,4 +1,4 @@
-import { brainPersonaPrompt, brainSystemPrompt, brainUserPrompt } from './brain.js'
+import { brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt } from './brain.js'
 import {
   conversationHistoryPrompt, deliveredMessagePrompt, sideChatSeedPrompt, situationContextPrompt, standingContextPrompt,
 } from './brain-context.js'
@@ -23,7 +23,7 @@ export * from './schedules.js'
 export * from './search.js'
 
 export const PROMPT_REGISTRY = [
-  brainSystemPrompt, brainPersonaPrompt, brainUserPrompt, standingContextPrompt, sideChatSeedPrompt,
+  brainSystemPrompt, brainPersonaPrompt, brainUserPrompt, brainPacingNudgePrompt, standingContextPrompt, sideChatSeedPrompt,
   conversationHistoryPrompt, deliveredMessagePrompt, situationContextPrompt,
   herdrCoordinatorSystemPrompt, herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, herdrFileEvidencePrompt,
   parkedHerdrContextPrompt, herdrWorkerFilePrompt, orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt,

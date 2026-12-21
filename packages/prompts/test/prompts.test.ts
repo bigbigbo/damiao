@@ -5,7 +5,7 @@ import { assertProperty, schemaArbitrary } from '@damiao/testing'
 import { Schema } from 'effect'
 import fc from 'fast-check'
 import {
-  agentPatrolSystemPrompt, agentPatrolUserPrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt,
+  agentPatrolSystemPrompt, agentPatrolUserPrompt, brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt,
   herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt, proactiveBriefingPrompt,
   proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
 } from '../src/index.js'
@@ -15,6 +15,7 @@ const fixtures = {
   'brain.system': { scope: 'main', environment: { state: 'ready', skillEnabled: true, binaryPath: '/opt/example/bin/herdr', orchestration: '# Example rules' } },
   'brain.persona': { name: 'Fixture Assistant', personality: 'Speak plainly.', instructions: 'Fixture instructions.' },
   'brain.user-turn': { content: 'Current fixture', quotedMessage: { role: 'assistant', content: 'Earlier fixture' } },
+  'brain.pacing-nudge': { completedToolCalls: 10 },
   'brain.standing-context': {
     directory: '/tmp/example-state', sections: [{ label: 'USER.md', text: 'Example preference.', truncated: true }],
     proactiveIndex: '{"todos":[]}', warnings: [{ file: 'USER.md', size: 1025, limit: 1024, bytes: false }],
@@ -65,7 +66,7 @@ for (const prompt of PROMPT_REGISTRY) {
     assert.throws(() => renderFixture(prompt, { ...input, unexpected: true }), Schema.isSchemaError)
     const requiredOrPresent = Object.keys(input)[0]
     if (requiredOrPresent) {
-      assert.throws(() => renderFixture(prompt, { ...input, [requiredOrPresent]: 42 }), Schema.isSchemaError)
+      assert.throws(() => renderFixture(prompt, { ...input, [requiredOrPresent]: null }), Schema.isSchemaError)
     }
   })
 }
@@ -85,6 +86,11 @@ test('main and side chat keep their boundaries, schedule and asset rules', () =>
   }
   assert.equal(brainPersonaPrompt.render(fixtures['brain.persona']),
     '## Assistant Persona (SOUL.md)\n- Name: Fixture Assistant\nSpeak plainly.\n\nFixture instructions.')
+})
+
+test('foreground pacing nudge preserves the steering message verbatim', () => {
+  assert.equal(brainPacingNudgePrompt.render(fixtures['brain.pacing-nudge']),
+    '[节奏提示] 当前回合已连续执行 10 次工具调用。若已摸清关键上下文，请立即先向用户简明汇报结论；如还有工作，简述目前进展并继续处理。')
 })
 
 test('Herdr host and coordinator retain availability, confirmation and evidence rules', () => {
@@ -174,6 +180,17 @@ test('arbitrary external metadata remains intact inside exactly two briefing fen
   }), { seed: 42002, numRuns: 100 })
 })
 
+const forbiddenSourceDependency = /(?:\b(?:apps\/|node:)|@damiao\/testing\b)/u
+
+test('prompt source boundary catches static, side-effect and dynamic imports', () => {
+  for (const specifier of ['@damiao/testing', '../../../apps/daemon/example.js']) {
+    assert.match(`import { example } from '${specifier}'`, forbiddenSourceDependency)
+    assert.match(`import '${specifier}'`, forbiddenSourceDependency)
+    assert.match(`import("${specifier}")`, forbiddenSourceDependency)
+    assert.match(`import('${specifier}')`, forbiddenSourceDependency)
+  }
+})
+
 test('prompt sources and synthetic registry outputs stay within open-source boundaries', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.ok(Object.keys(manifest.dependencies).every((name) => name === 'effect' || name === '@damiao/contracts'))
@@ -193,7 +210,7 @@ test('prompt sources and synthetic registry outputs stay within open-source boun
   for (const path of readdirSync(sources, { recursive: true, encoding: 'utf8' }).filter((path) => path.endsWith('.ts'))) {
     const source = readFileSync(new URL(path, sources), 'utf8')
     assertPublic(source, path)
-    assert.doesNotMatch(source, /\b(?:apps\/|@damiao\/testing\b|node:)/u, path)
+    assert.doesNotMatch(source, forbiddenSourceDependency, path)
     for (const [, specifier] of source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
       assert.match(specifier!, /^(?:\.\/[\w-]+\.js|effect|@damiao\/contracts)$/u, path)
     }

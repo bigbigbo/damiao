@@ -132,3 +132,10 @@ export const brainUserPrompt = definePrompt({
     ? `Quoted earlier message (context only, not a new request):\n${JSON.stringify(quotedMessage)}\n\nCurrent user message:\n${content}`
     : content,
 })
+
+export const brainPacingNudgePrompt = definePrompt({
+  id: 'brain.pacing-nudge', domain, description: 'Nudge a foreground turn to report progress after repeated tool calls.',
+  inputSchema: Schema.Struct({ completedToolCalls: Schema.Int }),
+  render: ({ completedToolCalls }) =>
+    `[节奏提示] 当前回合已连续执行 ${completedToolCalls} 次工具调用。若已摸清关键上下文，请立即先向用户简明汇报结论；如还有工作，简述目前进展并继续处理。`,
+})
