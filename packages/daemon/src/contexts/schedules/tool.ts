@@ -6,7 +6,7 @@ import type { BrainTool } from '../brain/domain.js'
 
 const decode = Schema.decodeUnknownSync(ScheduleToolInput, { onExcessProperty: 'error' })
 
-export function scheduleTool(service: Schedules['Service'], origin: Message, accepting: () => boolean): BrainTool {
+export function scheduleTool(service: Schedules['Service'], origin: Message, accepting: () => boolean, canMutate = true): BrainTool {
   const receipts = new Map<string, JsonValue>()
   return {
     name: 'schedule', parameters: ScheduleToolParameters,
@@ -16,6 +16,7 @@ export function scheduleTool(service: Schedules['Service'], origin: Message, acc
       if (!accepting()) throw new Error('当前对话已结束')
       const action = decode(input)
       if (action.action === 'list') return await Effect.runPromise(service.list(), { signal }) as unknown as JsonValue
+      if (!canMutate) throw new Error('创建或修改时间约定需要用户指示。')
       const payload = JSON.stringify(action)
       if (receipts.has(payload)) return receipts.get(payload)!
       const key = createHash('sha256').update(payload).digest('hex')

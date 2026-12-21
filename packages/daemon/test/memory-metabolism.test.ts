@@ -30,21 +30,26 @@ async function home(context: TestContext) {
   }
 }
 
-test('standing Markdown reports 80% and truncation and skips the Focus projection', async (context) => {
+test('standing Markdown reports limits, includes the Focus projection and bounds preferences in bytes', async (context) => {
   const { directory, write } = await home(context)
   await write('AGENTS.md', 'a'.repeat(3276))
   await write('memory/USER.md', 'u'.repeat(4916))
   await write('memory/MEMORY.md', 'm'.repeat(6144) + 'TAIL')
   await write('memory/FOCUS.md', focus + '- ' + 'c'.repeat(12000))
+  await write('memory/PROACTIVE_PREFERENCES.md', '偏'.repeat(2049) + 'PREFS_END')
   const first = await loadStandingMarkdownFromDir(directory)
   assert.match(first, /USER\.md：4916 字符，上限 6144，未截断/u)
   assert.match(first, /MEMORY\.md：6148 字符，上限 6144，已截断/u)
-  assert.doesNotMatch(first, /TAIL|AGENTS\.md：|FOCUS\.md：|c{50}/u)
+  assert.match(first, /## FOCUS\.md \(只读投影\)\n# Focus/u)
+  assert.match(first, /FOCUS\.md：\d+ 字符，上限 8192，已截断/u)
+  assert.match(first, /## PROACTIVE_PREFERENCES\.md\n偏{2048}\n\n/u)
+  assert.match(first, /PROACTIVE_PREFERENCES\.md：\d+ 字节，上限 6144，已截断/u)
+  assert.doesNotMatch(first, /TAIL|PREFS_END|AGENTS\.md：/u)
   await write('AGENTS.md', 'a'.repeat(3277))
   await write('memory/FOCUS.md', focus.replace('活跃', '活'.repeat(9000)))
   const second = await loadStandingMarkdownFromDir(directory)
   assert.match(second, /AGENTS\.md：3277 字符，上限 4096，未截断/u)
-  assert.doesNotMatch(second, /FOCUS\.md：|活{20}/u)
+  assert.match(second, /FOCUS\.md：\d+ 字符，上限 8192，已截断/u)
   assert.match(systemPrompt, /memory\/journal\/YYYY-MM-DD\.md.*> .*日志只追加/u)
 })
 
@@ -54,12 +59,12 @@ test('side chat reads only shared standing Markdown and reports only actual trun
     write('AGENTS.md', 'Agent charter'),
     write('memory/USER.md', 'u'.repeat(6144)),
     write('memory/MEMORY.md', 'Shared reference index'),
-    write('PROACTIVE_PREFERENCES.md', '每天最多: 2 条'),
+    write('memory/PROACTIVE_PREFERENCES.md', '## Pause and volume\n- Max: 2 per day'),
     write('memory/FOCUS.md', oversizedFocus.replace('### [F-01] ', '### [F-01] Private tracking item ')),
   ])
   const main = await loadStandingMarkdownFromDir(directory, { scope: 'main' })
   assert.equal(main, await loadStandingMarkdownFromDir(directory))
-  assert.doesNotMatch(main, /PROACTIVE_PREFERENCES\.md|FOCUS\.md|Private tracking item/u)
+  assert.match(main, /FOCUS\.md[\s\S]*Private tracking item[\s\S]*PROACTIVE_PREFERENCES\.md[\s\S]*Max: 2 per day/u)
 
   const originalReadFile = fs.readFile
   const diskReads = context.mock.method(fs, 'readFile', originalReadFile)
@@ -91,11 +96,14 @@ test('new Agent Home seeds journal, archive and compact memory guidance without 
   assert.doesNotMatch(charter, /项目路径直接查/u)
   assert.match(charter, /主对话待办.*`todo`.*`focus`/u)
   assert.match(charter, /`memory\/FOCUS\.md` 是只读投影，长期目标写入 `memory\/GOALS\.md`/u)
-  assert.match(charter, /主对话明确提出提醒偏好时，用 `proactive_preferences`/u)
-  assert.doesNotMatch(charter, /register_recheck|PROACTIVE_PREFERENCES\.md/u)
+  assert.match(charter, /memory\/PROACTIVE_PREFERENCES\.md/u)
+  assert.doesNotMatch(charter, /register_recheck/u)
+  assert.match(await read('memory/PROACTIVE_PREFERENCES.md'), /## Pause and volume\n\n## Topics, sources and delivery/u)
+  await write('memory/PROACTIVE_PREFERENCES.md', '## Pause and volume\n- Pause: all\n')
   await write('AGENTS.md', 'existing charter')
   await scaffoldAgentHomeLayout(directory)
   assert.equal(await read('AGENTS.md'), 'existing charter')
+  assert.equal(await read('memory/PROACTIVE_PREFERENCES.md'), '## Pause and volume\n- Pause: all\n')
 })
 
 test('Agent Home upgrades only the retired stock charter lines', async (context) => {
@@ -105,7 +113,7 @@ test('Agent Home upgrades only the retired stock charter lines', async (context)
   await scaffoldAgentHomeLayout(directory)
   const updated = await read('AGENTS.md')
   assert.ok(updated.startsWith(`${personal}\r\n`))
-  assert.match(updated, /用 `proactive_preferences` 记录/)
+  assert.match(updated, /反馈记入 `memory\/PROACTIVE_PREFERENCES.md`/)
   assert.doesNotMatch(updated, /attention_rule/)
   await scaffoldAgentHomeLayout(directory)
   assert.equal(await read('AGENTS.md'), updated)

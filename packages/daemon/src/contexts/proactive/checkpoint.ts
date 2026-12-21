@@ -11,18 +11,15 @@ export function dirtyVector(db: Connection): Watermarks {
     FROM proactive_checkpoint WHERE id = 1`).get()!
 }
 
-export const sameWatermarks = (a: Watermarks | undefined, b: Watermarks) =>
-  a !== undefined && a.feedSeq === b.feedSeq && a.focusRev === b.focusRev && a.factsRev === b.factsRev
-    && a.todoRev === b.todoRev && a.preferenceRev === b.preferenceRev
-
 export function setWake(db: Connection, value?: number) {
   const iso = value === undefined ? null : new Date(value).toISOString()
   db.prepare('UPDATE proactive_checkpoint SET wake_at = ? WHERE id = 1 AND wake_at IS NOT ?').run(iso, iso)
 }
 
 export function readProgress(db: Connection) {
-  const timer = db.prepare<[], { lastPatrolAt: string | null; wakeAt: string | null }>(`
-    SELECT last_patrol_at AS lastPatrolAt, wake_at AS wakeAt FROM proactive_checkpoint WHERE id = 1`).get()!
+  const timer = db.prepare<[], { lastPatrolAt: string | null; wakeAt: string | null; briefingNotes: string | null }>(`
+    SELECT last_patrol_at AS lastPatrolAt, wake_at AS wakeAt, briefing_notes AS briefingNotes
+    FROM proactive_checkpoint WHERE id = 1`).get()!
   const cursor = db.prepare<[], { seq: number; fence: string }>(`
     SELECT seq, summary_json ->> '$.fence' AS fence FROM events WHERE type = 'proactive.changed' AND entity_id = 'preferences'
       AND summary_json ->> '$.resumed' = 1 ORDER BY seq DESC LIMIT 1`).get()
@@ -40,7 +37,8 @@ export function readProgress(db: Connection) {
   const failed = db.prepare<[], { status: string; marks: string; result: string | null }>(`
     SELECT status, watermarks_json AS marks, result_json AS result FROM decision_runs ORDER BY rowid DESC LIMIT 1`).get()
   const vector = dirtyVector(db)
-  const attempts = failed?.status === 'failed' && sameWatermarks(JSON.parse(failed.marks).seen, vector)
-    ? Number(JSON.parse(failed.result ?? '{}').attempts ?? 0) : 0
+  const seen: Watermarks | undefined = failed?.status === 'failed' ? JSON.parse(failed.marks).seen : undefined
+  const attempts = seen?.feedSeq === vector.feedSeq && seen.preferenceRev === vector.preferenceRev
+    ? Number(JSON.parse(failed?.result ?? '{}').attempts ?? 0) : 0
   return { ...timer, vector, consumed, attempts }
 }

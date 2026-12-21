@@ -1,12 +1,14 @@
 import { lstat, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readMemoryFile, writeMemoryFile } from '../contexts/brain/memory-files.js'
+import { initializeProactivePreferencesFile } from '../contexts/proactive/preference-file.js'
 
 const todoGuidance = '- 主对话待办与正在办：按用户要求用 `todo` 记录和更新待办，用 `focus` 设置或清空正在办，用 `world_fact` 记录态势。准点提醒用 `schedule`，记录待办不意味着自动监控。`memory/FOCUS.md` 是只读投影，长期目标写入 `memory/GOALS.md`。'
-const preferenceGuidance = '- 提醒偏好和记忆：用户在主对话明确提出提醒偏好时，用 `proactive_preferences` 记录。更新记忆文件时先读后改，原地替换旧结论，别存临时 Git 分支状态。用户消息都要有简短自然的可见回复。'
+const preferenceGuidance = '- 提醒偏好和记忆：用户对主动消息的反馈记入 `memory/PROACTIVE_PREFERENCES.md`。更新记忆文件时先读后改，原地替换旧结论。用户消息都要有简短自然的可见回复。'
 const legacyCharterLines = new Map([
   ['- 主对话待办：本轮未办完、等待用户答复或承诺后续跟进的事，用 `loop_capture` 记录，已有待办的状态用 `loop_feedback` 更新。只有挂上只读探针或时间约定后，才承诺持续跟进。`memory/FOCUS.md` 是只读投影，长期目标写入 `memory/GOALS.md`。', todoGuidance],
   ['- 提醒偏好和记忆：用户在主对话明确提出提醒偏好时，用 `attention_rule` 记录。更新记忆文件时先读后改，原地替换旧结论，别存临时 Git 分支状态。用户消息都要有简短自然的可见回复。', preferenceGuidance],
+  ['- 提醒偏好和记忆：用户在主对话明确提出提醒偏好时，用 `proactive_preferences` 记录。更新记忆文件时先读后改，原地替换旧结论，别存临时 Git 分支状态。用户消息都要有简短自然的可见回复。', preferenceGuidance],
 ])
 
 async function writeIfMissing(path: string, content: string): Promise<void> {
@@ -18,6 +20,7 @@ async function writeIfMissing(path: string, content: string): Promise<void> {
 export async function scaffoldAgentHomeLayout(directory: string): Promise<void> {
   const subdirs = ['memory/journal', 'memory/archive', 'sessions', 'skills', 'connectors', 'sensors', 'apps']
   await Promise.all(subdirs.map((sub) => mkdir(join(directory, sub), { recursive: true, mode: 0o700 })))
+  await initializeProactivePreferencesFile(directory)
 
   const charter = join(directory, 'AGENTS.md')
   await writeIfMissing(charter, [

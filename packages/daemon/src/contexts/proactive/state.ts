@@ -14,10 +14,14 @@ export const earliestFadeAt = (progressAt: number, dueAt: string | null) =>
 const todoColumns = `id, legacy_ref AS legacyRef, title, subject, intent_key AS intentKey, material_key AS materialKey,
   origin, state, owner, completion, report_required AS reportRequired, due_at AS dueAt, snoozed_until AS snoozedUntil,
   fade_at AS fadeAt, closed_at AS closedAt, close_reason AS closeReason, undo_until AS undoUntil, version, created_at AS createdAt, updated_at AS updatedAt,
-  json_extract(evidence_json, '$.continuation.needsReconfirmation') AS needsReconfirmation`
-type TodoRow = Omit<ProactiveTodo, 'reportRequired' | 'needsReconfirmation'> & { reportRequired: number; needsReconfirmation: number | null }
-const decodeTodo = ({ reportRequired, needsReconfirmation, ...row }: TodoRow): ProactiveTodo => ({
+  json_extract(evidence_json, '$.continuation.needsReconfirmation') AS needsReconfirmation,
+  COALESCE(evidence_json ->> '$.reviewNote', NULLIF(substr(evidence_json ->> '$.lastVerified', 1, 2000), '')) AS reviewNote`
+type TodoRow = Omit<ProactiveTodo, 'reportRequired' | 'needsReconfirmation' | 'reviewNote'> & {
+  reportRequired: number; needsReconfirmation: number | null; reviewNote: string | null
+}
+const decodeTodo = ({ reportRequired, needsReconfirmation, reviewNote, ...row }: TodoRow): ProactiveTodo => ({
   ...row, reportRequired: reportRequired === 1, ...(needsReconfirmation === 1 && row.state === 'open' ? { needsReconfirmation: true } : {}),
+  ...(reviewNote ? { reviewNote } : {}),
 })
 
 export function listTodos(db: Connection, now: Date) {
@@ -62,10 +66,10 @@ export function updateTodo(db: Connection, id: string, input: typeof UpdateProac
     throw new ValidationError({ message: '该自动结案已无法撤销。' })
   }
   const state = input.undoVerified ? 'open' : input.state ?? todo.state
-  const origin = input.claim ? 'explicit' : todo.origin
-  if (state === 'faded' && origin === 'explicit') {
-    throw new ValidationError({ message: '认领已淡出的待办时，必须同时重新打开。' })
+  if (state === 'faded' && todo.state !== 'faded' && !input.reviewNote?.trim()) {
+    throw new ValidationError({ message: '淡出待办需要核查说明。' })
   }
+  const origin = input.claim ? 'explicit' : todo.origin
   if (state === 'open' && todo.state !== 'open' && db.prepare(`SELECT 1 FROM todos
     WHERE id <> ? AND subject = ? AND intent_key = ? AND state = 'open'`).get(todo.id, todo.subject, todo.intentKey)) {
     throw new ConflictError({ message: '同一对象已有打开的待办。' })
@@ -74,20 +78,25 @@ export function updateTodo(db: Connection, id: string, input: typeof UpdateProac
   const title = input.title?.trim() ?? todo.title
   const owner = input.owner ?? todo.owner
   const dueAt = input.dueAt === undefined ? todo.dueAt : asIso(input.dueAt)
-  const fadeAt = origin === 'explicit' || todo.fadeAt === null ? null
-    : new Date(Math.max(Date.parse(todo.fadeAt), dueAt ? Date.parse(dueAt) + DAY_MS : 0)).toISOString()
+  const fadeAt = todo.fadeAt === null ? null : new Date(Math.max(
+    Date.parse(todo.fadeAt), dueAt ? Date.parse(dueAt) + DAY_MS : 0,
+    state === 'open' && todo.state !== 'open' ? earliestFadeAt(now.getTime(), dueAt) : 0,
+  )).toISOString()
   const snoozedUntil = input.snoozedUntil === undefined ? todo.snoozedUntil : asIso(input.snoozedUntil)
+  const reviewNote = input.reviewNote?.trim() ?? todo.reviewNote
   const confirms = row.needsReconfirmation === 1 && (input.claim === true || input.title !== undefined || input.owner !== undefined
     || input.state !== undefined || input.dueAt !== undefined || input.snoozedUntil !== undefined)
   if (!confirms && title === todo.title && owner === todo.owner && dueAt === todo.dueAt && snoozedUntil === todo.snoozedUntil
-    && origin === todo.origin && state === todo.state) return todo
+    && origin === todo.origin && state === todo.state && reviewNote === todo.reviewNote) return todo
   db.prepare(`UPDATE todos SET title = ?, owner = ?, due_at = ?, snoozed_until = ?, origin = ?, state = ?,
     closed_at = ?, close_reason = ?, fade_at = ?, undo_until = CASE WHEN ? = 'open' THEN NULL ELSE undo_until END,
-    evidence_json = json_remove(evidence_json, '$.continuation.needsReconfirmation'),
+    evidence_json = CASE WHEN ? IS NULL THEN json_remove(evidence_json, '$.continuation.needsReconfirmation')
+      ELSE json_set(json_remove(CASE json_type(evidence_json) WHEN 'object' THEN evidence_json
+        ELSE json_object('previousEvidence', json(evidence_json)) END, '$.continuation.needsReconfirmation'), '$.reviewNote', ?) END,
     version = version + 1, updated_at = ? WHERE id = ?`)
     .run(title, owner, dueAt, snoozedUntil, origin, state, state === 'open' ? null : todo.closedAt ?? iso,
-      state === 'open' ? null : state === todo.state ? todo.closeReason : 'manual',
-      fadeAt, state, iso, todo.id)
+      state === 'open' ? null : state === todo.state ? todo.closeReason : input.reviewNote ? 'reviewed' : 'manual',
+      fadeAt, state, input.reviewNote?.trim() ?? null, input.reviewNote?.trim() ?? null, iso, todo.id)
   if (state !== 'open') endFocus(db, iso, todo.id)
   return todoById(db, todo.id)
 }

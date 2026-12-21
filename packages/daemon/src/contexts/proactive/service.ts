@@ -9,6 +9,7 @@ import { AmbientContextService } from '../connectors/domain.js'
 import { dirtyVector, setWake } from './checkpoint.js'
 import { correctFact, dismissFact, listFacts, upsertFact } from './facts.js'
 import { readFeedPage } from './feeds.js'
+import { initializeProactivePreferencesFile, parseProactivePreferences, readProactivePreferencesFile } from './preference-file.js'
 import { initializePreferences, readLegacyConfig, readPreferences, updatePreferences } from './preferences.js'
 import { importLegacyTodos, preserveLegacyGoals, readLegacyFocus, writeProjection } from './projection.js'
 import { createTodo, currentFocus, listTodos, setFocus, updateTodo } from './state.js'
@@ -54,6 +55,7 @@ const make = (clock: () => Date) => Effect.gen(function* () {
 
   return {
     initialize: () => projection.withPermit(Effect.gen(function* () {
+      yield* Effect.tryPromise(() => initializeProactivePreferencesFile(directory))
       const { legacy, document } = yield* Effect.tryPromise(async () => ({
         legacy: await readLegacyConfig(directory, 'attention-config.json'),
         document: await readLegacyFocus(directory),
@@ -67,9 +69,13 @@ const make = (clock: () => Date) => Effect.gen(function* () {
     })),
     state,
     project: () => projection.withPermit(project),
-    isMuted: () => store.read((db) => {
-      const value = readPreferences(db, clock())
-      return !value.enabled || value.muted
+    isMuted: () => Effect.gen(function* () {
+      const text = yield* Effect.tryPromise(() => readProactivePreferencesFile(directory))
+      const now = clock()
+      return yield* store.read((db) => {
+        const value = readPreferences(db, now)
+        return !value.enabled || value.muted || parseProactivePreferences(text ?? '', now).paused
+      })
     }),
     feeds: (query: typeof ProactiveFeedQuery.Type) => authorizedFeeds(ambient).pipe(
       Effect.flatMap(({ sources }) => store.read((db) => readFeedPage(db, clock(), sources, query))),
@@ -119,16 +125,17 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       }
       return result
     }),
-    prompt: (factsOnly = false) => state().pipe(Effect.map(({ todos, focus, facts, preferences }) => JSON.stringify({
+    prompt: (factsOnly = false, review = false) => state().pipe(Effect.map(({ todos, focus, facts, preferences }) => JSON.stringify({
       ...(factsOnly ? {} : {
         focus: focus?.label ?? null,
         todos: todos.filter(({ state }) => state === 'open').slice(0, 25)
           .concat(todos.filter(({ state }) => state !== 'open').slice(0, 8))
-          .map(({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, version }) =>
-            ({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, version })),
+          .map(({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, reviewNote, version }) =>
+            ({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, reviewNote, version })),
         preferences: { muted: preferences.muted, rules: preferences.rules },
       }),
-      facts: facts.map(({ id, summary, deadlineAt, expiresAt }) => ({ id, summary, deadlineAt, expiresAt })),
+      facts: facts.filter(({ sourceRef }) => !review || !sourceRef?.startsWith('feed:'))
+        .map(({ id, summary, deadlineAt, expiresAt }) => ({ id, summary, deadlineAt, expiresAt })),
     }))),
   }
 })

@@ -32,7 +32,7 @@ function curate(service: Assets, action: 'promote' | 'archive' | 'restore', asse
  * Two tools and nothing else: one hands out a canonical path before writing, the other finds and
  * curates what was already written. Read-only background turns only get the search half.
  */
-export function assetTools(service: Assets, origin: AssetToolOrigin = {}, options: { readonly readOnly?: boolean } = {}): BrainTool[] {
+export function assetTools(service: Assets, origin: AssetToolOrigin = {}, options: { readonly readOnly?: boolean; readonly canCurate?: boolean } = {}): BrainTool[] {
   const readOnly = options.readOnly === true
   const find: BrainTool = {
     name: 'asset',
@@ -59,6 +59,7 @@ export function assetTools(service: Assets, origin: AssetToolOrigin = {}, option
             ({ id, title, relativePath, absolutePath, zone, kind, status, inLibrary, bytes, updatedAt })),
         } as unknown as JsonValue
       }
+      if (options.canCurate === false) throw new ValidationError({ message: '整理已有交付物需要用户指示。' })
       return curate(service, action.action, action.assetId) as unknown as JsonValue
     },
   }

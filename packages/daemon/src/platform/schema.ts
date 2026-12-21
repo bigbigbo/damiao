@@ -1069,14 +1069,8 @@ export const rollbackV19ToV18Sql = `
 `
 export const proactiveFeedWindowMs = 48 * 60 * 60 * 1000
 
-export const migrateV24ToV25Sql = `
-  ALTER TABLE ambient_fragments ADD COLUMN expires_at TEXT;
-  ALTER TABLE ambient_fragments ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0, 1));
-  ALTER TABLE ambient_fragments ADD COLUMN sensor_id TEXT;
-  ALTER TABLE ambient_fragments ADD COLUMN connector_id TEXT;
-  ALTER TABLE world_facts ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
-
-  CREATE TABLE todos (
+function todoTableSql(table: string, legacy = false) {
+  return `CREATE TABLE ${table} (
     id TEXT PRIMARY KEY, legacy_ref TEXT UNIQUE, title TEXT NOT NULL CHECK (length(trim(title)) > 0),
     subject TEXT NOT NULL, intent_key TEXT NOT NULL, material_key TEXT NOT NULL,
     origin TEXT NOT NULL CHECK (origin IN ('explicit', 'inferred')),
@@ -1089,12 +1083,26 @@ export const migrateV24ToV25Sql = `
     evidence_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_json)),
     closed_at TEXT, close_reason TEXT, undo_until TEXT,
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    CHECK ((state = 'open') = (closed_at IS NULL))${legacy ? `,
     CHECK (origin = 'inferred' OR fade_at IS NULL),
-    CHECK ((state = 'open') = (closed_at IS NULL)),
-    CHECK (state <> 'faded' OR (origin = 'inferred' AND report_required = 0))
-  );
+    CHECK (state <> 'faded' OR (origin = 'inferred' AND report_required = 0))` : ''}
+  );`
+}
+
+const todoIndexesSql = `
   CREATE UNIQUE INDEX todo_one_open ON todos(subject, intent_key) WHERE state = 'open';
   CREATE INDEX todo_review ON todos(state, snoozed_until, fade_at, due_at);
+`
+
+export const migrateV24ToV25Sql = `
+  ALTER TABLE ambient_fragments ADD COLUMN expires_at TEXT;
+  ALTER TABLE ambient_fragments ADD COLUMN baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0, 1));
+  ALTER TABLE ambient_fragments ADD COLUMN sensor_id TEXT;
+  ALTER TABLE ambient_fragments ADD COLUMN connector_id TEXT;
+  ALTER TABLE world_facts ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+
+  ${todoTableSql('todos', true)}
+  ${todoIndexesSql}
 
   CREATE TABLE focus (
     id TEXT PRIMARY KEY, todo_id TEXT REFERENCES todos(id) ON DELETE SET NULL,
@@ -1145,4 +1153,19 @@ export const migrateV24ToV25Sql = `
     day_key TEXT PRIMARY KEY,
     tokens INTEGER NOT NULL DEFAULT 0 CHECK (tokens >= 0)
   );
+`
+
+export const migrateV25ToV26Sql = `
+  ${todoTableSql('todos_v26')}
+  INSERT INTO todos_v26 SELECT * FROM todos;
+  DROP TABLE todos;
+  ALTER TABLE todos_v26 RENAME TO todos;
+  ${todoIndexesSql}
+  ALTER TABLE proactive_checkpoint ADD COLUMN briefing_notes TEXT;
+`
+
+export const migrateV26ToV27Sql = `
+  ALTER TABLE decision_runs ADD COLUMN effective_tokens INTEGER NOT NULL DEFAULT 0 CHECK (effective_tokens >= 0);
+  -- Older runs did not keep the cache breakdown. Retain their previous budget charge.
+  UPDATE decision_runs SET effective_tokens = MAX(0, input_tokens + output_tokens);
 `

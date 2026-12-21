@@ -1,7 +1,7 @@
 import type { Bootstrap, ProactiveFeed, ProactiveState, ThreadId } from '@damiao/contracts'
 import { Activity, AppWindow, ChevronDown, ListTodo, Loader2, type LucideIcon } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { useProactiveFeeds, useProactiveState, useUndoProactiveCompletion } from '../queries/hooks.js'
+import { useProactiveFeeds, useProactiveState, useReopenProactiveTodo } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatShortTime, isWhitelistedBriefingEvent, presentBriefingItem } from '../services/payloads.js'
 import { Badge } from './ui/badge.js'
@@ -120,8 +120,8 @@ function StateSection({ title, icon: Icon, count, children }: { title: string; i
   )
 }
 
-function TodoList({ todos, onUndo, busy }: { todos: ProactiveState['todos'];
-  onUndo?: (todo: ProactiveState['todos'][number]) => void; busy?: boolean }) {
+function TodoList({ todos, onReopen, busy }: { todos: ProactiveState['todos'];
+  onReopen?: (todo: ProactiveState['todos'][number], undoVerified: boolean) => void; busy?: boolean }) {
   return (
     <ul className="divide-y divide-[var(--damiao-border-hairline)]">
       {todos.map((todo) => (
@@ -133,8 +133,11 @@ function TodoList({ todos, onUndo, busy }: { todos: ProactiveState['todos'];
             {todo.state !== 'open' ? <Badge variant="outline">{todoStates[todo.state]}</Badge> : null}
             {todo.state === 'open' && todo.dueAt ? <time className={muted} dateTime={todo.dueAt}>截止 {datedTime.format(new Date(todo.dueAt))}</time> : null}
           </div>
-          {onUndo && todo.state === 'done' && todo.closeReason === 'verified' && todo.undoUntil && Date.parse(todo.undoUntil) > Date.now() ? (
-            <Button size="xs" variant="outline" disabled={busy} onClick={() => onUndo(todo)}>撤销自动结案</Button>
+          {todo.reviewNote ? <p className={cn(muted, 'wrap-anywhere')}>核查：{todo.reviewNote}</p> : null}
+          {onReopen && (todo.state === 'faded' || todo.state === 'done' && todo.closeReason === 'reviewed') ? (
+            <Button size="xs" variant="outline" disabled={busy} onClick={() => onReopen(todo, false)}>重新打开</Button>
+          ) : onReopen && todo.state === 'done' && todo.closeReason === 'verified' && todo.undoUntil && Date.parse(todo.undoUntil) > Date.now() ? (
+            <Button size="xs" variant="outline" disabled={busy} onClick={() => onReopen(todo, true)}>撤销自动结案</Button>
           ) : null}
         </li>
       ))}
@@ -190,7 +193,7 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
   const [now, setNow] = useState(Date.now)
   const historyId = useId()
   const state = useProactiveState(api, queriesEnabled)
-  const undo = useUndoProactiveCompletion(api)
+  const reopen = useReopenProactiveTodo(api)
   const feeds = useProactiveFeeds(api, queriesEnabled)
   const data = queriesEnabled ? state.data : undefined
   const focus = data?.focus
@@ -309,8 +312,8 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
                         <ChevronDown className={cn('size-3.5', historyOpen && 'rotate-180')} aria-hidden="true" />
                       </Button>
                       <div id={historyId} hidden={!historyOpen}>
-                        {historyOpen ? <TodoList todos={historicalTodos} onUndo={(todo) => undo.mutate(todo)} busy={undo.isPending} /> : null}
-                        {undo.isError ? <p role="alert" className={muted}>未能撤销自动结案，请刷新后重试。</p> : null}
+                        {historyOpen ? <TodoList todos={historicalTodos} onReopen={(todo, undoVerified) => reopen.mutate({ todo, undoVerified })} busy={reopen.isPending} /> : null}
+                        {reopen.isError ? <p role="alert" className={muted}>{reopen.variables?.undoVerified ? '未能撤销自动结案' : '未能重新打开待办'}，请刷新后重试。</p> : null}
                       </div>
                     </div>
                   ) : null}

@@ -6,7 +6,9 @@ import { ProactiveFeedQuery, UpdateProactivePreferences, UpdateProactiveTodo, Wo
 test('proactive commands reject retired actions, invalid windows, missing versions and extraneous fields', () => {
   const strict = { onExcessProperty: 'error' } as const
   assert.throws(() => Schema.decodeUnknownSync(UpdateProactiveTodo, strict)({ state: 'done' }))
-  assert.throws(() => Schema.decodeUnknownSync(UpdateProactiveTodo, strict)({ state: 'faded', version: 1 }))
+  assert.deepEqual(Schema.decodeUnknownSync(UpdateProactiveTodo, strict)({ state: 'faded', version: 1, reviewNote: 'No longer relevant' }),
+    { state: 'faded', version: 1, reviewNote: 'No longer relevant' })
+  assert.throws(() => Schema.decodeUnknownSync(UpdateProactiveTodo, strict)({ state: 'faded', version: 1, reviewNote: ' ' }))
   assert.throws(() => Schema.decodeUnknownSync(UpdateProactivePreferences, strict)({ windowHours: 73 }))
   assert.throws(() => Schema.decodeUnknownSync(UpdateProactivePreferences, strict)({ enabled: true, ring: true }))
   assert.deepEqual(Schema.decodeUnknownSync(UpdateProactivePreferences, strict)({ excludedSources: ['private'] }), { excludedSources: ['private'] })

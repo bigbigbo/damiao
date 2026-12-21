@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { PiInference, prepareProactiveModel } from '../contexts/brain/infra.js'
+import { PiInference } from '../contexts/brain/infra.js'
 import { defaultSoul, readSoul } from '../contexts/brain/soul.js'
 import { stripHerdrCallerContext } from '../platform/herdr-gateway.js'
 import { scaffoldAgentHomeLayout } from './agent-home.js'
@@ -14,7 +14,7 @@ await scaffoldAgentHomeLayout(stateDir)
 const daemon = await startDaemon({
   inference: PiInference,
   connectors: { autoPoll: true },
-  proactiveWorker: { prepareMain: prepareProactiveModel },
+  proactiveWorker: {},
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

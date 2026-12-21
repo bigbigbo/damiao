@@ -21,12 +21,13 @@ test('Proactive, Brain and platform stay independent from provider presets and r
   }
 })
 
-test('only the Proactive speech outlet can post or notify, and retired modules are gone', async () => {
+test('only the Proactive delivery outlet can post or notify, and retired modules are gone', async () => {
   const touching = []
   for (const file of await tsFiles(join(source, 'contexts', 'proactive'))) {
     if (/\b(?:postAssistantMessage|notifyDesktop)\b/.test(await read(file))) touching.push(file)
   }
-  assert.deepEqual(touching, [join(source, 'contexts', 'proactive', 'speech.ts')])
+  assert.deepEqual(touching, [join(source, 'contexts', 'proactive', 'delivery.ts')])
+  assert.ok(!(await readdir(join(source, 'contexts', 'proactive'))).some((name) => /^(?:speech|decision-(?:native|validation|credentials))\.ts$/.test(name)))
   assert.deepEqual(await tsFiles(join(source, 'contexts', 'attention')).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error
     return []

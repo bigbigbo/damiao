@@ -8,9 +8,9 @@ export async function readBackgroundTokenCap(directory: string) {
     readLegacyConfig(directory, 'proactivity-config.json'),
     readLegacyConfig(directory, 'attention-config.json'),
   ])
-  const limit = (value: unknown, fallback: number) =>
-    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback
-  return Math.min(limit(background.dailyTokenBudget, 50_000), limit(oldAttention.dailyTokenCap, 1_000_000))
+  const limit = (value: unknown) =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  return limit(background.dailyTokenBudget) ?? limit(oldAttention.dailyTokenCap) ?? 2_000_000
 }
 
 function dayKey(now: Date) {

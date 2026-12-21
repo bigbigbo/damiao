@@ -4,8 +4,9 @@ import { ProactivePreferences, type UpdateProactivePreferences } from '@damiao/c
 import { Schema } from 'effect'
 import type { Connection } from '../../platform/sqlite-store.js'
 
+export const defaultProactiveUsdCap = 10
 export const defaultPreferences: ProactivePreferences = {
-  enabled: true, muted: false, engine: 'auto', dailyUsdCap: 0.25, windowHours: 48, dailyMessages: 3,
+  enabled: true, muted: false, engine: 'main', dailyUsdCap: defaultProactiveUsdCap, windowHours: 48, dailyMessages: 3,
   excludedSources: [], rules: [],
 }
 const decode = Schema.decodeUnknownSync(ProactivePreferences)
@@ -45,7 +46,8 @@ export function initializePreferences(db: Connection, legacy: Record<string, unk
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(value, fallback) : fallback
   save(db, {
     ...defaultPreferences,
-    dailyUsdCap: limit(legacy.judgeDailyCostCapUsd, defaultPreferences.dailyUsdCap),
+    dailyUsdCap: legacy.judgeDailyCostCapUsd === 0.25 ? defaultPreferences.dailyUsdCap
+      : limit(legacy.judgeDailyCostCapUsd, defaultPreferences.dailyUsdCap),
     dailyMessages: Math.floor(limit(legacy.dailyQuota, defaultPreferences.dailyMessages)),
     excludedSources: pinned.filter(({ key, kept }) => /^source:(sensor|sender):/.test(key) && kept !== 'true')
       .map(({ key }) => key.slice(7)),

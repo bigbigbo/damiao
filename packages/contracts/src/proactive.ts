@@ -16,6 +16,7 @@ export const ProactiveTodo = Schema.Struct({
   reportRequired: Schema.Boolean, needsReconfirmation: Schema.optionalKey(Schema.Boolean),
   dueAt: timeOrNull, snoozedUntil: timeOrNull, fadeAt: timeOrNull,
   closedAt: timeOrNull, closeReason: Schema.NullOr(Schema.String), version,
+  reviewNote: optional(text(2000)),
   undoUntil: optional(timeOrNull),
   createdAt: Timestamp, updatedAt: Timestamp,
 })
@@ -26,7 +27,7 @@ export const CreateProactiveTodo = Schema.Struct({
 })
 export const UpdateProactiveTodo = Schema.Struct({
   version, title: optional(text(300)), owner: optional(TodoOwner), dueAt: optional(timeOrNull),
-  state: optional(Schema.Literals(['open', 'done', 'dismissed'])), snoozedUntil: optional(timeOrNull),
+  state: optional(TodoState), snoozedUntil: optional(timeOrNull), reviewNote: optional(text(2000)),
   claim: optional(Schema.Boolean), undoVerified: optional(Schema.Boolean),
 })
 
