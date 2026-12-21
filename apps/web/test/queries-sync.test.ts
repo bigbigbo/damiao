@@ -13,7 +13,7 @@ import {
   type Thread,
   type ThreadPage,
 } from '@damiao/contracts'
-import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
+import { notifyManager, QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
 import { queryKeys, type WorkspaceMetaSnapshot } from '../src/queries/keys.js'
 import {
   appendMainMessage,
@@ -36,7 +36,14 @@ test('a late HTTP refetch or bootstrap cannot overwrite the thread version proje
   const { useThreadMessages, useThreads } = await import('../src/queries/hooks.js')
   const root = createRoot(window.document.getElementById('root')!)
   const client = new QueryClient()
-  t.after(async () => { await act(() => root.unmount()); client.clear(); restore() })
+  t.after(async () => {
+    await client.cancelQueries()
+    // Flush query notifications before removing the jsdom window.
+    await act(() => new Promise<void>((resolve) => notifyManager.schedule(resolve)))
+    await act(() => root.unmount())
+    client.clear()
+    restore()
+  })
 
   const id = ThreadId.make('thread-race')
   const message = makeMessage(2, id)

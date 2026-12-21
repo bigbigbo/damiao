@@ -10,6 +10,7 @@ let threadFetch = -1
 let timelineFetch = -1
 let latestTimelineFetch = false
 let detailVersion = 1
+let detailInvalidated = false
 let sidebarVersion = 1
 let messages: number[] = []
 
@@ -46,8 +47,21 @@ export function applyBootstrap() {
   // apps/web/src/queries/sync.ts:95-99,184-221: replace list membership, preserving
   // a newer version of the same thread already committed by an HTTP fetch.
   sidebarVersion = newer(sidebarVersion, versionAt(bootstrap))
+  // sync.ts:216-218 also invalidates the active detail query. Only retain
+  // invalidations where the new cursor skips a thread version not yet cached.
+  if (detailVersion < versionAt(bootstrap)) detailInvalidated = true
   bootstrap = -1
   connection = 'opening'
+}
+
+// apps/web/src/queries/hooks.ts:477-497: the active query refetches separately
+// from bootstrap. The skipped version is the maximum in this bound, so the
+// read and response cannot disagree about the version.
+/** @fair */
+export function refetchInvalidatedDetail() {
+  if (!detailInvalidated || connection === 'needsToken') return
+  detailVersion = newer(detailVersion, versionAt(head))
+  detailInvalidated = false
 }
 
 // apps/web/src/machines/connectionMachine.ts:256-295: only an accepted stream can
@@ -176,7 +190,7 @@ export const monotoneThreadVersion = (before: { detailVersion: number; sidebarVe
   detailVersion >= before.detailVersion && sidebarVersion >= before.sidebarVersion
 
 const caughtUp = () => connection === 'streaming' && cursor === head && messages.length === messagesAt(head).length &&
-  sidebarVersion === versionAt(head)
+  sidebarVersion === versionAt(head) && detailVersion === versionAt(head)
 
 /** @eventually */
 export const catchesUpAfterRecovery = () => head === 3 && caughtUp()

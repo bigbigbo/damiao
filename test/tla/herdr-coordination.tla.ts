@@ -13,12 +13,19 @@ let followUpSent = false
 let answered = false
 let reply: 'none' | 'pending' | 'sent' = 'none'
 
-// apps/daemon/src/contexts/brain/herdr-observer.ts:117-121,131-167;
-// herdr-session.ts:80-106. A closed pane keeps its question link until resolution.
+// apps/daemon/src/contexts/brain/herdr-observer.ts:131-167.
 /** @fair */
-export function observeWorker(next: 'needs_input' | 'completed' | 'exited') {
-  if (session !== 'active' || (worker !== 'working' && next !== 'exited') || worker === 'exited') return
+export function observeWorker(next: 'needs_input' | 'completed') {
+  if (session !== 'active' || worker !== 'working') return
   worker = next
+  queued = true
+}
+
+// apps/daemon/src/contexts/brain/herdr-observer.ts:117-121; herdr-session.ts:102-106.
+// Pane loss is optional; observing it queues an exit without clearing a question.
+export function paneExit() {
+  if (session !== 'active' || worker === 'exited') return
+  worker = 'exited'
   queued = true
 }
 
