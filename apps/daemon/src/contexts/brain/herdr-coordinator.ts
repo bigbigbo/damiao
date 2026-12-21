@@ -574,7 +574,8 @@ export function herdrReplyTool(options: Pick<CoordinatorOptions, 'gateway' | 'st
           if (!options.isAccepting() || !row?.questionMessageId || row.threadId !== options.threadId
             || (row.control !== 'drive' && row.state !== 'exited')) return
           if (!db.prepare(`SELECT 1 FROM messages u JOIN messages q ON q.id = ? WHERE u.id = ?
-            AND u.role = 'user' AND u.thread_id IS q.thread_id AND u.seq > q.seq`).get(row.questionMessageId, options.messageId)) return
+            AND u.role = 'user' AND u.thread_id IS ? AND u.thread_id IS q.thread_id AND u.seq > q.seq`)
+            .get(row.questionMessageId, options.messageId, options.threadId)) return
           const session = activeHerdrSession(db, row.sessionId!)
           if (session && row.state === 'exited') return clearHerdrQuestion(db, row, options.messageId) && 'acknowledged' as const
           return session && { row, session }

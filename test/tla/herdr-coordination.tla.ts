@@ -1,11 +1,12 @@
-// One active session and one worker. Booleans abstract the queued event batch
+// One active session, one tracked worker, and one sibling's temporary parking link. Booleans abstract the queued event batch
 // and its epoch fence; bound follow-up prompts, session continuations, and worker replies to one each.
 let session: 'active' | 'delivered' | 'stopped' = 'active'
 let worker: 'working' | 'needs_input' | 'completed' | 'exited' = 'working'
 let turn: 'idle' | 'inference' | 'prompt_ready' | 'prompt_sent' = 'idle'
 let currentLease = false
 let queued = false
-let parked: 'none' | 'worker' | 'session' | 'legacy' = 'none'
+let parked: 'none' | 'worker' | 'session' | 'legacy' | 'legacy_pause' = 'none'
+let siblingParked = false
 let paused = false
 let failures = 0
 let finalReports = 0
@@ -19,7 +20,7 @@ let reply: 'none' | 'pending' | 'sent' = 'none'
 export function observeWorker(next: 'needs_input' | 'completed') {
   if (session !== 'active' || worker !== 'working') return
   worker = next
-  if (parked === 'legacy') parked = next === 'completed' ? 'none' : 'worker'
+  if (parked === 'legacy') parked = next === 'completed' ? 'none' : 'legacy_pause'
   queued = true
 }
 
@@ -34,8 +35,8 @@ export function observeSettledLegacyWorker() {
 // Pane loss is optional; observing it queues an exit without clearing a genuine question.
 export function paneExit() {
   if (session !== 'active' || worker === 'exited') return
-  // An old worker-scoped link is indistinguishable from a genuine question unless already settled.
-  if (parked === 'legacy') parked = worker === 'completed' ? 'none' : 'worker'
+  // Preserve the last legacy pause link as a worker question unless already settled.
+  if (parked === 'legacy') parked = worker === 'completed' ? 'none' : 'legacy_pause'
   worker = 'exited'
   queued = true
 }
@@ -83,19 +84,25 @@ export function askUser() {
 // previously persisted last-turn escalations, mislabeled as worker questions.
 export function pauseForDecision(legacy: boolean) {
   if (!currentLease || turn !== 'inference' || continued) return
-  if (legacy && (parked !== 'none' || (worker !== 'working' && worker !== 'completed'))) return
-  if (legacy) parked = 'legacy'
+  if (legacy) {
+    if (parked !== 'none' || worker === 'exited') return
+    if (worker === 'needs_input') {
+      parked = 'legacy_pause'
+      siblingParked = true
+    } else parked = 'legacy'
+  }
   paused = true
   finishTurn()
 }
 
 // apps/daemon/src/contexts/brain/herdr-coordinator.ts:311-331,77-86:
 // an unsettled/failed turn keeps events queued; the fourth failure parks the session.
-export function failTurn() {
+export function failTurn(siblingBlocked: boolean) {
   if (!currentLease || turn === 'idle') return
   failures += 1
   if (failures === 4) {
     paused = true
+    siblingParked = siblingBlocked
     if (parked === 'none' && worker === 'needs_input') parked = 'session'
   }
   turn = 'idle'
@@ -109,8 +116,8 @@ function finishTurn() {
   currentLease = false
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:551-630;
-// herdr-session.ts:105-152. Reserve, fence gateway dispatch, then commit the
+// apps/daemon/src/contexts/brain/herdr-coordinator.ts:554-631;
+// herdr-session.ts:106-157. Reserve, fence gateway dispatch, then commit the
 // confirmed reply, which invalidates an in-flight turn by changing the epoch.
 export function beginReply() {
   if (session === 'active' && parked !== 'none' && !answered && reply === 'none' && worker !== 'exited') reply = 'pending'
@@ -125,16 +132,20 @@ export function dispatchReply() {
 export function commitReply() {
   if (session !== 'active' || parked === 'none' || reply !== 'sent') return
   if (worker !== 'exited') worker = 'working'
-  answered = true
-  parked = 'none'
-  resume()
+  finishWorkerReply()
 }
 
 export function acknowledgeExited() {
   if (session !== 'active' || parked === 'none' || worker !== 'exited' || answered) return
+  finishWorkerReply()
+}
+
+function finishWorkerReply() {
+  const answersPause = paused && (parked === 'session' || parked === 'legacy' || parked === 'legacy_pause')
   answered = true
   parked = 'none'
-  resume()
+  if (answersPause) clearSessionPause()
+  invalidateTurnForReply()
 }
 
 /** @fair */
@@ -153,15 +164,22 @@ export function answerInTerminal() {
   queued = true
 }
 
+// apps/daemon/src/contexts/brain/herdr-session.ts:122-157.
 export function continueSession() {
   if (session !== 'active' || !paused || continued) return
   continued = true
-  resume()
+  clearSessionPause()
+  invalidateTurnForReply()
 }
 
-function resume() {
+function clearSessionPause() {
   if (parked === 'session' || parked === 'legacy') parked = 'none'
+  if (parked === 'legacy_pause') parked = 'worker'
+  siblingParked = false
   paused = false
+}
+
+function invalidateTurnForReply() {
   failures = 0
   currentLease = false
   reply = 'none'
@@ -172,7 +190,7 @@ function resume() {
 // recheck, final chat message and close are in the same store transaction.
 /** @fair */
 export function deliverFinal() {
-  if (!currentLease || turn !== 'inference' || (worker !== 'completed' && worker !== 'exited') || parked !== 'none') return
+  if (!currentLease || turn !== 'inference' || (worker !== 'completed' && worker !== 'exited') || parked !== 'none' || siblingParked) return
   finalReports += 1
   session = 'delivered'
   finishTurn()
@@ -199,9 +217,10 @@ export function finishRefusedPrompt() {
 
 export const oneFinalReport = () =>
   finalReports <= 1 && (session === 'delivered') === (finalReports === 1) &&
-  (session !== 'delivered' || parked === 'none')
+  (session !== 'delivered' || (parked === 'none' && !siblingParked))
 export const breakerPauses = () => failures < 4 || (paused && turn === 'idle' && !currentLease)
-export const noStaleParkingAfterResume = () => session !== 'active' || paused || (parked !== 'session' && parked !== 'legacy')
+export const noStaleParkingAfterResume = () =>
+  session !== 'active' || paused || (parked !== 'session' && parked !== 'legacy' && !siblingParked)
 
 /** @always */
 export const noPromptAfterStop = (before: { session: string; followUpSent: boolean; reply: string }) =>
@@ -209,7 +228,12 @@ export const noPromptAfterStop = (before: { session: string; followUpSent: boole
 
 /** @always */
 export const keepParkedQuestion = (before: { parked: string; answered: boolean }) =>
-  before.parked !== 'worker' || parked === 'worker' || session === 'stopped' || answered !== before.answered
+  (before.parked !== 'worker' && before.parked !== 'legacy_pause') ||
+  parked === 'worker' || parked === 'legacy_pause' || session === 'stopped' || answered !== before.answered
+
+/** @always */
+export const independentReplyKeepsPause = (before: { paused: boolean; parked: string; answered: boolean }) =>
+  !before.paused || before.parked !== 'worker' || before.answered === answered || paused
 
 const terminalOrWaitingForUser = () => session !== 'active' || paused || parked !== 'none'
 

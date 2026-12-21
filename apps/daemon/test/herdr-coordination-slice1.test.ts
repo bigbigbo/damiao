@@ -1081,6 +1081,116 @@ test('a session decision targeting working and completed workers pauses without 
   assert.deepEqual(r.inputs, [])
 })
 
+test('answering or acknowledging a worker question leaves a later independent session decision paused', async (t) => {
+  for (const exited of [false, true]) await t.test(exited ? 'exited worker' : 'live worker', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'] })
+    const r = await rig(t)
+    await anotherWorker(r, 'settled', 'completed')
+    await r.enqueue()
+    await r.coordinator((request) => r.apply(request, 'escalate_to_user', { workers: ['worker'], message: '请选择工位方案。' })).run('session')
+    assert.ok((await r.row()).questionMessageId)
+    if (exited) {
+      r.agents.delete(r.live.paneId)
+      const observer = new HerdrObserver(r.store, r.gateway, () => true)
+      await observer.observe([await r.row()], [...r.agents.values()], new Set([r.live.paneId]), Date.now() - 2000)
+    }
+    await r.write(({ db }) => recordHerdrEvent(db, getSessionWorker(db, 'settled')!, 'completed', 'session-decision', {}, Date.now() - 2000))
+    await r.coordinator((request) => r.apply(request, 'escalate_to_user', { workers: [], message: '请另外确认是否继续整个会话。' }))
+      .run('session')
+    const paused = await r.read((db) => activeHerdrSession(db, 'session')!)
+    assert.equal(paused.needsAttention, 1)
+
+    const wake = Date.now() + 60_000
+    await r.write(({ db }) => db.prepare('UPDATE herdr_sessions SET wake_at = ?').run(wake))
+    const answer = await r.write((tx) => postUserMessage(tx, '选择第一个方案。'))
+    assert.deepEqual(await herdrReplyTool({ ...r, messageId: answer.id, threadId: null, isAccepting: () => true, wake() {} })
+      .execute({ worker: 'worker', keys: ['Enter'] }), { status: exited ? 'acknowledged' : 'sent' })
+    const after = await r.read((db) => activeHerdrSession(db, 'session')!)
+    assert.equal(after.needsAttention, 1)
+    assert.equal(after.epoch, paused.epoch + 1)
+    assert.equal(await wakeAt(r), wake)
+    assert.equal((await r.row()).questionMessageId, null)
+    assert.equal((await r.events()).at(-1)?.dedupe_key, `worker:user_reply:${answer.id}`)
+    assert.deepEqual(r.inputs, exited ? [] : [{ keys: ['Enter'] }])
+
+    const confirm = await r.write((tx) => postUserMessage(tx, '继续整个会话。'))
+    assert.deepEqual(await herdrReplyTool({ ...r, messageId: confirm.id, threadId: null, isAccepting: () => true, wake() {} })
+      .execute({ sessionId: 'session', continue: true }), { status: 'resumed' })
+  })
+})
+
+test('recovering from four failures rearms failure-notice workers without clearing independent questions', async (t) => {
+  for (const viaWorker of [false, true]) await t.test(viaWorker ? 'reply to the failure notice through a worker' : 'continue the session', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'] })
+    const r = await rig(t)
+    const sibling = await anotherWorker(r, 'sibling', 'working')
+    const independent = await anotherWorker(r, 'independent', 'working')
+    sibling.status = independent.status = 'blocked'
+    await r.write(({ db }) => db.exec("UPDATE herdr_workers SET state = 'needs_input'"))
+    await r.enqueue()
+    await r.coordinator((request) => r.apply(request, 'escalate_to_user', { workers: ['independent'], message: '请回答另一个工位。' }))
+      .run('session')
+    const worker = (id: string) => r.read((db) => getSessionWorker(db, id)!)
+    const genuineQuestion = (await worker('independent')).questionMessageId
+    assert.ok(genuineQuestion)
+    await r.write(({ db }) => {
+      db.exec("UPDATE herdr_workers SET auto_streak = 3, same_block_count = 2, block_hash = 'old' WHERE id <> 'independent'")
+      recordHerdrEvent(db, getSessionWorker(db, 'sibling')!, 'needs_input', 'blocked-again', {}, Date.now() - 2000)
+    })
+    let attempts = 0
+    const coordinator = r.coordinator(async () => { attempts++; throw new Error('fixture inference outage') })
+    for (let attempt = 0; attempt < 4; attempt++) {
+      t.mock.timers.setTime(Math.max(Date.now(), await wakeAt(r)))
+      await coordinator.run('session')
+    }
+    assert.equal(attempts, 4)
+    const paused = await r.read((db) => activeHerdrSession(db, 'session')!)
+    assert.equal(paused.needsAttention, 1)
+    const notice = (await worker('worker')).questionMessageId
+    assert.ok(notice)
+    assert.equal((await worker('sibling')).questionMessageId, notice)
+    assert.equal(await r.read((db) => db.prepare("SELECT json_extract(refs_json, '$[0].scope') FROM messages WHERE id = ?").pluck().get(notice)), 'session')
+
+    const answer = await r.write((tx) => postUserMessage(tx, '继续。'))
+    const tool = herdrReplyTool({ ...r, messageId: answer.id, threadId: null, isAccepting: () => true, wake() {} })
+    assert.deepEqual(await tool.execute(viaWorker ? { worker: 'worker', keys: ['Enter'] } : { sessionId: 'session', continue: true }),
+      { status: viaWorker ? 'sent' : 'resumed' })
+    const resumed = await r.read((db) => activeHerdrSession(db, 'session')!)
+    assert.equal(resumed.needsAttention, 0)
+    assert.equal(resumed.epoch, paused.epoch + 1)
+    for (const id of ['worker', 'sibling']) {
+      const row = await worker(id)
+      assert.deepEqual([row.questionMessageId, row.autoStreak, row.sameBlockCount, row.blockHash], [null, 0, 0, null])
+    }
+    assert.deepEqual((await r.events()).filter(({ dedupe_key }) => dedupe_key.endsWith(`:needs_input:resume:${answer.id}`))
+      .map(({ dedupe_key }) => dedupe_key).sort(), (viaWorker ? ['sibling'] : ['sibling', 'worker']).map((id) => `${id}:needs_input:resume:${answer.id}`))
+    assert.equal((await worker('independent')).questionMessageId, genuineQuestion)
+    assert.deepEqual(r.inputs, viaWorker ? [{ keys: ['Enter'] }] : [])
+  })
+})
+
+test('a worker reply to a legacy pause clears the settled sibling link and unblocks final delivery', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const r = await rig(t)
+  await anotherWorker(r, 'settled', 'completed')
+  await r.write((tx) => {
+    const question = postAssistantMessage(tx, null, '请确认是否继续。', [
+      { kind: 'herdr_question', scope: 'worker', sessionId: 'session', workerIds: ['worker', 'settled'] },
+    ])
+    tx.db.prepare('UPDATE herdr_workers SET question_message_id = ?').run(question.id)
+    tx.db.exec('UPDATE herdr_sessions SET needs_attention = 1, turn_count = turn_limit')
+  })
+  const answer = await r.write((tx) => postUserMessage(tx, '继续。'))
+  assert.deepEqual(await herdrReplyTool({ ...r, messageId: answer.id, threadId: null, isAccepting: () => true, wake() {} })
+    .execute({ worker: 'worker', keys: ['Enter'] }), { status: 'sent' })
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 0)
+  assert.equal(await r.read((db) => getSessionWorker(db, 'settled')?.questionMessageId), null)
+  await observeCompletion(r)
+  t.mock.timers.setTime(await wakeAt(r))
+  await r.coordinator((request) => r.apply(request, 'deliver_final', { message: '交付完成。' })).run('session')
+  assert.deepEqual(r.synchronized, ['交付完成。'])
+})
+
 test('continuing a legacy pause clears stale links but preserves genuine blocked and exited questions', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] })
   const r = await rig(t)
