@@ -1,0 +1,259 @@
+import { brainPacingNudgePrompt } from '@damiao/prompts'
+import { Effect, Layer, Option } from 'effect'
+import { DaemonConfig } from '../../platform/config.js'
+import { BrainInference, InferenceError, TOKEN_BUDGET_EXHAUSTED_MESSAGE } from './domain.js'
+import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
+import { BrainModelConfigStore } from './model-config.js'
+import { describePiToolStep } from './pi-activity.js'
+import { outputCapEnforceable } from './pi-guards.js'
+import { openPiSession } from './pi-session.js'
+import { watchSessionUsage } from './pi-usage.js'
+import { buildUserPrompt } from './standing-context.js'
+
+/**
+ * `Effect.tryPromise` for a model run. When `awaitAbort` is set (sessions that abort on `signal`), an
+ * interrupted run is awaited until it settles, so the usage it reports on the way out is booked first.
+ */
+export function settleOnInterrupt<A>(awaitAbort: boolean, run: (signal: AbortSignal) => Promise<A>): Effect.Effect<A, InferenceError> {
+  return Effect.callback<A, InferenceError>((resume, signal) => {
+    const settled = run(signal).then(
+      (value) => resume(Effect.succeed(value)),
+      (error) => resume(Effect.fail(inferenceError(error))),
+    )
+    if (awaitAbort) return Effect.promise(() => settled)
+  })
+}
+
+const FOREGROUND_SOFT_TOOL_BUDGET = 10
+
+function isCompactionNoop(message: string): boolean {
+  return message === 'Nothing to compact (session too small)' || message === 'Already compacted'
+}
+
+export const PiInference = Layer.succeed(BrainInference, {
+  prepareConversationSearch: (cwd, signal) => Effect.tryPromise({
+    try: async () => {
+      signal.throwIfAborted()
+      const effective = await new BrainModelConfigStore(cwd).getEffectiveModel(cwd)
+      if (!effective.provider || !effective.modelId) return undefined
+      signal.throwIfAborted()
+      const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+      signal.throwIfAborted()
+      const runtime = await ModelRuntime.create({ signal })
+      signal.throwIfAborted()
+      // A virtual model may route each call to a different provider.
+      const model = runtime.getPhysicalModel(effective.provider, effective.modelId)
+      if (!model || !runtime.hasConfiguredAuth(model.provider)) return undefined
+
+      return (instructions, prompt, signal) => Effect.tryPromise({
+        try: async () => {
+          signal.throwIfAborted()
+          try {
+            const result = await runtime.completeSimple(model, {
+              systemPrompt: instructions,
+              messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+            }, {
+              signal, maxRetries: 0, disableContinuation: true,
+              // Credential resolution may finish after cancellation, before the provider stream starts.
+              transformHeaders: (headers) => { signal.throwIfAborted(); return headers },
+            })
+            if (result.stopReason === 'error' || result.stopReason === 'aborted') {
+              throw new Error(result.errorMessage ?? 'Conversation search inference failed')
+            }
+            return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')
+          } finally {
+            await runtime.settleCredentialWrites()
+          }
+        },
+        catch: inferenceError,
+      })
+    },
+    catch: inferenceError,
+  }),
+  infer: (request) => Effect.acquireUseRelease(
+    Effect.serviceOption(DaemonConfig).pipe(Effect.flatMap((config) => Effect.tryPromise({
+      try: () => openPiSession(request, {
+        configStore: Option.isSome(config) ? new BrainModelConfigStore(config.value.directory) : undefined,
+        stateDir: Option.isSome(config) ? config.value.directory : undefined,
+      }),
+      catch: inferenceError,
+    }))),
+    (session) => settleOnInterrupt(Boolean(request.scheduledQuery) || request.sessionMode === 'ephemeral', async (signal) => {
+        let manualAbortRequested = false
+        let completedToolCalls = 0
+        let pacingNudgeSent = false
+        let outputBytes = 0
+        let outputCapped = false
+        let hasStreamedText = false
+        let lastAssistant: Extract<(typeof session.messages)[number], { role: 'assistant' }> | undefined
+        let text = ''
+        const toolLabels = new Map<string, string>()
+        const toolStepLabels = new Map(request.tools.map(({ name, stepLabel }) => [name, stepLabel]))
+
+        const cleanupControls = request.onSessionReady?.({
+          async steer(text: string) {
+            const trimmed = text.trim()
+            if (!trimmed || !session.isStreaming) return false
+            await session.steer(trimmed)
+            return true
+          },
+          async abort() {
+            manualAbortRequested = true
+            await session.abort()
+          },
+        })
+
+        const unsubscribe = session.subscribe((event) => {
+          if (event.type === 'message_end' && event.message.role === 'assistant') {
+            lastAssistant = event.message
+            text = event.message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('').trim()
+            return
+          }
+          if (event.type === 'agent_start' || event.type === 'turn_start') {
+            request.onActivity?.({ phase: 'thinking' })
+            return
+          }
+          if (event.type === 'message_update') {
+            const msgEvt = event.assistantMessageEvent
+            if (msgEvt.type === 'thinking_start') {
+              request.onActivity?.({ phase: 'thinking' })
+            } else if (msgEvt.type === 'thinking_delta') {
+              request.onActivity?.({ phase: 'thinking', thinkingDelta: msgEvt.delta })
+            } else if (msgEvt.type === 'text_delta') {
+              request.onDelta(msgEvt.delta)
+              if (msgEvt.delta.trim()) hasStreamedText = true
+              outputBytes += Buffer.byteLength(msgEvt.delta)
+              if (request.maxOutputTokens !== undefined && outputBytes > request.maxOutputTokens && !outputCapped) {
+                outputCapped = true
+                void session.abort().catch(() => {})
+              }
+            }
+            return
+          }
+          if (event.type === 'tool_execution_start') {
+            const label = toolStepLabels.get(event.toolName) ?? describePiToolStep(event.toolName, event.args)
+            toolLabels.set(event.toolCallId, label)
+            request.onActivity?.({
+              phase: 'tool',
+              step: { id: event.toolCallId, kind: 'tool', toolName: event.toolName, label, status: 'running' },
+            })
+            return
+          }
+          if (event.type === 'tool_execution_end') {
+            completedToolCalls += 1
+            const label = toolLabels.get(event.toolCallId) ?? toolStepLabels.get(event.toolName) ?? describePiToolStep(event.toolName, undefined)
+            request.onActivity?.({
+              phase: 'thinking',
+              step: {
+                id: event.toolCallId,
+                kind: 'tool',
+                toolName: event.toolName,
+                label,
+                status: event.isError ? 'error' : 'done',
+                ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+              },
+            })
+            if (request.sessionMode !== 'ephemeral' && !pacingNudgeSent && completedToolCalls >= FOREGROUND_SOFT_TOOL_BUDGET) {
+              pacingNudgeSent = true
+              void session.sendCustomMessage(
+                {
+                  customType: 'pacing-nudge',
+                  content: brainPacingNudgePrompt.render({ completedToolCalls }),
+                  display: false,
+                },
+                { deliverAs: 'steer' },
+              ).catch(() => {})
+            }
+            return
+          }
+          if (event.type === 'compaction_start') {
+            request.onActivity?.({
+              phase: 'compacting',
+              step: { id: 'compaction', kind: 'compaction', label: '正在压缩长对话上下文...', status: 'running' },
+            })
+            return
+          }
+          if (event.type === 'compaction_end') {
+            const noOp = event.reason === 'manual' && isCompactionNoop(event.errorMessage?.replace(/^Compaction failed: /, '') ?? '')
+            const failed = Boolean(event.errorMessage) && !noOp
+            request.onActivity?.({
+              phase: 'thinking',
+              step: {
+                id: 'compaction',
+                kind: 'compaction',
+                label: noOp ? '已跳过上下文压缩' : failed ? '上下文压缩失败' : '上下文压缩完成',
+                status: failed ? 'error' : 'done',
+              },
+            })
+          }
+        })
+
+        const abortEphemeral = () => { void session.abort().catch(() => {}) }
+        const interruptibleSession = request.scheduledQuery || request.sessionMode === 'ephemeral'
+        if (interruptibleSession) signal.addEventListener('abort', abortEphemeral, { once: true })
+        const usageWatch = watchSessionUsage(session, request.tokenBudget, request.onUsage, request.costBudgetMicroUsd)
+        const { sessionManager, model } = session
+        let preTurnLeafId: string | null | undefined
+        try {
+          if (interruptibleSession) signal.throwIfAborted()
+          if ((request.tokenBudget ?? Infinity) <= 0 || (request.costBudgetMicroUsd ?? Infinity) <= 0) {
+            throw new InferenceError({ message: TOKEN_BUDGET_EXHAUSTED_MESSAGE })
+          }
+          if (request.maxOutputTokens !== undefined && !outputCapEnforceable(session.model)) {
+            throw new InferenceError({ message: `Model API ${session.model?.api ?? 'unknown'} cannot cap the reply; the request was not sent.` })
+          }
+          request.onActivity?.({ phase: 'thinking' })
+          const prompt = request.coordinationPrompt?.prompt ?? buildUserPrompt(request.context)
+          const compaction = session.settingsManager.getCompactionSettings(model)
+          if (compaction.enabled) {
+            const { shouldCompact } = await import('@earendil-works/pi-coding-agent')
+            signal.throwIfAborted()
+            if (manualAbortRequested) throw new InferenceError({ message: USER_ABORTED_MESSAGE })
+            const usage = session.getContextUsage()
+            // Compact before the checkpoint so the summary survives a failed reply.
+            if (usage && usage.tokens !== null && shouldCompact(usage.tokens, usage.contextWindow, compaction)) {
+              await session.compact().catch((error) => {
+                if (!manualAbortRequested && !(error instanceof Error && isCompactionNoop(error.message))) throw error
+              })
+            }
+          }
+          signal.throwIfAborted()
+          if (manualAbortRequested) throw new InferenceError({ message: USER_ABORTED_MESSAGE })
+          if (sessionManager.isPersisted()) preTurnLeafId = sessionManager.getLeafId()
+          await session.prompt(prompt, { expandPromptTemplates: false })
+          // A committed decision settles the caller's turn independently of the assistant text.
+          if (signal.aborted || session.endedWithDecision()) return text
+          if (usageWatch.exhausted() || outputCapped) {
+            throw new InferenceError({ message: TOKEN_BUDGET_EXHAUSTED_MESSAGE })
+          }
+          if (manualAbortRequested || lastAssistant?.stopReason === 'aborted') {
+            throw new InferenceError({ message: USER_ABORTED_MESSAGE })
+          }
+          if (lastAssistant?.stopReason === 'error') {
+            throw new InferenceError({
+              message: lastAssistant.errorMessage ? `Model error: ${lastAssistant.errorMessage}` : 'Model inference failed.',
+            })
+          }
+          if (!text) throw new InferenceError({ message: 'Inference returned an empty response.' })
+          return text
+        } catch (error) {
+          const keptPartialReply = manualAbortRequested && hasStreamedText && !outputCapped && !usageWatch.exhausted()
+          const keepBranch = signal.aborted || session.endedWithDecision() || keptPartialReply || request.hasCommittedToolOutcome?.()
+          if (!keepBranch && preTurnLeafId !== undefined && sessionManager.getLeafId() !== preTurnLeafId) {
+            if (preTurnLeafId === null) sessionManager.resetLeaf()
+            else sessionManager.branch(preTurnLeafId)
+            // Pi restores the last JSONL entry on reopen; a custom entry pins the branch without entering model context.
+            sessionManager.appendCustomEntry('damiao-turn-rollback')
+          }
+          throw error
+        } finally {
+          if (interruptibleSession) signal.removeEventListener('abort', abortEphemeral)
+          request.onUsage?.(usageWatch.usage())
+          usageWatch.dispose()
+          cleanupControls?.()
+          unsubscribe()
+        }
+      }),
+    (session) => Effect.promise(async () => { await session.dispose() }),
+  ),
+})
