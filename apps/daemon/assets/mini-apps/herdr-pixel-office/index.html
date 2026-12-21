@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herdr 像素办公室</title>
+<style>
+<!-- INLINE_STYLE -->
+</style>
+</head>
+<body>
+<section class="top" aria-label="工位连接与快照">
+  <div class="bar">
+    <div class="status"><span id="connection" role="status">正在连接 Herdr</span><span id="stats" class="stats mono"></span></div>
+    <div class="actions"><time id="clock" class="mono"></time><label><input id="poll" type="checkbox" checked> 自动刷新 · 5 秒</label><button id="refresh" class="button">刷新快照</button></div>
+  </div>
+  <p id="error" role="alert" hidden></p>
+</section>
+<main class="layout">
+  <section class="office" aria-label="办公室工位">
+    <div class="scene">
+      <div class="stage"><canvas id="canvas" width="960" height="600" aria-label="像素办公室。也可以从工位清单选择成员。"></canvas></div>
+      <div class="legend">
+        <span class="working"><i class="dot"></i>工作中（双屏代码滚动）</span><span class="blocked"><i class="dot"></i>阻塞（像素警示）</span><span class="done"><i class="dot"></i>已完成（亮绿灯举手）</span><span><i class="dot"></i>茶水间端咖啡待命</span>
+        <span id="pages" hidden><button id="previous" class="button" aria-label="上一页">上一页</button><span id="page-number" class="mono" aria-live="polite"></span><button id="next" class="button" aria-label="下一页">下一页</button></span>
+      </div>
+    </div>
+    <div class="roster-title">
+      <h2 id="roster-title">在岗成员</h2>
+      <div class="actions" role="group" aria-label="按状态筛选">
+        <button class="button" data-filter="all" aria-pressed="true">全部</button><button class="button" data-filter="working" aria-pressed="false">工作中</button><button class="button" data-filter="blocked" aria-pressed="false">阻塞</button><button class="button" data-filter="idle" aria-pressed="false">空闲</button>
+      </div>
+    </div>
+    <p id="notice" role="status">正在同步 Herdr 工位…</p>
+    <div id="office"></div>
+  </section>
+  <aside id="detail" aria-labelledby="detail-title">
+    <div class="detail-bar bar"><h2 id="detail-title">工位实时检视栏</h2><button id="close" class="button" hidden>切回前台</button></div>
+    <div id="reception" class="detail-body">
+      <div class="identity"><canvas id="cat" class="cat" width="40" height="32" aria-hidden="true"></canvas><div><h2>前台</h2><p id="reception-status" class="stats">前台值守中</p></div></div>
+      <p class="stats">点击像素工位或下方名单，查看项目和近期终端摘要。</p>
+    </div>
+    <div id="worker" class="detail-body" hidden>
+      <h2 id="seat-name"></h2>
+      <p id="project-name"><span>项目</span><strong id="project"></strong></p>
+      <dl id="fields"></dl>
+      <div class="bar"><strong>近期终端摘要</strong><button id="read" class="button">刷新输出</button></div>
+      <pre id="output" class="terminal" tabindex="0" aria-live="polite"></pre>
+    </div>
+  </aside>
+</main>
+<script>
+<!-- INLINE_SCRIPT -->
+</script>
+</body>
+</html>

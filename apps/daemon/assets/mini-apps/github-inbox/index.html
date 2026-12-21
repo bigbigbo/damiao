@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub Inbox</title>
+<style>
+<!-- INLINE_STYLE -->
+</style>
+</head>
+<body>
+<div class="shell" id="shell" data-mobile-pane="list">
+  <header class="topbar">
+    <nav class="tabs" role="group" aria-label="PR 视图">
+      <button class="tab" type="button" data-view="all" aria-pressed="true"><span>全部</span><span class="tab-count" id="count-all">0</span></button>
+      <button class="tab" type="button" data-view="unread" aria-pressed="false"><span>有新回复</span><span class="tab-count" id="count-unread">0</span></button>
+      <button class="tab" type="button" data-view="watched" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>我的关注</span><span class="tab-count" id="count-watched">0</span><span class="tab-dot" id="watched-unread-dot" hidden></span></button>
+      <button class="tab" type="button" data-view="mine" aria-pressed="false"><span>我开的</span><span class="tab-count" id="count-mine">0</span></button>
+      <button class="tab" type="button" data-view="review" aria-pressed="false"><span>待我 Review</span><span class="tab-count" id="count-review">0</span></button>
+    </nav>
+    <div class="toolbar-right">
+      <select class="repo-select" id="repositories" aria-label="按仓库筛选"><option value="">全部仓库</option></select>
+      <div class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input class="search-input" id="search" type="search" aria-label="搜索 PR" placeholder="搜索 PR、仓库或作者">
+      </div>
+      <button class="btn btn-ghost" id="read-all" type="button" disabled title="将所有未读标为已读" aria-label="全部已读">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
+        <span class="btn-label-hide-sm">全部已读</span>
+      </button>
+      <button class="btn btn-primary" id="refresh" type="button" title="同步所有仓库的开放 PR" aria-label="刷新">
+        <svg id="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        <span class="btn-label-hide-sm" id="refresh-label">刷新</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="notice-bar" id="notice-bar" role="alert" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    <span id="notice-text"></span>
+  </div>
+
+  <div class="workspace">
+    <aside class="list-pane" aria-label="PR 列表">
+      <div class="rail-header">
+        <span class="rail-count" id="result-count" aria-live="polite">正在加载…</span>
+        <span class="rail-sync" id="sync-status" role="status"></span>
+      </div>
+      <div class="closed-bar" id="closed-bar" hidden>
+        <span id="closed-text"></span>
+        <button type="button" id="prune-closed">清理</button>
+      </div>
+      <div class="pr-list" id="pr-list" role="listbox" aria-label="Pull Request 列表"></div>
+    </aside>
+
+    <section class="detail-pane" id="detail-pane" aria-label="PR 详情与评论">
+      <div class="mobile-back-bar" id="mobile-back-bar">
+        <button class="mobile-back-btn" id="mobile-back" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+          <span>返回列表</span>
+        </button>
+        <span class="detail-repo" id="mobile-back-ref"></span>
+      </div>
+      <div id="detail-content"></div>
+    </section>
+  </div>
+</div>
+
+<script>
+<!-- INLINE_SCRIPT -->
+</script>
+</body>
+</html>
