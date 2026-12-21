@@ -47,8 +47,13 @@ import {
   projectLatestTimelinePage,
   upsertMessagesChronological,
 } from './conversationProjection.js'
+import {
+  filterArchivedThreads, projectOpenThread, projectOpenThreadTouch, projectThreadRename,
+  projectThreadStatus, projectThreadTouch, selectLatestThread, sortThreads,
+} from './threadProjection.js'
 
 export { flattenTimelinePages, mergeReadReceiptRecords } from './conversationProjection.js'
+export { filterArchivedThreads } from './threadProjection.js'
 
 export function upsertReadReceipts(
   queryClient: QueryClient,
@@ -87,35 +92,14 @@ export function applyBrainModelUpdate(
   }
 }
 
-function sortThreadsByUpdatedAt(threads: ReadonlyArray<Thread>): ReadonlyArray<Thread> {
-  return threads.filter((thread) => thread.status === 'open').sort((left, right) =>
-    right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
-  )
-}
-
-function sortArchivedThreadsByUpdatedAt(threads: ReadonlyArray<Thread>): ReadonlyArray<Thread> {
-  return threads.filter((thread) => thread.status === 'closed').sort((left, right) =>
-    right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
-  )
-}
-
-export function filterArchivedThreads(threads: readonly Thread[], open: readonly Thread[] = []): readonly Thread[] {
-  const openVersions = new Map(open.map(({ id, version }) => [id, version]))
-  return threads.filter(({ id, status, version }) => status === 'closed' && version > (openVersions.get(id) ?? -1))
-}
-
 function applyOpenThreadSnapshot(queryClient: QueryClient, threads: readonly Thread[]) {
-  const open = sortThreadsByUpdatedAt(threads)
+  const open = sortThreads(threads, 'open')
   queryClient.setQueryData<readonly Thread[]>(queryKeys.threads, open)
   queryClient.setQueryData<readonly Thread[]>(queryKeys.archivedThreads, (prev) => prev && filterArchivedThreads(prev, open))
 }
 
 export function upsertThread(queryClient: QueryClient, thread: Thread): void {
-  queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, (prev = []) => {
-    if (prev.some((item) => item.id === thread.id && item.version >= thread.version)) return prev
-    const filtered = prev.filter((item) => item.id !== thread.id)
-    return sortThreadsByUpdatedAt([...filtered, thread])
-  })
+  queryClient.setQueryData<readonly Thread[]>(queryKeys.threads, (prev = []) => projectOpenThread(prev, thread))
 }
 
 /**
@@ -139,8 +123,9 @@ export function applyRenamedThread(
   void queryClient.cancelQueries({ queryKey: key })
   queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(key, (prev) => {
     const [latest, ...older] = prev?.pages ?? []
-    if (!prev || !latest || latest.thread.version > version) return prev
-    return { ...prev, pages: [{ ...latest, thread: { ...latest.thread, title, version } }, ...older] }
+    if (!prev || !latest) return prev
+    const thread = projectThreadRename(latest.thread, title, version)
+    return thread === latest.thread ? prev : { ...prev, pages: [{ ...latest, thread }, ...older] }
   })
 }
 
@@ -148,9 +133,7 @@ export function getCachedThread(queryClient: QueryClient, id: ThreadId): Thread 
   const open = queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.threads)?.find((item) => item.id === id)
   const archived = queryClient.getQueryData<ReadonlyArray<Thread>>(queryKeys.archivedThreads)?.find((item) => item.id === id)
   const detail = queryClient.getQueryData<InfiniteData<ThreadPage>>(queryKeys.thread(id))?.pages[0]?.thread
-  return [open, archived, detail].reduce<Thread | undefined>(
-    (latest, thread) => thread && (!latest || thread.version > latest.version) ? thread : latest, undefined,
-  )
+  return selectLatestThread(open, archived, detail)
 }
 
 function applyThreadStatus(
@@ -162,10 +145,9 @@ function applyThreadStatus(
   committed?: Thread,
 ): void {
   const cached = getCachedThread(queryClient, id)
-  // An HTTP response can arrive after a newer SSE transition (and vice versa).
-  if (cached && cached.version > version && cached.status !== status) return
-  const thread = cached && cached.version > version ? cached
-    : committed ?? (cached && { ...cached, status, version, updatedAt })
+  const projected = projectThreadStatus(cached, status, version, updatedAt, committed)
+  if (!projected) return
+  const { thread } = projected
   const detailKey = queryKeys.thread(id)
   const openKey = queryKeys.threads
   const archivedKey = queryKeys.archivedThreads
@@ -175,9 +157,8 @@ function applyThreadStatus(
   for (const queryKey of [from, to, detailKey]) void queryClient.cancelQueries({ queryKey })
   queryClient.setQueryData<ReadonlyArray<Thread>>(from, (prev) => prev?.filter((item) => item.id !== id))
   if (thread) {
-    const sort = status === 'open' ? sortThreadsByUpdatedAt : sortArchivedThreadsByUpdatedAt
-    queryClient.setQueryData<ReadonlyArray<Thread>>(to, (prev = []) =>
-      sort([...prev.filter((item) => item.id !== id), thread]),
+    queryClient.setQueryData<readonly Thread[]>(to, (prev = []) =>
+      sortThreads([...prev.filter((item) => item.id !== id), thread], status),
     )
     queryClient.setQueryData<InfiniteData<ThreadPage>>(detailKey, (prev) => prev && ({
       ...prev, pages: prev.pages.map((page) => ({ ...page, thread })),
@@ -275,32 +256,17 @@ export function appendThreadMessage(
     message.role === 'user'
       ? message.content.trim().split('\n')[0]?.trim().slice(0, 48) || null
       : null
-  queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, (prev) => {
-    if (!prev) return prev
-    const existing = prev.find((item) => item.id === threadId)
-    if (!existing) return prev
-    const nextThread: Thread = {
-      ...existing,
-      title: existing.title ?? derivedTitle,
-      version: threadVersion !== null ? Math.max(existing.version, threadVersion) : existing.version,
-      updatedAt: message.createdAt,
-    }
-    return sortThreadsByUpdatedAt([...prev.filter((item) => item.id !== threadId), nextThread])
-  })
+  queryClient.setQueryData<readonly Thread[]>(queryKeys.threads, (prev) =>
+    projectOpenThreadTouch(prev, threadId, derivedTitle, threadVersion, message.createdAt),
+  )
   queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(
     queryKeys.thread(threadId),
     (prev) => {
       if (!prev || prev.pages.length === 0) return prev
       const [latestPage, ...olderPages] = prev.pages
-      const nextThread = {
-        ...latestPage!.thread,
-        title: latestPage!.thread.title ?? derivedTitle,
-        version: threadVersion !== null ? Math.max(latestPage!.thread.version, threadVersion) : latestPage!.thread.version,
-        updatedAt: message.createdAt,
-      }
       const nextLatest: ThreadPage = {
         ...latestPage!,
-        thread: nextThread,
+        thread: projectThreadTouch(latestPage!.thread, derivedTitle, threadVersion, message.createdAt),
         messages: upsertMessagesChronological(latestPage!.messages, [message]),
       }
       return { ...prev, pages: [nextLatest, ...olderPages] }
@@ -488,18 +454,10 @@ export async function applySseEvent(
       }
     } else {
       const threadId = summary.threadId
-      queryClient.setQueryData<ReadonlyArray<Thread>>(queryKeys.threads, (prev) => {
-        if (!prev) return prev
-        const existing = prev.find((item) => item.id === threadId)
-        if (!existing) return prev
-        const nextThread: Thread = {
-          ...existing,
-          title: existing.title ?? summary.threadTitle ?? null,
-          version: summary.threadVersion !== null ? Math.max(existing.version, summary.threadVersion) : existing.version,
-          updatedAt: event.createdAt,
-        }
-        return sortThreadsByUpdatedAt([...prev.filter((item) => item.id !== threadId), nextThread])
-      })
+      const { threadVersion, threadTitle } = summary
+      queryClient.setQueryData<readonly Thread[]>(queryKeys.threads, (prev) =>
+        projectOpenThreadTouch(prev, threadId, threadTitle ?? null, threadVersion, event.createdAt),
+      )
       if (summary.threadVersion !== null) {
         queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(
           queryKeys.thread(threadId),
@@ -511,11 +469,7 @@ export async function applySseEvent(
               pages: [
                 {
                   ...first!,
-                  thread: {
-                    ...first!.thread,
-                    title: first!.thread.title ?? summary.threadTitle ?? null,
-                    version: Math.max(first!.thread.version, summary.threadVersion!),
-                  },
+                  thread: projectThreadTouch(first!.thread, threadTitle ?? null, threadVersion),
                 },
                 ...rest,
               ],

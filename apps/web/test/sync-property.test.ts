@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventSeq, Message, MessageId, type AgentEvent, type Bootstrap, type MessagePage } from '@damiao/contracts'
+import { EventSeq, Message, MessageId, Thread, type AgentEvent, type Bootstrap, type MessagePage } from '@damiao/contracts'
 import { assertProperty, schemaArbitrary } from '@damiao/testing'
 import { QueryClient, type InfiniteData } from '@tanstack/react-query'
 import fc from 'fast-check'
@@ -8,6 +8,7 @@ import { projectEventMeta, projectRefreshedMeta } from '../src/queries/activityP
 import { projectLatestTimelinePage, selectConversationPages } from '../src/queries/conversationProjection.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { applyBootstrapSnapshot, applySseEvent, flattenTimelinePages } from '../src/queries/sync.js'
+import { projectThreadStatus, projectThreadTouch } from '../src/queries/threadProjection.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationUnread } from '../src/services/conversationUnread.js'
 import { parseEventSummary } from '../src/services/payloads.js'
@@ -60,6 +61,19 @@ test('replayed SSE and stale bootstrap snapshots cannot regress the live activit
       assert.deepEqual(meta.activeBrainMessages, expected)
       assert.deepEqual(projectRefreshedMeta(meta, bootstrap), meta)
     }
+  }))
+})
+
+test('a stale thread transition cannot overwrite newer lifecycle or rename state', () => {
+  assertProperty(fc.property(schemaArbitrary(Thread), fc.nat(100), fc.nat(100), (thread, cachedVersion, eventVersion) => {
+    const cached = { ...thread, version: cachedVersion }
+    const opposite = cached.status === 'open' ? 'closed' : 'open'
+    const changed = projectThreadStatus(cached, opposite, eventVersion, thread.updatedAt)
+    if (eventVersion < cachedVersion) assert.equal(changed, null)
+    else assert.deepEqual(changed?.thread, { ...cached, status: opposite, version: eventVersion })
+    const touched = projectThreadTouch(cached, 'generated title', eventVersion)
+    assert.equal(touched.version, Math.max(eventVersion, cachedVersion))
+    assert.equal(touched.title, cached.title ?? 'generated title')
   }))
 })
 

@@ -58,17 +58,19 @@ export function projectBrainDelta(prev: Record<string, StreamingDraft>, delta: B
   if (!hasDeltaPayload(delta)) return prev
   const current = prev[delta.messageId]
   const content = `${current?.content ?? ''}${delta.text}`
-  const thinking = delta.thinkingDelta
-    ? `${current?.thinking ?? ''}${delta.thinkingDelta}`.slice(-1_600)
+  const thinking = (delta.thinkingDelta
+    ? `${current?.thinking ?? ''}${delta.thinkingDelta}`
     : current?.thinking
+  )?.slice(-1_600)
   const phase = delta.phase ?? current?.phase
   let steps = current?.steps
   if (delta.step) {
     const step = delta.step
-    const existing = steps ?? []
-    steps = (existing.some(({ id }) => id === step.id)
-      ? existing.map((entry) => entry.id === step.id ? step : entry)
-      : [...existing, step]).slice(-40)
+    const existing = [...(steps ?? [])]
+    const index = existing.findIndex(({ id }) => id === step.id)
+    if (index >= 0) existing[index] = step
+    else existing.push(step)
+    steps = existing.slice(-40)
   }
   return {
     ...prev,
