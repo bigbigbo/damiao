@@ -4,14 +4,15 @@ import { EventSeq, Message, MessageId, Thread, type AgentEvent, type Bootstrap, 
 import { assertProperty, schemaArbitrary } from '@damiao/testing'
 import { QueryClient, type InfiniteData } from '@tanstack/react-query'
 import fc from 'fast-check'
-import { projectEventMeta, projectRefreshedMeta } from '../src/queries/activityProjection.js'
-import { projectLatestTimelinePage, selectConversationPages } from '../src/queries/conversationProjection.js'
+import { projectBrainDelta, projectEventMeta, projectRefreshedMeta } from '../src/queries/activityProjection.js'
+import { projectLatestThreadPage, projectLatestTimelinePage, selectConversationPages } from '../src/queries/conversationProjection.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { applyBootstrapSnapshot, applySseEvent, flattenTimelinePages } from '../src/queries/sync.js'
-import { projectThreadStatus, projectThreadTouch } from '../src/queries/threadProjection.js'
+import { projectThreadRename, projectThreadStatus, projectThreadTouch } from '../src/queries/threadProjection.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationUnread } from '../src/services/conversationUnread.js'
 import { parseEventSummary } from '../src/services/payloads.js'
+import { BrainActivityStepFrame } from '../src/services/sse.js'
 import { formatStaticUnreadTitle, formatUnreadMarqueeText, shiftMarqueeFrame } from '../src/services/titleMarquee.js'
 
 const bootstrap: Bootstrap = {
@@ -47,6 +48,27 @@ test('latest-page projection preserves older pages and selects each anchor once 
   }))
 })
 
+test('a stale latest thread page merges fresh messages without replacing the cached thread', () => {
+  assertProperty(fc.property(
+    schemaArbitrary(Thread), fc.nat(100), fc.integer({ min: 1, max: 100 }), messages,
+    (thread, version, gap, generated) => {
+      const stale = { ...thread, title: 'stale title', version }
+      const current = { ...thread, title: 'current title', version: version + gap }
+      const fresh = generated.map((message) => ({ ...message, threadId: thread.id, seq: EventSeq.make(message.seq + 2) }))
+      const oldest = { ...fresh[0]!, id: MessageId.make('fixture-older'), seq: EventSeq.make(1) }
+      const newestCached = { ...fresh[0]!, id: MessageId.make('fixture-cached'), seq: EventSeq.make(2) }
+      const head = { thread: current, messages: [newestCached], nextBefore: newestCached.seq }
+      const older = { thread: stale, messages: [oldest], nextBefore: null }
+      const cache = { pages: [head, older], pageParams: [undefined, head.nextBefore] }
+      const result = projectLatestThreadPage(cache, { thread: stale, messages: [...fresh].reverse().concat(oldest), nextBefore: null })
+      assert.equal(result.pages[0]?.thread, current)
+      assert.deepEqual(result.pages[0]?.messages, [newestCached, ...fresh])
+      assert.equal(result.pages[0]?.nextBefore, head.nextBefore)
+      assert.equal(result.pages[1], older)
+    },
+  ))
+})
+
 test('replayed SSE and stale bootstrap snapshots cannot regress the live activity cursor', () => {
   assertProperty(fc.property(messages, (generated) => {
     let meta = projectRefreshedMeta(undefined, { ...bootstrap, activeBrainMessages: [] })
@@ -64,16 +86,90 @@ test('replayed SSE and stale bootstrap snapshots cannot regress the live activit
   }))
 })
 
+test('read receipts, failures, and assistant replies each remove only the completed active message', () => {
+  assertProperty(fc.property(messages, fc.nat(), (generated, index) => {
+    const target = generated[index % generated.length]!
+    const unrelated = MessageId.make('fixture-unrelated')
+    const active = [...generated.map(({ id }) => id), unrelated]
+    const cursorSeq = generated[generated.length - 1]!.seq
+    const meta = projectRefreshedMeta(undefined, { ...bootstrap, cursorSeq, activeBrainMessages: active })
+    const base = { seq: EventSeq.make(cursorSeq + 1), version: target.version, createdAt: target.createdAt }
+    const events: AgentEvent[] = [
+      { ...base, type: 'message.read', entityId: target.id, summary: { threadId: null, mode: 'acknowledged' } },
+      { ...base, type: 'brain.failed', entityId: target.id, summary: { reason: 'fixture failure' } },
+      {
+        ...base,
+        type: 'message.created',
+        entityId: MessageId.make('fixture-reply'),
+        summary: { threadId: null, role: 'assistant', replyToMessageId: target.id },
+      },
+    ]
+    const remaining = active.filter((id) => id !== target.id)
+    Object.freeze(active)
+    for (const event of events) {
+      const projected = projectEventMeta(meta, event, parseEventSummary(event))
+      assert.deepEqual(projected?.activeBrainMessages, remaining, event.type)
+      assert.equal(projected?.cursorSeq, event.seq, event.type)
+    }
+  }))
+})
+
+const delta = { messageId: MessageId.make('fixture-stream'), threadId: null, text: '' }
+const deltaAt = '2026-01-01T00:00:00.000Z'
+
+test('brain delta projection retains the most recent 1,600 thinking characters across chunks', () => {
+  const chunk = fc.string({ minLength: 900, maxLength: 1_050 })
+  assertProperty(fc.property(chunk, chunk, (first, second) => {
+    const initial = projectBrainDelta({}, { ...delta, thinkingDelta: first }, deltaAt)
+    assert.equal(initial[delta.messageId]?.thinking, first)
+    const projected = projectBrainDelta(initial, { ...delta, thinkingDelta: second }, deltaAt)
+    const thinking = projected[delta.messageId]?.thinking
+    assert.equal(thinking?.length, 1_600)
+    assert.equal(thinking, `${first}${second}`.slice(-1_600))
+  }))
+})
+
+test('brain delta projection caps the step history at 40 and replaces a retained step in place', () => {
+  const steps = fc.array(schemaArbitrary(BrainActivityStepFrame, { size: 4 }), { minLength: 41, maxLength: 48 })
+  assertProperty(fc.property(steps, fc.integer({ min: 1, max: 38 }), (generated, index) => {
+    const ordered = generated.map((step, i) => ({ ...step, id: `fixture-step-${i}` }))
+    const projected = ordered.reduce<ReturnType<typeof projectBrainDelta>>(
+      (prev, step) => projectBrainDelta(prev, { ...delta, step }, deltaAt), {},
+    )
+    const retained = ordered.slice(-40)
+    assert.deepEqual(projected[delta.messageId]?.steps, retained)
+    const original = retained[index]!
+    const replacement = { ...original, label: `${original.label} (updated)` }
+    const updated = projectBrainDelta(projected, { ...delta, step: replacement }, deltaAt)
+    assert.deepEqual(updated[delta.messageId]?.steps, retained.map((step, i) => i === index ? replacement : step))
+    assert.deepEqual(projected[delta.messageId]?.steps, retained)
+  }))
+})
+
 test('a stale thread transition cannot overwrite newer lifecycle or rename state', () => {
-  assertProperty(fc.property(schemaArbitrary(Thread), fc.nat(100), fc.nat(100), (thread, cachedVersion, eventVersion) => {
-    const cached = { ...thread, version: cachedVersion }
+  assertProperty(fc.property(schemaArbitrary(Thread), fc.integer({ min: 1, max: 100 }), fc.nat(100), (thread, cachedVersion, offset) => {
+    const cached = Object.freeze({ ...thread, version: cachedVersion })
     const opposite = cached.status === 'open' ? 'closed' : 'open'
-    const changed = projectThreadStatus(cached, opposite, eventVersion, thread.updatedAt)
-    if (eventVersion < cachedVersion) assert.equal(changed, null)
-    else assert.deepEqual(changed?.thread, { ...cached, status: opposite, version: eventVersion })
-    const touched = projectThreadTouch(cached, 'generated title', eventVersion)
-    assert.equal(touched.version, Math.max(eventVersion, cachedVersion))
-    assert.equal(touched.title, cached.title ?? 'generated title')
+    const staleVersion = offset % cachedVersion
+    const title = `${cached.title ?? ''} (renamed)`
+    const staleCommitted = { ...cached, title, version: staleVersion }
+    assert.equal(projectThreadRename(cached, title, staleVersion), cached)
+    assert.equal(projectThreadStatus(cached, opposite, staleVersion, cached.updatedAt), null)
+    for (const committed of [undefined, staleCommitted]) {
+      const sameStatus = projectThreadStatus(cached, cached.status, staleVersion, cached.updatedAt, committed)
+      assert.deepEqual(sameStatus, { thread: cached })
+      assert.equal(sameStatus?.thread, cached)
+    }
+    for (const eventVersion of [cachedVersion, cachedVersion + offset + 1]) {
+      assert.deepEqual(projectThreadRename(cached, title, eventVersion), { ...cached, title, version: eventVersion })
+      const changed = projectThreadStatus(cached, opposite, eventVersion, cached.updatedAt)
+      assert.deepEqual(changed?.thread, { ...cached, status: opposite, version: eventVersion })
+    }
+    for (const eventVersion of [staleVersion, cachedVersion, cachedVersion + offset + 1]) {
+      const touched = projectThreadTouch(cached, title, eventVersion)
+      assert.equal(touched.version, Math.max(eventVersion, cachedVersion))
+      assert.equal(touched.title, cached.title ?? title)
+    }
   }))
 })
 
