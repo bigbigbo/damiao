@@ -1,5 +1,4 @@
 import {
-  maxLibraryUploadBytes,
   ThreadId,
   type AssetContentResponse,
   type AssetDirectoryEntry,
@@ -25,28 +24,28 @@ import {
   Search,
   Upload,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useAssetImagePreview } from '../hooks/useAssetImagePreview.js'
+import { useDirectoryImageResources } from '../hooks/useDirectoryImageResources.js'
+import { useLibraryActions } from '../hooks/useLibraryActions.js'
 import {
   useAssetContent,
   useAssetList,
-  useReindexAssets,
-  useRevealAsset,
-  useUpdateAsset,
-  useUploadLibraryFile,
 } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import {
   assetStatusBadge,
-  canLeaveLibrary,
   formatAssetBytes,
   formatAssetDate,
-  isLibraryZoneAsset,
 } from '../services/assets.js'
 import { copyTextToClipboard } from '../services/clipboard.js'
-import { formatApiError, HttpError } from '../services/errors.js'
+import { formatApiError } from '../services/errors.js'
+import {
+  initialLibraryState, isPreviewableImageEntry, selectDirectorySlides, selectLibraryAsset,
+  selectLibraryFilters, updateLibrary,
+} from '../tea/library.js'
 import { AssetKindIcon, assetKindDescription } from './AssetCapsule.js'
-import { AssetLightbox, type LightboxSlide } from './AssetLightbox.js'
+import { AssetLightbox } from './AssetLightbox.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
@@ -75,28 +74,12 @@ const badgeTone: Record<ReturnType<typeof assetStatusBadge>['tone'], string> = {
 }
 
 const FINDER_RENAME_HINT = '在 Finder 里直接重命名已入库的产出，会改变它基于路径的 ID，入库与标题等信息会重置。'
-const BUNDLE_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|heic)$/i
-
-function isPreviewableImageEntry(entry: AssetDirectoryEntry): boolean {
-  return !entry.isDirectory && BUNDLE_IMAGE_EXT_RE.test(entry.name)
-}
-
-/** Chunked so that a file near the 20 MB ceiling does not hold the main thread for seconds. */
-async function encodeFileBase64(file: File): Promise<string> {
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  const chunkSize = 0x8000
-  const chunks: string[] = []
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize)))
-  }
-  return btoa(chunks.join(''))
-}
 
 function AssetImagePreview({ api, asset }: { readonly api: ApiClient; readonly asset: AssetRecord }) {
   const { url, error } = useAssetImagePreview(api, asset.id, asset.updatedAt) ?? {}
-  const [lightboxOpen, setLightboxOpen] = useState(false)
-
-  useEffect(() => setLightboxOpen(false), [api, asset.id, asset.updatedAt])
+  const source = useMemo(() => ({ api, id: asset.id, version: asset.updatedAt }), [api, asset.id, asset.updatedAt])
+  const [lightbox, setLightbox] = useState({ source, open: false })
+  if (lightbox.source !== source) setLightbox({ source, open: false })
 
   if (error) {
     return (
@@ -113,7 +96,7 @@ function AssetImagePreview({ api, asset }: { readonly api: ApiClient; readonly a
           type="button"
           data-testid="library-image-lightbox-trigger"
           aria-label={`放大查看「${asset.title}」`}
-          onClick={() => setLightboxOpen(true)}
+          onClick={() => setLightbox({ source, open: true })}
           className="relative block w-full cursor-zoom-in overflow-hidden rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--damiao-focus-color)]"
         >
           <img
@@ -129,10 +112,10 @@ function AssetImagePreview({ api, asset }: { readonly api: ApiClient; readonly a
         </button>
       </div>
       <AssetLightbox
-        open={lightboxOpen}
+        open={lightbox.open}
         index={0}
         slides={[{ src: url, alt: asset.title, title: asset.title }]}
-        onClose={() => setLightboxOpen(false)}
+        onClose={() => setLightbox({ source, open: false })}
       />
     </>
   )
@@ -148,51 +131,13 @@ function AssetDirectoryPreview({
   readonly entries: ReadonlyArray<AssetDirectoryEntry>
 }) {
   const imageEntries = useMemo(() => entries.filter(isPreviewableImageEntry), [entries])
-  const [imageUrls, setImageUrls] = useState<Readonly<Record<string, string>>>({})
-  const [imageErrors, setImageErrors] = useState<Readonly<Record<string, string>>>({})
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+  const { source, imageUrls, imageErrors } = useDirectoryImageResources(api, asset.id, imageEntries)
+  const [lightbox, setLightbox] = useState<{ source: typeof source; index: number | null }>({ source, index: null })
+  if (lightbox.source !== source) setLightbox({ source, index: null })
+  const setLightboxIndex = (index: number | null) => setLightbox({ source, index })
 
-  useEffect(() => {
-    if (imageEntries.length === 0) {
-      setImageUrls({})
-      setImageErrors({})
-      setLightboxIndex(null)
-      return
-    }
-    const controller = new AbortController()
-    const createdUrls: string[] = []
-    let active = true
-    setImageUrls({})
-    setImageErrors({})
-    setLightboxIndex(null)
-
-    for (const entry of imageEntries) {
-      void Effect.runPromise(api.fetchAssetBlob(asset.id, controller.signal, entry.name))
-        .then((blob) => {
-          if (!active) return
-          const url = URL.createObjectURL(blob)
-          createdUrls.push(url)
-          setImageUrls((prev) => ({ ...prev, [entry.name]: url }))
-        })
-        .catch((cause) => {
-          if (!active) return
-          const msg = cause instanceof HttpError ? cause.message : formatApiError(cause)
-          setImageErrors((prev) => ({ ...prev, [entry.name]: msg }))
-        })
-    }
-
-    return () => {
-      active = false
-      controller.abort()
-      for (const url of createdUrls) URL.revokeObjectURL(url)
-    }
-  }, [api, asset.id, imageEntries])
-
-  const loadedSlides: ReadonlyArray<{ readonly entryName: string; readonly slide: LightboxSlide }> = useMemo(
-    () => imageEntries.flatMap((entry) => {
-      const src = imageUrls[entry.name]
-      return src ? [{ entryName: entry.name, slide: { src, alt: entry.name, title: entry.name } }] : []
-    }),
+  const loadedSlides = useMemo(
+    () => selectDirectorySlides(imageEntries, imageUrls),
     [imageEntries, imageUrls],
   )
 
@@ -277,8 +222,8 @@ function AssetDirectoryPreview({
       </ul>
 
       <AssetLightbox
-        open={lightboxIndex !== null}
-        index={lightboxIndex ?? 0}
+        open={lightbox.index !== null}
+        index={lightbox.index ?? 0}
         slides={loadedSlides.map((item) => item.slide)}
         onClose={() => setLightboxIndex(null)}
         onIndexChange={(next) => setLightboxIndex(next)}
@@ -291,8 +236,8 @@ function AssetTextPreview({ text }: { readonly text: string }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 1800)
-    return () => clearTimeout(timer)
+    const fiber = Effect.runFork(Effect.sleep(1800).pipe(Effect.map(() => setCopied(false))))
+    return () => fiber.interruptUnsafe()
   }, [copied])
 
   return (
@@ -379,73 +324,26 @@ export function LibraryView({
   onSelectAsset,
   onOpenThread,
 }: LibraryViewProps) {
-  const [searchInput, setSearchInput] = useState('')
-  const [query, setQuery] = useState('')
-  const [scope, setScope] = useState<AssetScope>('all')
-  const [kind, setKind] = useState<AssetKind | 'all'>('all')
-  const [notice, setNotice] = useState<string | null>(null)
+  const [state, dispatch] = useReducer(updateLibrary, initialLibraryState)
+  const { searchInput, query, scope, kind, notice } = state
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (searchInput === query) return
-    const timer = setTimeout(() => setQuery(searchInput), 180)
-    return () => clearTimeout(timer)
+    const fiber = Effect.runFork(Effect.sleep(180).pipe(
+      Effect.map(() => dispatch({ type: 'searchElapsed', value: searchInput })),
+    ))
+    return () => fiber.interruptUnsafe()
   }, [searchInput, query])
 
-  const listQuery = useAssetList(api, queriesEnabled, {
-    ...(query.trim() ? { q: query.trim() } : {}),
-    scope,
-    ...(kind === 'all' ? {} : { kind }),
-    limit: 100,
-  })
+  const listQuery = useAssetList(api, queriesEnabled, selectLibraryFilters(state))
   const contentQuery = useAssetContent(api, queriesEnabled ? selectedAssetId : null)
-  const updateMutation = useUpdateAsset(api)
-  const revealMutation = useRevealAsset(api)
-  const reindexMutation = useReindexAssets(api)
-  const uploadMutation = useUploadLibraryFile(api)
+  const { busy, revealing, reindexing, uploading, reveal, patch, reindex, upload } = useLibraryActions(
+    api, onSelectAsset, (text) => dispatch({ type: 'notice', text }),
+  )
 
-  const selected = contentQuery.data?.asset
-    ?? listQuery.items.find((asset) => asset.id === selectedAssetId)
-    ?? null
-
-  async function runAction(action: () => Promise<string>) {
-    try {
-      setNotice(await action())
-    } catch (error) {
-      setNotice(formatApiError(error))
-    }
-  }
-
-  const reveal = (asset: AssetRecord) => void runAction(async () => {
-    await revealMutation.mutateAsync(asset.id)
-    return `已在 Finder 中显示「${asset.title}」`
-  })
-
-  const patch = (asset: AssetRecord, input: Parameters<typeof updateMutation.mutateAsync>[0]['patch'], done: string) =>
-    void runAction(async () => {
-      await updateMutation.mutateAsync({ id: asset.id, patch: input })
-      return done
-    })
-
-  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    if (file.size > maxLibraryUploadBytes) {
-      setNotice(`「${file.name}」有 ${formatAssetBytes(file.size)}，超过单个资料 20 MB 的上限。`)
-      return
-    }
-    await runAction(async () => {
-      const uploaded = await uploadMutation.mutateAsync({
-        filename: file.name,
-        contentBase64: await encodeFileBase64(file),
-      })
-      onSelectAsset(uploaded.id)
-      return `已把「${uploaded.title}」收进资料库`
-    })
-  }
-
-  const busy = updateMutation.isPending || reindexMutation.isPending || uploadMutation.isPending
+  const detail = selectLibraryAsset(selectedAssetId, listQuery.items, contentQuery.data?.asset)
+  const selected = detail?.asset
 
   const noticeBanner = notice ? (
     <div data-testid="library-notice" role="status" className="shrink-0 border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-notice)] px-3 py-1.5 text-center text-[11px] text-[var(--damiao-text-secondary)] sm:px-5">
@@ -484,18 +382,18 @@ export function LibraryView({
                     <span>打开来源旁聊</span>
                   </Button>
                 ) : null}
-                <Button variant="outline" size="xs" data-testid="library-reveal-button" disabled={revealMutation.isPending} onClick={() => reveal(selected)}>
+                <Button variant="outline" size="xs" data-testid="library-reveal-button" disabled={revealing} onClick={() => reveal(selected)}>
                   <FolderOpen className="size-3" strokeWidth={1.5} />
                   <span>在 Finder 中显示</span>
                 </Button>
-                {!isLibraryZoneAsset(selected) && !selected.inLibrary ? (
+                {detail.canPromote ? (
                   <Button variant="outline" size="xs" data-testid="library-promote-button" disabled={busy}
                     onClick={() => patch(selected, { inLibrary: true }, `「${selected.title}」已收进资料库，大喵不会再覆盖它`)}>
                     <BookmarkPlus className="size-3" strokeWidth={1.5} />
                     <span>收进资料库</span>
                   </Button>
                 ) : null}
-                {canLeaveLibrary(selected) ? (
+                {detail.canDemote ? (
                   <Button variant="outline" size="xs" data-testid="library-demote-button" disabled={busy}
                     onClick={() => patch(selected, { inLibrary: false }, `「${selected.title}」已移出资料库`)}>
                     <BookmarkMinus className="size-3" strokeWidth={1.5} />
@@ -531,8 +429,8 @@ export function LibraryView({
                     <h2 className="text-[17px] font-semibold tracking-tight text-[var(--damiao-text-primary)]">
                       {selected.title}
                     </h2>
-                    <Badge variant="outline" className={badgeTone[assetStatusBadge(selected).tone]}>
-                      {assetStatusBadge(selected).label}
+                    <Badge variant="outline" className={badgeTone[detail.badge.tone]}>
+                      {detail.badge.label}
                     </Badge>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--damiao-text-muted)]">
@@ -546,7 +444,7 @@ export function LibraryView({
                   </div>
                 </div>
 
-                {isLibraryZoneAsset(selected) ? (
+                {detail.libraryZone ? (
                   <p data-testid="library-zone-note" className="rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)] px-3 py-2 text-[11.5px] leading-5 text-[var(--damiao-text-secondary)]">
                     这份资料放在 library/ 下，会一直留在资料库里受保护；需要收起来就归档，要挪走请在 Finder 中处理。
                   </p>
@@ -590,7 +488,7 @@ export function LibraryView({
                 type="search"
                 data-testid="library-search-input"
                 value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
+                onChange={(event) => dispatch({ type: 'searchEdited', value: event.target.value })}
                 placeholder="按标题或正文搜索产出与资料…"
                 className="damiao-field h-9 w-full min-w-0 rounded-xl border pl-8 pr-2.5 text-[13px]"
               />
@@ -601,35 +499,36 @@ export function LibraryView({
               data-testid="library-upload-input"
               aria-label="选择要收进资料库的文件"
               className="hidden"
-              onChange={(event) => void handleFileSelected(event)}
+              onChange={({ currentTarget }) => {
+                const file = currentTarget.files?.[0]
+                currentTarget.value = ''
+                if (file) upload(file)
+              }}
             />
             <Button
               variant="outline"
               size="sm"
               data-testid="library-upload-button"
-              disabled={!queriesEnabled || uploadMutation.isPending}
+              disabled={!queriesEnabled || uploading}
               onClick={() => fileInputRef.current?.click()}
             >
               <Upload className="size-3.5" strokeWidth={1.5} />
-              <span>{uploadMutation.isPending ? '上传中' : '上传文件进资料库'}</span>
+              <span>{uploading ? '上传中' : '上传文件进资料库'}</span>
             </Button>
             <Button
               variant="ghost"
               size="sm"
               data-testid="library-reindex-button"
-              disabled={!queriesEnabled || reindexMutation.isPending}
-              onClick={() => void runAction(async () => {
-                const result = await reindexMutation.mutateAsync()
-                return `已重建索引，共 ${result.indexed} 项`
-              })}
+              disabled={!queriesEnabled || reindexing}
+              onClick={reindex}
             >
               <RefreshCw className="size-3.5" strokeWidth={1.5} />
-              <span>{reindexMutation.isPending ? '重建中' : '重建索引'}</span>
+              <span>{reindexing ? '重建中' : '重建索引'}</span>
             </Button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Tabs value={scope} onValueChange={(value) => setScope(value as AssetScope)}>
+            <Tabs value={scope} onValueChange={(value) => dispatch({ type: 'scopeSelected', scope: value as AssetScope })}>
               <TabsList className="rounded-xl border-b-0 bg-transparent px-0 py-0">
                 {scopeTabs.map((tab) => (
                   <TabsTrigger key={tab.value} value={tab.value} data-testid={`library-scope-${tab.value}`}>
@@ -644,7 +543,7 @@ export function LibraryView({
                 data-testid="library-kind-filter"
                 aria-label="按类型筛选"
                 value={kind}
-                onChange={(event) => setKind(event.target.value as AssetKind | 'all')}
+                onChange={(event) => dispatch({ type: 'kindSelected', kind: event.target.value as AssetKind | 'all' })}
                 className="damiao-field h-8 rounded-lg border px-2 text-[12px]"
               >
                 {kindOptions.map((option) => (

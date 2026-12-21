@@ -4,11 +4,14 @@ import { useState } from 'react'
 import { useProbeV2Connector, useUpdateV2Connector } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatApiError } from '../services/errors.js'
+import { isConnectorNotProbed } from '../tea/connectorHealth.js'
 import { DisconnectComposioAccount } from './ComposioDialogs.js'
 import { ConnectionStatus } from './ConnectionStatus.js'
 import { ConnectorIcon } from './ConnectorIcons.js'
 import { SchemaConfigForm } from './SchemaConfigForm.js'
 import { Button } from './ui/button.js'
+
+export { isConnectorNotProbed } from '../tea/connectorHealth.js'
 
 const health = {
   ready: { label: '可用', tone: 'success' },
@@ -17,10 +20,6 @@ const health = {
   error: { label: '异常', tone: 'danger' },
   disabled: { label: '已停用', tone: 'neutral' },
 } as const
-
-export function isConnectorNotProbed(item: ConnectorStatusSnapshot): boolean {
-  return item.config.enabled && item.health.status === 'unconfigured' && item.health.checkedAt === null
-}
 
 export function connectorHealth(item: ConnectorStatusSnapshot) {
   if (!item.config.enabled) return health.disabled

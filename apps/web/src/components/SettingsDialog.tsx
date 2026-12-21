@@ -1,7 +1,6 @@
 import {
   defaultAssistantName,
   type BrainModelSettings,
-  type DiscoveredModel,
   type EffectiveBrainModel,
   type EventSeq,
   type SourceId,
@@ -23,7 +22,7 @@ import {
   Shield,
   SquareTerminal,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import { useId, useMemo, useReducer, useState, type FormEvent } from 'react'
 import type { SettingsTab } from '../machines/workspaceMachine.js'
 import {
   useBrainModelSettings,
@@ -38,6 +37,11 @@ import {
   formatShortTime,
 } from '../services/payloads.js'
 import { THEME_MODE_LABELS, THEME_MODES, useTheme } from '../services/theme.js'
+import {
+  groupModelsByProvider, initModelSettings, resetModelCommand, selectModelDefaults, selectModelForm,
+  selectModelSettings, updateModelSettings,
+} from '../tea/modelSettings.js'
+import { selectSettingsContent, selectSettingsNavigation, type SettingsNavigation } from '../tea/settingsNavigation.js'
 import { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
 import { DataPrivacySettingsPanel } from './DataPrivacySettingsPanel.js'
 import { HerdrSettingsPanel } from './HerdrSettingsPanel.js'
@@ -85,18 +89,6 @@ const THINKING_LEVEL_OPTIONS: ReadonlyArray<{
   { value: 'xhigh', label: 'xhigh' },
 ]
 
-function groupModelsByProvider(
-  models: ReadonlyArray<DiscoveredModel>,
-): ReadonlyArray<{ readonly provider: string; readonly items: ReadonlyArray<DiscoveredModel> }> {
-  const map = new Map<string, DiscoveredModel[]>()
-  for (const model of models) {
-    const list = map.get(model.provider)
-    if (list) list.push(model)
-    else map.set(model.provider, [model])
-  }
-  return [...map.entries()].map(([provider, items]) => ({ provider, items }))
-}
-
 export interface ModelSettingsPanelProps {
   readonly api: ApiClient
   readonly hasToken: boolean
@@ -124,121 +116,40 @@ export function ModelSettingsPanel({
   const updateBrainModelMutation = useUpdateBrainModel(api)
 
   const settings = settingsOverride !== undefined ? settingsOverride : (settingsQuery.data ?? null)
-  const effectiveModel = settings?.effectiveBrainModel ?? fallbackEffectiveBrainModel
-  const brainConfig = settings?.brainConfig ?? null
-  const models = settings?.models ?? []
-
+  const { effectiveModel, brainConfig, models } = selectModelSettings(settings, fallbackEffectiveBrainModel)
   const groupedModels = useMemo(() => groupModelsByProvider(models), [models])
-
-  const initialProvider =
-    brainConfig?.provider
-    ?? effectiveModel?.provider
-    ?? groupedModels[0]?.provider
-    ?? ''
-  const initialModelId =
-    brainConfig?.modelId
-    ?? effectiveModel?.modelId
-    ?? groupedModels.find((g) => g.provider === initialProvider)?.items[0]?.id
-    ?? ''
-  const initialThinking: ThinkingLevel | null = brainConfig?.thinkingLevel ?? null
-
-  const [selectedProvider, setSelectedProvider] = useState<string>(initialProvider)
-  const [selectedModelId, setSelectedModelId] = useState<string>(initialModelId)
-  const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<ThinkingLevel | null>(initialThinking)
-  const [modelFeedback, setModelFeedback] = useState<{ readonly tone: 'ok' | 'error'; readonly text: string } | null>(null)
-  const [tokenInput, setTokenInput] = useState('')
-
-  useEffect(() => {
-    const nextProvider =
-      brainConfig?.provider
-      ?? effectiveModel?.provider
-      ?? groupedModels[0]?.provider
-      ?? ''
-    const nextModelId =
-      brainConfig?.modelId
-      ?? effectiveModel?.modelId
-      ?? groupedModels.find((g) => g.provider === nextProvider)?.items[0]?.id
-      ?? ''
-    setSelectedProvider(nextProvider)
-    setSelectedModelId(nextModelId)
-    setSelectedThinkingLevel(brainConfig?.thinkingLevel ?? null)
-  }, [
-    brainConfig?.provider,
-    brainConfig?.modelId,
-    brainConfig?.thinkingLevel,
-    brainConfig?.updatedAt,
-    effectiveModel?.provider,
-    effectiveModel?.modelId,
-    groupedModels,
-  ])
-
-  const providerOptions = useMemo(() => {
-    const set = new Set<string>(groupedModels.map((group) => group.provider))
-    if (selectedProvider) set.add(selectedProvider)
-    return [...set]
-  }, [groupedModels, selectedProvider])
-
-  const modelsForSelectedProvider = useMemo(() => {
-    const group = groupedModels.find((item) => item.provider === selectedProvider)
-    return group?.items ?? []
-  }, [groupedModels, selectedProvider])
-
-  const activeDiscoveredModel = useMemo(
-    () => models.find((item) => item.provider === selectedProvider && item.id === selectedModelId) ?? null,
-    [models, selectedProvider, selectedModelId],
+  const baseline = useMemo(
+    () => selectModelDefaults(brainConfig, effectiveModel, groupedModels),
+    [brainConfig?.provider, brainConfig?.modelId, brainConfig?.thinkingLevel, brainConfig?.updatedAt,
+      effectiveModel?.provider, effectiveModel?.modelId, groupedModels],
   )
+  const [state, dispatch] = useReducer(updateModelSettings, baseline, initModelSettings)
+  if (state.baseline !== baseline) dispatch({ type: 'defaultsChanged', baseline })
+  const { selectedProvider, selectedModelId, selectedThinkingLevel, modelFeedback, tokenInput } = state
+  const { providerOptions, modelsForSelectedProvider, activeDiscoveredModel, modelCommand, token } = selectModelForm(state, groupedModels)
 
-  function handleProviderChange(nextProvider: string) {
-    setSelectedProvider(nextProvider)
-    setModelFeedback(null)
-    const firstModel = groupedModels.find((g) => g.provider === nextProvider)?.items[0]
-    setSelectedModelId(firstModel?.id ?? '')
-  }
-
-  async function handleSaveBrainModel() {
-    if (!selectedProvider.trim() || !selectedModelId.trim()) {
-      setModelFeedback({ tone: 'error', text: '请先选择有效的模型提供方与模型 ID。' })
+  async function submitModel(reset: boolean) {
+    const command = reset ? resetModelCommand : modelCommand
+    if (!command) {
+      dispatch({ type: 'feedback', feedback: { tone: 'error', text: '请先选择有效的模型提供方与模型 ID。' } })
       return
     }
-    setModelFeedback(null)
+    dispatch({ type: 'feedback', feedback: null })
     try {
-      const result = await updateBrainModelMutation.mutateAsync({
-        provider: selectedProvider.trim(),
-        modelId: selectedModelId.trim(),
-        thinkingLevel: selectedThinkingLevel,
-      })
-      setModelFeedback({
-        tone: 'ok',
-        text: `已保存秘书模型配置：${formatEffectiveBrainModelLabel(result.effectiveBrainModel)}，下一轮对话立即生效。`,
-      })
+      const result = await updateBrainModelMutation.mutateAsync(command)
+      const label = formatEffectiveBrainModelLabel(result.effectiveBrainModel)
+      const text = reset ? `已恢复跟随 Pi 全局默认：${label}。` : `已保存秘书模型配置：${label}，下一轮对话立即生效。`
+      dispatch({ type: 'feedback', feedback: { tone: 'ok', text } })
     } catch (error) {
-      setModelFeedback({ tone: 'error', text: formatApiError(error) })
-    }
-  }
-
-  async function handleResetBrainModel() {
-    setModelFeedback(null)
-    try {
-      const result = await updateBrainModelMutation.mutateAsync({
-        provider: null,
-        modelId: null,
-        thinkingLevel: null,
-      })
-      setModelFeedback({
-        tone: 'ok',
-        text: `已恢复跟随 Pi 全局默认：${formatEffectiveBrainModelLabel(result.effectiveBrainModel)}。`,
-      })
-    } catch (error) {
-      setModelFeedback({ tone: 'error', text: formatApiError(error) })
+      dispatch({ type: 'feedback', feedback: { tone: 'error', text: formatApiError(error) } })
     }
   }
 
   function handleSaveToken(event: FormEvent) {
     event.preventDefault()
-    const trimmed = tokenInput.trim()
-    if (!trimmed) return
-    onUpdateToken(trimmed)
-    setTokenInput('')
+    if (!token) return
+    onUpdateToken(token)
+    dispatch({ type: 'tokenChanged', value: '' })
   }
 
   return (
@@ -303,7 +214,7 @@ export function ModelSettingsPanel({
                   aria-label="模型提供方"
                   data-testid="brain-provider-select"
                   value={selectedProvider}
-                  onChange={(event) => handleProviderChange(event.target.value)}
+                  onChange={(event) => dispatch({ type: 'providerSelected', provider: event.target.value, groups: groupedModels })}
                   disabled={!hasToken || updateBrainModelMutation.isPending}
                   className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 >
@@ -319,7 +230,7 @@ export function ModelSettingsPanel({
                   data-testid="brain-provider-select"
                   type="text"
                   value={selectedProvider}
-                  onChange={(event) => setSelectedProvider(event.target.value)}
+                  onChange={(event) => dispatch({ type: 'providerTyped', provider: event.target.value })}
                   placeholder="例如 anthropic / openai"
                   className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 />
@@ -333,10 +244,7 @@ export function ModelSettingsPanel({
                   aria-label="秘书模型"
                   data-testid="brain-model-select"
                   value={selectedModelId}
-                  onChange={(event) => {
-                    setSelectedModelId(event.target.value)
-                    setModelFeedback(null)
-                  }}
+                  onChange={(event) => dispatch({ type: 'modelChanged', id: event.target.value, selected: true })}
                   disabled={!hasToken || updateBrainModelMutation.isPending}
                   className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 >
@@ -355,7 +263,7 @@ export function ModelSettingsPanel({
                   data-testid="brain-model-select"
                   type="text"
                   value={selectedModelId}
-                  onChange={(event) => setSelectedModelId(event.target.value)}
+                  onChange={(event) => dispatch({ type: 'modelChanged', id: event.target.value })}
                   placeholder="例如 claude-sonnet-4-5"
                   className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 />
@@ -405,10 +313,7 @@ export function ModelSettingsPanel({
                     aria-checked={active}
                     data-testid={`thinking-level-${option.value ?? 'default'}`}
                     disabled={!hasToken || updateBrainModelMutation.isPending}
-                    onClick={() => {
-                      setSelectedThinkingLevel(option.value)
-                      setModelFeedback(null)
-                    }}
+                    onClick={() => dispatch({ type: 'thinkingChanged', level: option.value })}
                     className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
                       active
                         ? 'border-[var(--damiao-choice-bg)] bg-[var(--damiao-choice-bg)] text-[var(--damiao-choice-text)]'
@@ -445,7 +350,7 @@ export function ModelSettingsPanel({
               size="sm"
               data-testid="reset-brain-model-button"
               disabled={!hasToken || updateBrainModelMutation.isPending}
-              onClick={() => void handleResetBrainModel()}
+              onClick={() => void submitModel(true)}
             >
               <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>恢复默认</span>
@@ -457,10 +362,9 @@ export function ModelSettingsPanel({
               disabled={
                 !hasToken
                 || updateBrainModelMutation.isPending
-                || !selectedProvider.trim()
-                || !selectedModelId.trim()
+                || !modelCommand
               }
-              onClick={() => void handleSaveBrainModel()}
+              onClick={() => void submitModel(false)}
             >
               <Save className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>{updateBrainModelMutation.isPending ? '保存中...' : '保存配置'}</span>
@@ -503,11 +407,11 @@ export function ModelSettingsPanel({
               autoComplete="off"
               spellCheck={false}
               value={tokenInput}
-              onChange={(event) => setTokenInput(event.target.value)}
+              onChange={(event) => dispatch({ type: 'tokenChanged', value: event.target.value })}
               placeholder="粘贴新的 ~/.damiao/token"
               className="damiao-field h-8 min-w-0 basis-full rounded-md border px-2.5 font-mono text-xs sm:min-w-[200px] sm:flex-1"
             />
-            <Button type="submit" variant="default" size="sm" disabled={!tokenInput.trim()}>
+            <Button type="submit" variant="default" size="sm" disabled={!token}>
               应用并重连
             </Button>
             <Button variant="outline" size="sm" onClick={onForceResync} disabled={!hasToken}>
@@ -570,26 +474,15 @@ export function SettingsDialog({
   onOpenThread,
   onReopenThread,
 }: SettingsDialogProps) {
-  const queriesEnabled = open && hasToken
+  const { queriesEnabled, activePanel } = selectSettingsContent(open, hasToken, activeTab)
   const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
 
-  useEffect(() => {
-    if (!open) setFocusConnectorId(null)
-  }, [open])
+  if (!open && focusConnectorId !== null) setFocusConnectorId(null)
 
-  function handleSelectTab(next: SettingsTab) {
-    setFocusConnectorId(null)
-    onSelectTab(next)
-  }
-
-  function handleJumpToSensors(connectorId?: SourceId) {
-    setFocusConnectorId(connectorId ?? null)
-    onSelectTab('sensors')
-  }
-
-  function handleJumpToConnectors(connectorId?: SourceId) {
-    setFocusConnectorId(connectorId ?? null)
-    onSelectTab('connectors')
+  function navigate(msg: SettingsNavigation) {
+    const destination = selectSettingsNavigation(msg)
+    setFocusConnectorId(destination.focusConnectorId)
+    onSelectTab(destination.tab)
   }
 
   return (
@@ -603,7 +496,7 @@ export function SettingsDialog({
       <AppearanceSettings />
       <Tabs
         value={activeTab}
-        onValueChange={(next) => handleSelectTab(next as SettingsTab)}
+        onValueChange={(next) => navigate({ type: 'tabSelected', tab: next as SettingsTab })}
         className="min-w-0 wrap-anywhere max-sm:[&_[role=tabpanel]]:p-3"
       >
         <TabsList className="flex-wrap px-2 sm:px-5">
@@ -642,11 +535,11 @@ export function SettingsDialog({
         </TabsList>
 
         <TabsContent value="soul">
-          {queriesEnabled && activeTab === 'soul' ? <SoulSettingsPanel api={api} /> : null}
+          {activePanel === 'soul' ? <SoulSettingsPanel api={api} /> : null}
         </TabsContent>
 
         <TabsContent value="model">
-          {open && activeTab === 'model' ? <ModelSettingsPanel
+          {activePanel === 'model' ? <ModelSettingsPanel
             api={api}
             hasToken={hasToken}
             connectionState={connectionState}
@@ -659,38 +552,38 @@ export function SettingsDialog({
         </TabsContent>
 
         <TabsContent value="connectors">
-          {queriesEnabled && activeTab === 'connectors' ? (
+          {activePanel === 'connectors' ? (
             <ConnectorsSettingsPanel
               api={api}
               hasToken={queriesEnabled}
               assistantName={assistantName}
               focusConnectorId={focusConnectorId}
-              onOpenSensors={handleJumpToSensors}
+              onOpenSensors={(connectorId) => navigate({ type: 'connectorJump', tab: 'sensors', connectorId })}
             />
           ) : null}
         </TabsContent>
 
         <TabsContent value="sensors">
-          {queriesEnabled && activeTab === 'sensors' ? (
+          {activePanel === 'sensors' ? (
             <SensorsSettingsPanel
               api={api}
               hasToken={queriesEnabled}
               focusConnectorId={focusConnectorId}
-              onOpenConnectors={handleJumpToConnectors}
+              onOpenConnectors={(connectorId) => navigate({ type: 'connectorJump', tab: 'connectors', connectorId })}
             />
           ) : null}
         </TabsContent>
 
         <TabsContent value="skills">
-          {queriesEnabled && activeTab === 'skills' ? <SkillsSettingsPanel api={api} assistantName={assistantName} /> : null}
+          {activePanel === 'skills' ? <SkillsSettingsPanel api={api} assistantName={assistantName} /> : null}
         </TabsContent>
 
         <TabsContent value="herdr">
-          {queriesEnabled && activeTab === 'herdr' ? <HerdrSettingsPanel api={api} onOpenSkills={() => handleSelectTab('skills')} /> : null}
+          {activePanel === 'herdr' ? <HerdrSettingsPanel api={api} onOpenSkills={() => navigate({ type: 'tabSelected', tab: 'skills' })} /> : null}
         </TabsContent>
 
         <TabsContent value="proactive">
-          {open && activeTab === 'proactive' ? (
+          {activePanel === 'proactive' ? (
             <div className="space-y-4">
               <NotificationSettings notifications={notifications} />
               {queriesEnabled ? <ProactiveSettings api={api} /> : null}
@@ -699,7 +592,7 @@ export function SettingsDialog({
         </TabsContent>
 
         <TabsContent value="privacy">
-          {queriesEnabled && activeTab === 'privacy' ? (
+          {activePanel === 'privacy' ? (
             <DataPrivacySettingsPanel
               api={api}
               onOpenThread={(id) => { onOpenChange(false); onOpenThread(id) }}

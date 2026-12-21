@@ -1,12 +1,13 @@
 import {
-  SourceId,
+  type SourceId,
   type ConnectorStatusSnapshot,
   type SensorMode,
   type SensorRunSkipReason,
   type SensorStatusSnapshot,
 } from '@damiao/contracts'
+import { Clock, Effect } from 'effect'
 import { ChevronDown, Database, Play, RefreshCw, SlidersHorizontal, Telescope, Zap } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useReducer, useRef, type FormEvent } from 'react'
 import {
   useColdIndex,
   useRunV2Sensor,
@@ -17,8 +18,12 @@ import {
 } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatApiError } from '../services/errors.js'
+import {
+  buildCapacityCommand, buildIntervalPatch, describeSensorMoment, initSensor, initialCapacity, MAX_INTERVAL_SEC,
+  MAX_MAX_FRAGMENTS, MIN_INTERVAL_PATROL_SEC, MIN_MAX_FRAGMENTS, parseMoment, selectCapacity,
+  selectSensorCard, selectSensorsPanel, updateCapacity, updateSensor,
+} from '../tea/sensors.js'
 import { ConnectionStatus } from './ConnectionStatus.js'
-import { isConnectorNotProbed } from './ConnectorDetails.js'
 import { SchemaConfigForm } from './SchemaConfigForm.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
@@ -50,84 +55,19 @@ const skipLabels: Record<SensorRunSkipReason, string> = {
   already_running: '已有任务在运行',
 }
 
-const MIN_INTERVAL_PULL_SEC = 5
-const MIN_INTERVAL_PATROL_SEC = 60
-const MAX_INTERVAL_SEC = 86_400
-const MIN_MAX_FRAGMENTS = 50
-const MAX_MAX_FRAGMENTS = 100_000
-
-// /sensors lists installed instances only; these presets can be installed by ID.
-const sensorPresets = [
-  { id: SourceId.make('github-prs'), name: 'GitHub PR 动态感知' },
-  { id: SourceId.make('jira-assigned'), name: 'Jira 工单池感知' },
-  { id: SourceId.make('slack-mentions'), name: 'Slack 频道与提及感知' },
-  { id: SourceId.make('fs-watch'), name: '本地目录监听' },
-]
-
 const meta = 'flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-[var(--damiao-text-secondary)]'
 const strip = 'flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-4'
 const dangerStrip = `${strip} border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 text-[var(--damiao-danger-text)]`
 const infoStrip = `${strip} border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-[var(--damiao-text-secondary)]`
 
-const connectorIdFor = (item: SensorStatusSnapshot): SourceId | null =>
-  item.config.connectorId ?? item.descriptor.connectorId ?? null
+export { parseMoment } from '../tea/sensors.js'
 
-export function parseMoment(iso: string | null | undefined): Date | null {
-  if (!iso) return null
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? null : date
-}
-
-/**
- * Relative label for something that already happened. A timestamp slightly ahead of the
- * local clock is skew, not the future, so it collapses to 刚刚 instead of reading "1 分钟后".
- */
 export function describePast(iso: string | null, fallback = '尚未同步'): string {
-  const date = parseMoment(iso)
-  if (!date) return fallback
-  const elapsed = Date.now() - date.getTime()
-  if (elapsed < 60_000) return '刚刚'
-  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)} 分钟前`
-  if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)} 小时前`
-  return date.toLocaleDateString()
+  return describeSensorMoment(iso, Effect.runSync(Clock.currentTimeMillis), 'past', fallback)
 }
 
-/** Relative label for a scheduled retry; once it is due the wording stops counting down. */
 export function describeRetry(iso: string | null, fallback = '时间异常'): string {
-  const date = parseMoment(iso)
-  if (!date) return fallback
-  const remaining = date.getTime() - Date.now()
-  if (remaining <= 0) return '即将重试'
-  if (remaining < 60_000) return '不到 1 分钟后'
-  if (remaining < 3_600_000) return `${Math.floor(remaining / 60_000)} 分钟后`
-  if (remaining < 86_400_000) return `${Math.floor(remaining / 3_600_000)} 小时后`
-  return date.toLocaleDateString()
-}
-
-interface BoundConnectorNotice {
-  readonly tone: 'danger' | 'info'
-  readonly text: string
-}
-
-function getBoundConnectorNotice(
-  connectorId: SourceId | null,
-  connectors: readonly ConnectorStatusSnapshot[] | undefined,
-): BoundConnectorNotice | null {
-  if (!connectorId || connectors === undefined) return null
-  const connector = connectors.find((entry) => entry.descriptor.id === connectorId)
-  if (!connector) {
-    return { tone: 'danger', text: '绑定连接不存在，请检查插件或 MCP 配置。' }
-  }
-  if (!connector.config.enabled) {
-    return { tone: 'danger', text: '绑定连接已停用，请先启用连接。' }
-  }
-  if (isConnectorNotProbed(connector)) {
-    return { tone: 'info', text: '绑定连接尚未检测，可前往连接检测可用性。' }
-  }
-  if (connector.health.status !== 'ready') {
-    return { tone: 'danger', text: `绑定连接尚未就绪：${connector.health.detail}` }
-  }
-  return null
+  return describeSensorMoment(iso, Effect.runSync(Clock.currentTimeMillis), 'retry', fallback)
 }
 
 function ColdIndexCapacityCard({ api, hasToken }: {
@@ -136,44 +76,24 @@ function ColdIndexCapacityCard({ api, hasToken }: {
 }) {
   const statusQuery = useColdIndex(api, hasToken)
   const updateConfig = useUpdateColdIndex(api)
-  const [draft, setDraft] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<{ error: boolean; text: string } | null>(null)
-
-  const effectiveMax = statusQuery.data?.maxFragments ?? 5000
-  const displayedValue = draft ?? String(effectiveMax)
-  const counts = statusQuery.data?.countsBySource
-  const total = statusQuery.data?.totalFragments
-  const usage = total === undefined || effectiveMax <= 0
-    ? null
-    : Math.max(0, Math.min(100, Math.round((total / effectiveMax) * 100)))
-  const breakdown = counts
-    ? Object.entries(counts).sort(([a], [b]) => a.localeCompare(b))
-      .map(([source, value]) => ({ label: `${source} 片段`, value }))
-    : []
+  const [state, dispatch] = useReducer(updateCapacity, initialCapacity)
+  const { feedback } = state
+  const { effectiveMax, displayedValue, total, usage, breakdown } = selectCapacity(statusQuery.data, state)
 
   async function handleSaveMaxFragments(event: FormEvent) {
     event.preventDefault()
     if (updateConfig.isPending) return
-    setFeedback(null)
-    const parsed = Number(displayedValue.trim())
-    if (
-      !displayedValue.trim()
-      || !Number.isInteger(parsed)
-      || parsed < MIN_MAX_FRAGMENTS
-      || parsed > MAX_MAX_FRAGMENTS
-    ) {
-      setFeedback({
-        error: true,
-        text: `冷索引容量上限须为 ${MIN_MAX_FRAGMENTS} 至 ${MAX_MAX_FRAGMENTS} 的整数。`,
-      })
+    const command = buildCapacityCommand(displayedValue)
+    if ('error' in command) {
+      dispatch({ type: 'feedback', feedback: { error: true, text: command.error } })
       return
     }
+    dispatch({ type: 'feedback', feedback: null })
     try {
-      await updateConfig.mutateAsync({ maxFragments: parsed })
-      setDraft(null)
-      setFeedback({ error: false, text: '冷索引容量上限已更新。' })
+      await updateConfig.mutateAsync(command.patch)
+      dispatch({ type: 'saved' })
     } catch (error) {
-      setFeedback({ error: true, text: formatApiError(error) })
+      dispatch({ type: 'feedback', feedback: { error: true, text: formatApiError(error) } })
     }
   }
 
@@ -250,10 +170,7 @@ function ColdIndexCapacityCard({ api, hasToken }: {
               step={1}
               value={displayedValue}
               disabled={!hasToken || updateConfig.isPending}
-              onChange={(event) => {
-                setDraft(event.target.value)
-                setFeedback(null)
-              }}
+              onChange={(event) => dispatch({ type: 'edit', value: event.target.value })}
               className="damiao-field h-7 w-24 rounded-md border px-2 font-mono text-xs tabular-nums"
             />
             <span className="text-[var(--damiao-text-muted)]">条</span>
@@ -294,57 +211,37 @@ function SensorCard({
   const update = useUpdateV2Sensor(api)
   const run = useRunV2Sensor(api)
   const panelId = useId()
-  const [intervalDraft, setIntervalDraft] = useState<string | null>(null)
-  const [toggleError, setToggleError] = useState<string | null>(null)
-  const [expanded, setExpanded] = useState(false)
+  const [state, dispatch] = useReducer(updateSensor, highlighted, initSensor)
+  if (state.highlighted !== highlighted) dispatch({ type: 'highlightChanged', highlighted })
+  const { intervalDraft, toggleError, expanded } = state
   const cardRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    if (highlighted) {
-      cardRef.current?.scrollIntoView?.({ block: 'nearest' })
-      setExpanded(true)
-    }
+    if (highlighted) cardRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [highlighted])
 
-  const connectorId = connectorIdFor(item)
-  const connector = connectors?.find((entry) => entry.descriptor.id === connectorId)
-  const notice = getBoundConnectorNotice(connectorId, connectors)
-  const push = item.descriptor.mode === 'push'
-  const patrol = item.descriptor.mode === 'agent-patrol'
-  const minIntervalSec = patrol ? MIN_INTERVAL_PATROL_SEC : MIN_INTERVAL_PULL_SEC
+  const {
+    connectorId, connectorLabel, notice, push, patrol, minIntervalSec, intervalDisplay,
+    intervalPlaceholder, unsavedInterval, hasConfigPanel, pushHint,
+  } = selectSensorCard(item, connectors, state)
   const pending = update.isPending || run.isPending
   const result = run.data
   const health = healthMeta[item.health]
   const ModeIcon = modeMeta[item.descriptor.mode].icon
 
-  const intervalDisplay =
-    intervalDraft ?? (item.config.intervalSec != null ? String(item.config.intervalSec) : '')
-  const intervalPlaceholder =
-    item.descriptor.defaultIntervalSec != null
-      ? `默认 ${item.descriptor.defaultIntervalSec} 秒`
-      : '留空使用默认值'
-
   async function handleToggle(enabled: boolean) {
-    setToggleError(null)
+    dispatch({ type: 'toggleFeedback', error: null })
     run.reset()
     try {
       await update.mutateAsync({ id: item.descriptor.id, patch: { enabled } })
     } catch (error) {
-      setToggleError(formatApiError(error))
+      dispatch({ type: 'toggleFeedback', error: formatApiError(error) })
     }
   }
 
   const cardActionError = toggleError ?? (run.error ? formatApiError(run.error) : null)
   const lastSync = parseMoment(item.lastSyncAt)
   const nextRetry = parseMoment(item.nextRetryAt)
-  const unsavedInterval = intervalDraft !== null
-  /** A push sensor without config fields has nothing to disclose beyond its one-line hint. */
-  const hasConfigPanel = !push || item.descriptor.configSchema.length > 0
-  const pushHint = item.health === 'listening'
-    ? 'Push 正在监听，事件到达后自动采集。'
-    : item.config.enabled
-      ? 'Push 已启用，当前尚未监听，请查看运行状态或错误。'
-      : 'Push 监听已关闭。'
 
   return (
     <article
@@ -376,7 +273,7 @@ function SensorCard({
           ) : null}
           <div className={meta}>
             <ConnectionStatus label={health.label} tone={health.tone} />
-            {connectorId ? <span className="wrap-anywhere">绑定 {connector?.descriptor.name ?? connectorId}</span> : null}
+            {connectorId ? <span className="wrap-anywhere">绑定 {connectorLabel}</span> : null}
             <span>
               上次同步{' '}
               {lastSync ? (
@@ -450,7 +347,7 @@ function SensorCard({
             aria-expanded={expanded}
             aria-controls={panelId}
             title={unsavedInterval ? '配置 · 有未保存修改' : undefined}
-            onClick={() => setExpanded((open) => !open)}
+            onClick={() => dispatch({ type: 'toggleExpanded' })}
           >
             <SlidersHorizontal aria-hidden="true" className="size-3.5" />
             配置
@@ -473,7 +370,7 @@ function SensorCard({
             variant="ghost"
             disabled={pending}
             onClick={() => {
-              setToggleError(null)
+              dispatch({ type: 'toggleFeedback', error: null })
               run.mutate({ id: item.descriptor.id, opts: { force: true, ignoreBackoff: true } })
             }}
           >
@@ -494,33 +391,14 @@ function SensorCard({
           hasSecrets={item.config.hasSecrets}
           pending={pending}
           onSave={async (config) => {
-            setToggleError(null)
-            let intervalPatch: { intervalSec?: number | null } = {}
-            if (!push && intervalDraft !== null) {
-              const trimmed = intervalDraft.trim()
-              if (!trimmed) {
-                intervalPatch = { intervalSec: null }
-              } else {
-                const intervalSec = Number(trimmed)
-                if (
-                  !Number.isInteger(intervalSec)
-                  || intervalSec < minIntervalSec
-                  || intervalSec > MAX_INTERVAL_SEC
-                ) {
-                  throw new Error(
-                    patrol
-                      ? `巡检模式的轮询间隔须为 ${MIN_INTERVAL_PATROL_SEC} 至 ${MAX_INTERVAL_SEC} 秒的整数。`
-                      : `轮询间隔须为 ${MIN_INTERVAL_PULL_SEC} 至 ${MAX_INTERVAL_SEC} 秒的整数。`,
-                  )
-                }
-                intervalPatch = { intervalSec }
-              }
-            }
+            dispatch({ type: 'toggleFeedback', error: null })
+            const interval = buildIntervalPatch(item.descriptor.mode, intervalDraft)
+            if ('error' in interval) throw new Error(interval.error)
             await update.mutateAsync({
               id: item.descriptor.id,
-              patch: { config, ...intervalPatch },
+              patch: { config, ...interval.patch },
             })
-            setIntervalDraft(null)
+            dispatch({ type: 'configurationSaved' })
             run.reset()
           }}
         >
@@ -538,7 +416,7 @@ function SensorCard({
                 step={1}
                 placeholder={intervalPlaceholder}
                 value={intervalDisplay}
-                onChange={(event) => setIntervalDraft(event.target.value)}
+                onChange={(event) => dispatch({ type: 'intervalEdited', value: event.target.value })}
               />
             </label>
           ) : null}
@@ -574,8 +452,7 @@ function SensorCard({
   )
 }
 
-function PatrolStatus({ items }: { items: readonly SensorStatusSnapshot[] }) {
-  const patrols = items.filter(({ descriptor }) => descriptor.mode === 'agent-patrol')
+function PatrolStatus({ patrols }: { patrols: readonly SensorStatusSnapshot[] }) {
   return (
     <details className="space-y-2 rounded-xl border border-[var(--damiao-border-default)] p-3" data-testid="patrol-status">
       <summary className="cursor-pointer text-sm font-semibold">巡检状态</summary>
@@ -600,9 +477,10 @@ function PatrolStatus({ items }: { items: readonly SensorStatusSnapshot[] }) {
   )
 }
 
-function AvailableSensorPresets({ api, items }: { api: ApiClient; items: readonly SensorStatusSnapshot[] }) {
+function AvailableSensorPresets({ api, available }: {
+  api: ApiClient; available: ReturnType<typeof selectSensorsPanel>['available']
+}) {
   const install = useUpdateV2Sensor(api)
-  const available = sensorPresets.filter(({ id }) => !items.some(({ descriptor }) => descriptor.id === id))
   if (!available.length) return null
   return (
     <section className="space-y-2" aria-label="可安装的感知预设">
@@ -636,6 +514,7 @@ export function SensorsSettingsPanel({
 }) {
   const sensors = useV2Sensors(api, hasToken)
   const connectors = useV2Connectors(api, hasToken)
+  const { sections, patrols, available } = selectSensorsPanel(sensors.data?.items ?? [], focusConnectorId)
 
   return (
     <div className="space-y-5" data-testid="sensors-settings-panel">
@@ -651,43 +530,37 @@ export function SensorsSettingsPanel({
           {formatApiError(sensors.error ?? connectors.error)}
         </p>
       ) : null}
-      {[true, false].map((bound) => {
-        const title = bound ? '连接支持的感知' : '独立感知'
-        const sectionItems =
-          sensors.data?.items.filter((item) => Boolean(connectorIdFor(item)) === bound) ?? []
-        const activeCount = sectionItems.filter((item) => item.config.enabled).length
-        return (
-          <section key={String(bound)} className="space-y-2.5" aria-label={title}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">{title}</h3>
-              {sectionItems.length ? (
-                <span className="text-[11px] tabular-nums text-[var(--damiao-text-muted)]">
-                  已启用 {activeCount} / {sectionItems.length}
-                </span>
-              ) : null}
-            </div>
-            {sectionItems.map((item) => (
-              <SensorCard
-                key={item.descriptor.id}
-                item={item}
-                connectors={connectors.data?.items}
-                api={api}
-                highlighted={Boolean(focusConnectorId && connectorIdFor(item) === focusConnectorId)}
-                onOpenConnectors={onOpenConnectors}
-              />
-            ))}
-            {sensors.data && sectionItems.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[var(--damiao-border-default)] px-3 py-4 text-xs text-[var(--damiao-text-muted)]">
-                暂无此类感知。
-              </p>
+      {sections.map(({ bound, title, entries, activeCount }) => (
+        <section key={String(bound)} className="space-y-2.5" aria-label={title}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">{title}</h3>
+            {entries.length ? (
+              <span className="text-[11px] tabular-nums text-[var(--damiao-text-muted)]">
+                已启用 {activeCount} / {entries.length}
+              </span>
             ) : null}
-          </section>
-        )
-      })}
+          </div>
+          {entries.map(({ item, highlighted }) => (
+            <SensorCard
+              key={item.descriptor.id}
+              item={item}
+              connectors={connectors.data?.items}
+              api={api}
+              highlighted={highlighted}
+              onOpenConnectors={onOpenConnectors}
+            />
+          ))}
+          {sensors.data && entries.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[var(--damiao-border-default)] px-3 py-4 text-xs text-[var(--damiao-text-muted)]">
+              暂无此类感知。
+            </p>
+          ) : null}
+        </section>
+      ))}
       {hasToken && sensors.data ? (
         <>
-          <PatrolStatus items={sensors.data.items} />
-          <AvailableSensorPresets api={api} items={sensors.data.items} />
+          <PatrolStatus patrols={patrols} />
+          <AvailableSensorPresets api={api} available={available} />
         </>
       ) : null}
     </div>
