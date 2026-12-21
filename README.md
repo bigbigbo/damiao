@@ -38,6 +38,8 @@ A helpful teammate doesn't sit completely silent until you remember to ping them
 
 Damiao tracks your open loops, runs scheduled check-ins, and watches what matters in the background. When something actually changes, gets unblocked, or genuinely needs a decision, it taps you on the shoulder — instead of waiting for you to ask the same status question five times a day.
 
+New signals and periodic reviews use the same model, tools, connectors, and skills as the main conversation, in a separate session. Set preferences in `~/.damiao/memory/PROACTIVE_PREFERENCES.md`. Under `## Pause and volume`, `- Pause: all` (optionally `until YYYY-MM-DD`), `- Max: 2 per day`, and `- Max: 5 per week` apply to unsolicited updates, not reminders you scheduled. An explicit Markdown daily limit (0–100) overrides the app limit and counts from local midnight. Without it, the app limit counts from 04:00 local time. Weekly limits use the last seven days.
+
 ### 3. Connectors + awareness: moving from *human-in-the-loop* to *human-on-the-loop*
 
 The most exhausting part of modern knowledge work isn't making decisions — it's acting as human glue between GitHub PRs, Jira tickets, Slack channels, calendars, emails, and background coding agents.

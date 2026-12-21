@@ -22,6 +22,7 @@ import { watchSessionUsage } from '../src/contexts/brain/infra.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { DaemonConfig } from '../src/platform/config.js'
+import { SqliteStore } from '../src/platform/sqlite-store.js'
 import { scheduledQueryInstructions } from '../src/contexts/schedules/query.js'
 import { readSoul } from '../src/contexts/brain/soul.js'
 
@@ -346,7 +347,7 @@ test('the main system prompt is environment-neutral and the side chat prompt kee
     assert.ok(!sideChatSystemPrompt.includes(omitted), omitted)
   }
   for (const required of [
-    'schedule', 'Safety Boundary', 'Agent Home Directory', '请用户到主对话继续',
+    'schedule', 'Discretion and alignment', 'Agent Home Directory', 'PROACTIVE_PREFERENCES.md',
     '旁聊里对「手上还有什么事」「现在在做什么」「还有什么待办」这类未指明范围的提问，一律只按本旁聊的话题和 `[旁聊背景摘要]` 回答（空白旁聊直接说明本会话暂无事项），不要去读 `memory/FOCUS.md` 或列全局定时任务。',
     '仅当用户明确点名要查主对话、主线进度、全局待办或某件主线事项时，才按需 `read` 相关文件后回答，答完回到本旁聊的话题。',
   ]) {
@@ -858,12 +859,13 @@ test('foreground Pi preserves legacy MCP tools and spawns a V2-owned server only
   assert.deepEqual(await starts(), ['legacy', 'owned'])
 })
 
-async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, provider: Awaited<ReturnType<typeof loopbackModel>>['provider']) {
+async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, provider: Awaited<ReturnType<typeof loopbackModel>>['provider'],
+  options: Pick<NonNullable<Parameters<typeof startDaemon>[0]>, 'proactiveWorker'> = {}) {
   const { stateDir, stopBeforeCleanup } = dirs
   await configureLoopback(dirs, provider)
   const previous = process.env.DAMIAO_DIR
   process.env.DAMIAO_DIR = stateDir
-  const daemon = await startDaemon({ port: 0, inference: PiInference, connectors: { autoPoll: false } }).finally(() => {
+  const daemon = await startDaemon({ port: 0, inference: PiInference, connectors: { autoPoll: false }, ...options }).finally(() => {
     if (previous === undefined) delete process.env.DAMIAO_DIR
     else process.env.DAMIAO_DIR = previous
   })
@@ -891,8 +893,124 @@ async function startLoopbackDaemon(dirs: Awaited<ReturnType<typeof fixture>>, pr
     }
     assert.fail('Timed out waiting for the turn to settle')
   }
-  return { chat, json, settled }
+  return { chat, json, settled, runtime: daemon.runtime }
 }
+
+test('real Stage 2 Pi shares main tools, MCP, skills and standing context, writes an artifact and syncs only the delivered text', { timeout: 20_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { root, stateDir } = dirs
+  await writeSkill(join(stateDir, 'skills'), 'fixture-review-skill')
+  await mkdir(join(stateDir, 'memory/people'), { recursive: true })
+  await Promise.all([
+    writeFile(join(stateDir, 'AGENTS.md'), 'Review charter fixture.'),
+    writeFile(join(stateDir, 'memory/USER.md'), 'User standing fixture.'),
+    writeFile(join(stateDir, 'memory/MEMORY.md'), 'Memory standing fixture.'),
+    writeFile(join(stateDir, 'memory/ORCHESTRATION.md'), 'Orchestration standing fixture.'),
+    writeFile(join(stateDir, 'memory/PROACTIVE_PREFERENCES.md'), '## Pause and volume\n\n## Topics, sources and delivery\n- Report only verified changes.'),
+    writeFile(join(stateDir, 'memory/people/INDEX.md'), 'People index fixture.'),
+    writeFile(join(stateDir, 'SOUL.md'), '---\nname: Review persona\n---\n\nPersona standing fixture.\n'),
+    writeFile(join(stateDir, 'mcp.json'), JSON.stringify({ mcpServers: {
+      'Review Wire': { type: 'stdio', command: process.execPath, args: [new URL('./fixtures/mcp-stdio-fixture.mjs', import.meta.url).pathname],
+        enabled: true, exposure: 'direct' },
+    } })),
+  ])
+  const delivered = 'A verified change is ready.\n\nThe supporting draft is available.'
+  const connectorTool = 'mcp_review-wire__list_signals'
+  let artifact: string | undefined
+  const scripted = await loopbackModel(context, root, [
+    textReply('Foreground seeded.'),
+    toolCallReply(connectorTool, {}),
+    toolCallReply('asset_path', { title: 'Review draft', zone: 'artifact' }),
+    (send, response) => {
+      artifact = (JSON.parse(scripted.wireText(3, 'tool').at(-1)!) as { path: string }).path
+      toolCallReply('bash', { command: `printf '%s' 'Verified draft' > ${JSON.stringify(artifact)}` })(send, response)
+    },
+    toolCallReply('proactive_checkpoint_note', { note: 'Checked fixture source at revision 1.' }),
+    textReply(delivered),
+    textReply('The draft is about a verified change.'),
+  ])
+  let clock = Date.now()
+  const daemon = await startLoopbackDaemon(dirs, scripted.provider, { proactiveWorker: {
+    now: () => new Date(clock), patrolMs: 2 * 60_000, sleep: (ms) => Effect.sleep(Math.max(1, Math.min(ms, 15))),
+  } })
+  const ambient = daemon.runtime.runSync(AmbientContextService)
+  await ambient.connectorRegistry.updateConfig('mcp:review-wire', { enabled: true })
+  await daemon.chat('Seed foreground history')
+  await daemon.settled(({ messages }) => messages.some(({ content }) => content === 'Foreground seeded.'))
+  const sessionDir = join(stateDir, 'sessions')
+  const originalSessions = await readdir(sessionDir)
+  clock += 3 * 60_000
+  const store = daemon.runtime.runSync(SqliteStore)
+  for (let i = 0; i < 250; i++) {
+    const synced = await daemon.runtime.runPromise(store.read((db) => db.prepare(
+      'SELECT pi_synced_at FROM deliveries WHERE pi_synced_at IS NOT NULL').pluck().get()))
+    if (synced) break
+    if (i === 249) assert.fail('Proactive delivery was not synced to the main Pi session')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.deepEqual(await readdir(sessionDir), originalSessions)
+  assert.equal(await readFile(artifact!, 'utf8'), 'Verified draft')
+  const [foreground, background] = scripted.requests
+  const names = (request: typeof foreground) => request!.tools!.map(({ function: tool }) => tool.name).sort()
+  assert.deepEqual(names(background).filter((name) => name !== 'proactive_checkpoint_note'), names(foreground))
+  for (const name of [...nativeTools, 'schedule', 'todo', 'focus', 'world_fact', 'proactive_preferences', 'search_conversations', 'asset_path', 'asset', connectorTool]) {
+    assert.ok(names(background).includes(name), name)
+  }
+  for (const marker of ['Review charter fixture', 'User standing fixture', 'Memory standing fixture', 'Orchestration standing fixture',
+    'Report only verified changes', 'People index fixture', 'FOCUS.md', 'Persona standing fixture', 'fixture-review-skill']) {
+    assert.ok(scripted.wireText(0, 'system').join().includes(marker), marker)
+    assert.ok(scripted.wireText(1, 'system').join().includes(marker), marker)
+  }
+  const entries = reopenMainSession(stateDir).getEntries()
+  const spoken = entries.filter((entry) => entry.type === 'custom_message' && entry.customType.startsWith('proactive:'))
+  assert.equal(spoken.length, 1)
+  assert.match(JSON.stringify(spoken), /A verified change is ready/)
+  assert.doesNotMatch(JSON.stringify(entries), /New external observations|Checked fixture source/)
+  assert.equal(await daemon.runtime.runPromise(store.read((db) =>
+    db.prepare('SELECT briefing_notes FROM proactive_checkpoint WHERE id = 1').pluck().get())), 'Checked fixture source at revision 1.')
+  await daemon.chat('What was your last proactive update about?')
+  await daemon.settled(({ messages }) => messages.some(({ content }) => content === 'The draft is about a verified change.'))
+  assert.match(JSON.stringify(scripted.requests[6]?.messages), /A verified change is ready/)
+  assert.doesNotMatch(JSON.stringify(scripted.requests[6]?.messages), /Checked fixture source at revision 1/)
+})
+
+test('Stage 2 persists provider usage before a tool continuation times out and rejects side-chat creation clearly', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  let markContinuation!: () => void
+  const continuationStarted = new Promise<void>((resolve) => { markContinuation = resolve })
+  const scripted = await loopbackModel(context, dirs.root, [
+    toolCallReply('create_side_chat', { title: 'Unauthorized side chat', contextSummary: 'Background review context' }, undefined, {
+      prompt_tokens: 110, completion_tokens: 2, total_tokens: 112, prompt_tokens_details: { cached_tokens: 100 },
+    }),
+    (send) => {
+      send({ role: 'assistant', content: 'Unfinished review.' })
+      markContinuation()
+    },
+  ])
+  scripted.provider.models[0]!.cost = { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0 }
+  let clock = Date.now()
+  const daemon = await startLoopbackDaemon(dirs, scripted.provider, { proactiveWorker: {
+    now: () => new Date(clock), patrolMs: 120_000, timeoutMs: 2000, retryMs: [60_000, 60_000, 60_000],
+    sleep: (ms) => Effect.sleep(Math.max(1, Math.min(ms, 15))),
+  } })
+  const store = daemon.runtime.runSync(SqliteStore)
+  const readRun = () => daemon.runtime.runPromise(store.read((db) => db.prepare<[], {
+    status: string; input: number; output: number; effective: number; microUsd: number
+  }>(`SELECT status, input_tokens AS input, output_tokens AS output, effective_tokens AS effective, cost_micro_usd AS microUsd
+    FROM decision_runs ORDER BY rowid DESC LIMIT 1`).get()))
+  clock += 121_000
+  await continuationStarted
+  assert.match(scripted.wireText(1, 'tool').join('\n'), /创建旁聊需要用户明确指示/u)
+  const usage = { input: 110, output: 2, effective: 22, microUsd: 64 }
+  assert.deepEqual(await readRun(), { status: 'running', ...usage })
+  for (let i = 0; i < 250 && (await readRun())?.status === 'running'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.deepEqual(await readRun(), { status: 'failed', ...usage })
+  await daemon.settled(({ messages, threads }) => messages.length === 0 && (threads?.length ?? 0) === 0)
+  assert.equal(await daemon.runtime.runPromise(store.read((db) =>
+    db.prepare('SELECT COUNT(*) FROM deliveries').pluck().get())), 0)
+})
 
 test('reopened side chats continue the same persisted Pi session', { timeout: 15_000 }, async (context) => {
   const dirs = await fixture(context)

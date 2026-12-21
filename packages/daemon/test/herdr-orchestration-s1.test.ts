@@ -441,7 +441,8 @@ test('actual foreground turns receive Herdr tools only when permitted, with mana
   await writeFile(join(directory, 'memory/ORCHESTRATION.md'), '# Team preferences')
   const ready = await send('Ready')
   assert.deepEqual(toolNames(ready.request), ['herdr_cleanup', 'herdr_dispatch', 'herdr_reply', 'herdr_status'])
-  assert.equal(ready.request.herdrEnvironment?.orchestration, '# Team preferences')
+  assert.equal(ready.request.instructions.match(/## ORCHESTRATION\.md\n# Team preferences/g)?.length, 1)
+  assert.equal(ready.request.herdrEnvironment?.orchestration, undefined)
   const thread = await json<{ id: string; version: number }>('/threads', 201, 'POST', {
     clientRequestId: randomUUID(), expectedVersion: 0, title: '工位排障',
   })
@@ -475,7 +476,7 @@ test('actual foreground turns receive Herdr tools only when permitted, with mana
   await rm(path)
   await mkdir(path)
   const unreadable = await send('Unreadable orchestration file')
-  assert.equal(unreadable.request.herdrEnvironment?.orchestration, '')
+  assert.doesNotMatch(unreadable.request.instructions, /## ORCHESTRATION\.md\n/)
   assert.ok(toolNames(unreadable.request).includes('herdr_status'))
   await writeFile(join(directory, 'skills.json'), '{broken')
   const corrupted = await send('Unreadable skill settings')

@@ -3,6 +3,7 @@ import {
   type AssistantSoul, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
+import type { ProactiveAgentBridge } from '../proactive/agent.js'
 
 export interface TurnContext {
   message: Message
@@ -82,6 +83,7 @@ export interface InferenceTokenUsage {
   readonly cacheWrite: number
   readonly total: number
   readonly effective: number
+  readonly costMicroUsd?: number
 }
 
 export interface BackgroundReadOnlyGuard {
@@ -132,6 +134,8 @@ export interface InferenceRequest {
   assetGuard?: { readonly protectedPaths: () => readonly string[] }
   /** Tokens this call may still spend; once reached, no further model request (tool continuation) is made. */
   tokenBudget?: number
+  /** Measured provider cost allowed before another tool continuation, in millionths of a dollar. */
+  costBudgetMicroUsd?: number
   /**
    * Reply cap, set in the provider request (lowered or added). A model whose API cannot carry one is refused before
    * anything is sent; as a backstop the reply is cut once its bytes pass it.
@@ -163,7 +167,7 @@ export class BrainService extends Context.Service<BrainService, {
   generateOrchestrationDraft(input: GenerateOrchestrationDraftInput): Effect.Effect<GenerateOrchestrationDraftResult, InferenceError>
   deltas: PubSub.PubSub<BrainDelta>
   activeTurns(): number
-  syncProactiveMessage?(message: Pick<Message, 'id' | 'content' | 'createdAt'>, signal: AbortSignal): Promise<boolean>
+  proactiveAgent: ProactiveAgentBridge
   activeMessages(): readonly MessageId[]
   abortTurn(input?: {
     readonly threadId?: ThreadId | null

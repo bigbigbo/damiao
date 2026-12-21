@@ -16,6 +16,7 @@ import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { computeContentHash, evictOverflowFragmentsInTx, ingestAmbientFragmentsInTx } from '../src/contexts/connectors/sqlite.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { HerdrGateway, makeHerdrGateway } from '../src/platform/herdr-gateway.js'
+import { migrateProactive, repairLegacyProactiveTodos } from '../src/platform/migrate-proactive.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { SCHEMA_VERSION, SqliteStore, type Connection } from '../src/platform/sqlite-store.js'
 import {
@@ -939,7 +940,7 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
   const upgraded = await start(root)
   const state = await upgraded.api<ProactiveState>('/proactive/state', 200)
   const pendingTodo = state.todos.find(({ id }) => id === 'pending')!
-  assert.equal(pendingTodo.needsReconfirmation, true)
+  assert.equal(pendingTodo.state, 'faded')
   assert.deepEqual(state.preferences.excludedSources, ['sender:release-wire:ci%20bot', 'sensor:muted'])
   const backupDirectory = join(root, 'migration-backups')
   const backups = await readdir(backupDirectory)
@@ -962,7 +963,7 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
       { id: 'dropped', state: 'dismissed', owner: 'external', closedAt: recent },
       { id: 'finished', state: 'done', owner: 'user', closedAt: recent },
       { id: 'parked', state: 'open', owner: 'user', closedAt: null },
-      { id: 'pending', state: 'open', owner: 'assistant', closedAt: null },
+      { id: 'pending', state: 'faded', owner: 'assistant', closedAt: pendingTodo.closedAt },
     ])
     const pending = db.prepare<[], {
       legacy_ref: string; report_required: number; due_at: string; snoozed_until: string; evidence_json: string
@@ -987,7 +988,8 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
   })
 
   const confirmed = await upgraded.api<ProactiveTodo>('/proactive/todos/pending', 200,
-    { version: pendingTodo.version, claim: true }, 'PATCH')
+    { version: pendingTodo.version, state: 'open', claim: true }, 'PATCH')
+  assert.equal(confirmed.state, 'open')
   assert.equal(confirmed.needsReconfirmation, undefined)
   assert.equal(confirmed.version, pendingTodo.version + 1)
 
@@ -1009,6 +1011,70 @@ test('v24 upgrades from a private WAL-inclusive backup and preserves legacy Todo
   const reopened = await start(root)
   assert.equal(await reopened.read((db) => db.prepare('SELECT COUNT(*) FROM todos').pluck().get()), 4)
   assert.deepEqual(await readdir(backupDirectory), backups)
+})
+
+test('v25 repairs untouched legacy sensor and presumed-done imports but preserves real open and user-edited todos', async (t) => {
+  const { root, start } = await fixture(t)
+  await (await start(root)).stop()
+  const path = join(root, 'damiao.db')
+  const old = new Database(path)
+  const now = new Date()
+  const iso = now.toISOString()
+  old.pragma('foreign_keys = OFF')
+  old.exec(legacySchemaFixtureSql)
+  old.exec(`
+    INSERT INTO loops (id, source_key, title, court, trust, state, engaged_at, created_at, updated_at) VALUES
+      ('zombie', 'sensor:fixture:obsolete', 'Old auto-import', 'you', 'explicit', 'open', NULL, '${iso}', '${iso}'),
+      ('presumed', 'focus:F-01', 'Probably resolved', 'you', 'explicit', 'presumed_done', NULL, '${iso}', '${iso}'),
+      ('claimed', 'sensor:fixture:claimed', 'Claimed task', 'me', 'explicit', 'open', '${iso}', '${iso}', '${iso}'),
+      ('edited', 'sensor:fixture:edited', 'Previously imported', 'you', 'explicit', 'open', NULL, '${iso}', '${iso}');
+  `)
+  migrateProactive(old, now)
+  old.exec(`
+    PRAGMA user_version = 25;
+    UPDATE proactive_preferences SET config_json = '{"enabled":true,"muted":false,"engine":"auto","dailyUsdCap":0.25,
+      "windowHours":48,"dailyMessages":3,"excludedSources":[],"rules":[]}' WHERE id = 1;
+    UPDATE todos SET title = 'User edited this', version = 2 WHERE id = 'edited';
+    INSERT INTO todos (id,title,subject,intent_key,material_key,origin,state,owner,completion,created_at,updated_at)
+      VALUES ('new','New open task','manual:new','todo','initial','explicit','open','user','manual','${iso}','${iso}');
+    INSERT INTO focus (id,todo_id,subject,label,source_ref,started_at)
+      VALUES ('active','claimed','legacy:claimed','Claimed task','manual','${iso}');
+  `)
+  old.close()
+  const upgraded = await start(root)
+  const items = await upgraded.api<ProactiveState>('/proactive/state', 200)
+  const stateById = Object.fromEntries(items.todos.map(({ id, state, origin, version, reviewNote }) => [id, { state, origin, version, reviewNote }]))
+  assert.deepEqual(Object.entries(stateById).filter(([, { state }]) => state === 'open').map(([id]) => id).sort(),
+    ['claimed', 'edited', 'new'])
+  assert.equal(stateById.zombie?.origin, 'inferred')
+  assert.equal(stateById.zombie?.state, 'faded')
+  assert.equal(stateById.presumed?.state, 'faded')
+  assert.match(stateById.presumed?.reviewNote ?? '', /can be reopened/)
+  assert.equal(items.focus?.todoId, 'claimed')
+  assert.equal(items.preferences.dailyUsdCap, 10)
+  await upgraded.write((db) => {
+    const before = db.prepare('SELECT * FROM todos ORDER BY id').all()
+    repairLegacyProactiveTodos(db, new Date(now.getTime() + 1000))
+    assert.deepEqual(db.prepare('SELECT * FROM todos ORDER BY id').all(), before)
+    assert.deepEqual(db.pragma('foreign_key_check'), [])
+  })
+})
+
+test('v26 budget migration preserves raw usage and backfills the previous token charge', async (t) => {
+  const { root, start } = await fixture(t)
+  await (await start(root)).stop()
+  const old = new Database(join(root, 'damiao.db'))
+  try {
+    old.exec(`
+      ALTER TABLE decision_runs DROP COLUMN effective_tokens;
+      PRAGMA user_version = 26;
+      INSERT INTO decision_runs (id,snapshot_key,day_key,engine,rubric,status,input_tokens,output_tokens,cost_micro_usd,started_at)
+      VALUES ('old','snapshot','2026-11-20','main','two-stage-v1','failed',120,5,20,'${at(0)}');
+    `)
+  } finally { old.close() }
+  const upgraded = await start(root)
+  assert.deepEqual(await upgraded.read((db) => db.prepare(`SELECT input_tokens, output_tokens, effective_tokens, cost_micro_usd
+    FROM decision_runs WHERE id = 'old'`).get()), { input_tokens: 120, output_tokens: 5, effective_tokens: 125, cost_micro_usd: 20 })
 })
 
 test('a sensor replay claims a v24 Feed in place without renewing it or advancing the checkpoint', async (t) => {
@@ -1063,7 +1129,7 @@ test('a sensor replay claims a v24 Feed in place without renewing it or advancin
   assert.deepEqual(indexed.items.map(({ id }) => id), ['old-feed'])
 })
 
-test('a failed v25 integrity check rolls back both historical and new migration steps', async (t) => {
+test('a failed integrity check rolls back both historical and new migration steps', async (t) => {
   const { root, start } = await fixture(t)
   await (await start(root)).stop()
   const path = join(root, 'damiao.db')
@@ -1074,7 +1140,7 @@ test('a failed v25 integrity check rolls back both historical and new migration 
     INSERT INTO loop_objects VALUES ('orphan', 'fixture:object');`)
   const before = schemaOf(old)
   old.close()
-  await assert.rejects(start(root), /Database foreign key check failed after v25 migration/)
+  await assert.rejects(start(root), new RegExp(`Database foreign key check failed after v${SCHEMA_VERSION} migration`))
   const failed = new Database(path, { readonly: true })
   try {
     assert.equal(failed.pragma('user_version', { simple: true }), 23)

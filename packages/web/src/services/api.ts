@@ -563,6 +563,12 @@ export function createApiClient(config: ApiClientConfig) {
       })
     },
 
+    reopenProactiveTodo(id: string, version: number) {
+      return requestJson(`/v1/proactive/todos/${encodeURIComponent(id)}`, ProactiveTodo, {
+        method: 'PATCH', body: { version, state: 'open' },
+      })
+    },
+
     getProactiveRuns(signal?: AbortSignal) {
       return requestJson('/v1/proactive/runs', ProactiveRunsPayload, { signal })
     },

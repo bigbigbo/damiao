@@ -10,7 +10,7 @@ import { Context, Effect, Layer, Option, PubSub, Stream } from 'effect'
 import { migrateLegacyFocusReminders, readLegacyFocusReminders } from '../contexts/schedules/legacy.js'
 import { DaemonConfig } from './config.js'
 import { EventPubSub } from './event-pubsub.js'
-import { migrateProactive } from './migrate-proactive.js'
+import { migrateProactive, migrateProactiveAgent } from './migrate-proactive.js'
 import { normalizeObjectKey } from './object-key.js'
 import { safeHttpUrl } from './safe-http-url.js'
 import {
@@ -28,6 +28,7 @@ import {
   migrateV20ToV21Sql,
   migrateV21ToV23Sql,
   migrateV22ToV23Sql,
+  migrateV26ToV27Sql,
   migrateV5ToV6Sql,
   migrateV6ToV7Sql,
   migrateV7ToV8Sql,
@@ -52,7 +53,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 25
+export const SCHEMA_VERSION = 27
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -261,8 +262,12 @@ async function openDatabase(path: string, directory: string) {
           throw new Error(`Unsupported database schema version: ${version}`)
         }
         if (version !== 0) await backupBeforeUpgrade(path, directory, version)
-        migrateToV24(db, directory, version)
-        migrateProactive(db)
+        if (version < 25) {
+          migrateToV24(db, directory, version)
+          migrateProactive(db)
+        }
+        if (version < 26) migrateProactiveAgent(db)
+        db.exec(migrateV26ToV27Sql)
         if ((db.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
         }

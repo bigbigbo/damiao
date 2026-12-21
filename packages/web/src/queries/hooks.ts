@@ -142,11 +142,11 @@ export function useProactiveState(api: ApiClient, enabled: boolean) {
   })
 }
 
-export function useUndoProactiveCompletion(api: ApiClient) {
+export function useReopenProactiveTodo(api: ApiClient) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, version }: Pick<ProactiveState['todos'][number], 'id' | 'version'>) =>
-      Effect.runPromise(api.undoProactiveCompletion(id, version)),
+    mutationFn: ({ todo: { id, version }, undoVerified }: { todo: ProactiveState['todos'][number]; undoVerified: boolean }) =>
+      Effect.runPromise(undoVerified ? api.undoProactiveCompletion(id, version) : api.reopenProactiveTodo(id, version)),
     onSettled: () => { void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveState }) },
   })
 }

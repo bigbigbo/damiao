@@ -24,11 +24,10 @@ const usd = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'USD',
 function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: ProactivePreferences }) {
   const [enabled, setEnabled] = useState<boolean>()
   const [muted, setMuted] = useState<boolean>()
-  const [engine, setEngine] = useState<ProactivePreferences['engine']>()
   const [sources, setSources] = useState<string>()
   const [numbers, setNumbers] = useState<Partial<Record<(typeof limits)[number]['key'], string>>>({})
   const update = useUpdateProactivePreferences(api)
-  const dirty = enabled !== undefined || muted !== undefined || engine !== undefined || sources !== undefined || Object.keys(numbers).length > 0
+  const dirty = enabled !== undefined || muted !== undefined || sources !== undefined || Object.keys(numbers).length > 0
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -37,13 +36,11 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
       await update.mutateAsync({
         ...(enabled === undefined ? {} : { enabled }),
         ...(muted === undefined ? {} : { muted }),
-        ...(engine === undefined ? {} : { engine }),
         ...(excludedSources === undefined ? {} : { excludedSources }),
         ...Object.fromEntries(Object.entries(numbers).map(([key, value]) => [key, Number(value)])),
       })
       setEnabled(undefined)
       setMuted(undefined)
-      setEngine(undefined)
       setSources(undefined)
       setNumbers({})
     } catch {
@@ -59,12 +56,6 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
           <label className="flex items-center gap-2"><input type="checkbox" checked={muted ?? preferences.muted} onChange={(event) => setMuted(event.target.checked)} />全局静音</label>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            <span>决策引擎</span>
-            <select className={fieldClass} value={engine ?? preferences.engine} onChange={(event) => setEngine(event.target.value as ProactivePreferences['engine'])}>
-              {Object.entries(engineLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
-          </label>
           {limits.map(({ key, label, min, max, step }) => (
             <label key={key} className="space-y-1 text-sm">
               <span>{label}</span>
@@ -125,7 +116,7 @@ export function ProactiveSettings({ api }: { api: ApiClient }) {
     <Card>
       <CardHeader>
         <CardTitle>主动偏好</CardTitle>
-        <CardDescription>全局静音不会影响明确设置的定时任务。</CardDescription>
+        <CardDescription>主动核查与主对话使用同一模型。全局静音不会影响明确设置的定时任务。</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {state.data ? <PreferencesForm api={api} preferences={state.data.preferences} /> : state.isError ? (

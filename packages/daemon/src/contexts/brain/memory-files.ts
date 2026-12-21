@@ -7,6 +7,9 @@ export const standingMarkdownLimits = {
   'USER.md': 6144,
   'MEMORY.md': 6144,
   'FOCUS.md': 8192,
+  'ORCHESTRATION.md': 6144,
+  'PROACTIVE_PREFERENCES.md': 6144,
+  'people/INDEX.md': 6144,
 } as const
 
 export async function readMemoryFile(path: string): Promise<string | undefined> {

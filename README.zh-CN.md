@@ -44,9 +44,9 @@ https://github.com/user-attachments/assets/f2b8cbd7-2993-4dc8-bf96-c5f9470570b8
 
 全新 Agent Home 默认不安装任何感知器。要启用预设，可用 `PATCH /v1/v2/connectors/:id` 和 `PATCH /v1/sensors/:id` 分别配置并启用连接器与感知器，例如 `github` / `github-prs`、`jira` / `jira-assigned`。已有显式配置会保留；启用 GitHub 小应用不会替你开启 Proactive 感知。
 
-自定义连接器可实现 `ConnectorVerification`。MCP 连接器也可在 `config` 中声明 `readOnlyTools: ["read_ticket"]` 和 `verifyTool: { "toolName": "read_ticket", "argMap": { "ticket": "id" } }`。宿主仅从感知器提供的 `mcp` v1 locator 取参数；工具须在 `structuredContent` 中返回与目标相符的 `objectKey`、`revision`、`status` 和 `proof`。没有核实能力的来源只能在静默消息里按原始来源与时间引用历史线索，不能响铃或自动结案。
+新动态和定期巡检会唤醒一个独立会话，复用主对话的模型、工具、连接器和 Skills。外部动态只作为线索；模型会通过工具查证现状，有值得提醒的变化才发消息。待办核查可附说明标记完成或淡出，也可从待办历史恢复；不用为每项待办预先绑定核查器。记录待办不等于设置提醒。
 
-要让连接器自动核实待办结案，可在创建待办时提供 `completionFeedId` 与 `completionCondition`，明确授权以该对象的连接器结案状态为准。自动结案可在待办历史中撤销，期限为 7 天。
+可在 `~/.damiao/memory/PROACTIVE_PREFERENCES.md` 的 `## Pause and volume` 下填写 `- Pause: all`（可加 `until YYYY-MM-DD`）、`- Max: 2 per day` 或 `- Max: 5 per week`。文件中的日限（0–100）覆盖应用设置，从本地午夜起计；未配置时，应用日限从本地 04:00 起计。周限按最近七天计数；这些偏好不影响你明确设置的定时任务。
 
 ### 4. 我需要它越用越顺手——可读、可改的 Memory
 

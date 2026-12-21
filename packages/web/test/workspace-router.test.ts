@@ -887,6 +887,34 @@ test('Focus todo history keeps verified completion undo retryable', async (conte
   assert.deepEqual(updates, [{ version: 1, undoVerified: true }, { version: 1, undoVerified: true }])
 })
 
+test('Focus todo history displays review notes and restores a faded manual todo', async (context) => {
+  const at = active.updatedAt
+  let todo = {
+    id: 'todo-faded', legacyRef: null, title: '淡出的待办', subject: 'review',
+    intentKey: 'todo', materialKey: 'initial', origin: 'explicit', state: 'faded', owner: 'user',
+    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: at as string | null, closeReason: 'reviewed' as string | null, version: 3, createdAt: at, updatedAt: at,
+    reviewNote: '旧计划已替换。',
+  }
+  const updates: unknown[] = []
+  const { act, query, until } = await mountWorkspace(context, ['/focus'], (url, init) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json({ ...emptyProactiveState, todos: [todo] })
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/proactive/todos/todo-faded' && init.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)))
+      todo = { ...todo, state: 'open', closedAt: null, closeReason: null, version: 4 }
+      return Response.json(todo)
+    }
+  })
+  const button = (label: string) => [...query('main aside')!.querySelectorAll('button')].find((item) => item.textContent?.trim() === label)
+  await until(() => button('待办历史（1）'))
+  await act(() => button('待办历史（1）')!.click())
+  assert.match(query('main aside')?.textContent ?? '', /核查：旧计划已替换。/)
+  await act(() => button('重新打开')!.click())
+  await until(() => query('main [aria-label="1 项开放待办"]'))
+  assert.deepEqual(updates, [{ version: 3, state: 'open' }])
+})
+
 test('unfocused sidechat reload preserves read cursor until focus and keeps main unread intact', async (context) => {
   const readKey = 'damiao.conversation-read.v1'
   const mainMessage: Message = {

@@ -1,5 +1,6 @@
-import { migrateV24ToV25Sql, proactiveFeedWindowMs } from './schema.js'
+import { migrateV24ToV25Sql, migrateV25ToV26Sql, proactiveFeedWindowMs } from './schema.js'
 import type { Connection } from './sqlite-store.js'
+import { defaultProactiveUsdCap } from '../contexts/proactive/preferences.js'
 
 const retainedLoopSql = `
   l.trust = 'explicit' OR l.fulfillment = 1 OR l.engaged_at IS NOT NULL
@@ -76,4 +77,32 @@ export function migrateProactive(db: Connection, now = new Date()): void {
     )
     WHERE day_key IS NOT NULL GROUP BY day_key;
   `)
+}
+
+export function repairLegacyProactiveTodos(db: Connection, now: Date): void {
+  const iso = now.toISOString()
+  db.prepare(`
+    WITH imported AS (
+      SELECT t.id, l.source_key LIKE 'sensor:%' AND l.engaged_at IS NULL AND l.fulfillment = 0
+        AND t.evidence_json ->> '$.continuation' IS NULL AS unclaimed_sensor
+      FROM todos t JOIN loops l ON l.id = t.id
+      WHERE t.subject = 'legacy:' || l.id AND t.version = 1 AND t.state = 'open' AND t.completion = 'manual'
+        AND t.evidence_json ->> '$.legacyState' = l.state
+    )
+    UPDATE todos SET state = 'faded',
+      origin = CASE WHEN imported.unclaimed_sensor THEN 'inferred' ELSE todos.origin END,
+      closed_at = ?, updated_at = ?, version = version + 1, close_reason = 'legacy_unconfirmed',
+      evidence_json = json_set(evidence_json, '$.reviewNote', 'Archived an unconfirmed legacy item; it can be reopened.')
+    FROM imported WHERE todos.id = imported.id
+      AND (imported.unclaimed_sensor OR todos.evidence_json ->> '$.legacyState' = 'presumed_done')
+  `).run(iso, iso)
+  db.prepare(`UPDATE focus SET ended_at = ?, version = version + 1
+    WHERE ended_at IS NULL AND todo_id IN (SELECT id FROM todos WHERE close_reason = 'legacy_unconfirmed')`).run(iso)
+}
+
+export function migrateProactiveAgent(db: Connection, now = new Date()): void {
+  db.exec(migrateV25ToV26Sql)
+  repairLegacyProactiveTodos(db, now)
+  db.prepare(`UPDATE proactive_preferences SET config_json = json_set(config_json, '$.dailyUsdCap', ?)
+    WHERE config_json ->> '$.dailyUsdCap' = 0.25`).run(defaultProactiveUsdCap)
 }

@@ -99,6 +99,11 @@ test('manual state is single-write, versioned and projected without a visible me
   assert.deepEqual((await state()).focus, original)
   await api(`/proactive/todos/${review.id}`, 409, 'PATCH', { version: review.version + 1, state: 'done' })
   await api(`/proactive/todos/${release.id}`, 400, 'PATCH', { version: release.version, state: 'faded' })
+  const faded = await api<typeof release>(`/proactive/todos/${release.id}`, 200, 'PATCH', {
+    version: release.version, state: 'faded', reviewNote: 'Removed from the plan.',
+  })
+  assert.equal(faded.reviewNote, 'Removed from the plan.')
+  await api(`/proactive/todos/${release.id}`, 200, 'PATCH', { version: faded.version, state: 'open' })
   await api(`/proactive/todos/${review.id}`, 200, 'PATCH', { version: review.version, state: 'done' })
   assert.equal((await state()).focus, null)
   assert.match(await readFocus(), /## 已关闭[^\n]*\n\n- .*Review PR 2386：已完成/)

@@ -2,12 +2,13 @@ import { once } from 'node:events'
 import { createAdaptorServer } from '@hono/node-server'
 import { Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
 import { AssetsService } from '../contexts/assets/index.js'
+import { readBackgroundTokenCap } from '../contexts/brain/background.js'
 import { CapabilitySettings } from '../contexts/brain/capabilities.js'
 import { HerdrObserver } from '../contexts/brain/herdr-observer.js'
 import { BrainInference, BrainService } from '../contexts/brain/domain.js'
 import { HerdrOrchestrationService } from '../contexts/brain/herdr-dispatch.js'
 import { brainLayer } from '../contexts/brain/infra.js'
-import { defaultSoul, initializeSoul, readSoul } from '../contexts/brain/soul.js'
+import { initializeSoul } from '../contexts/brain/soul.js'
 import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { AmbientContextService } from '../contexts/connectors/domain.js'
 import { makeAmbientContextLayer, type AmbientConnectorsOptions } from '../contexts/connectors/index.js'
@@ -45,7 +46,7 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
   scheduleClock?: Parameters<typeof makeSchedules>[1]
   memoryClock?: { intervalMs?: number; now?: () => Date }
   proactiveClock?: () => Date
-  proactiveWorker?: ProactiveWorkerOptions
+  proactiveWorker?: Omit<ProactiveWorkerOptions, 'tokenCap'> & { tokenCap?: number }
 } = {}) {
   const runner = commandRunner ?? CommandRunner.live
   const cliProbes = CodingCliProbe.layer.pipe(Layer.provide(runner))
@@ -91,14 +92,12 @@ export async function startDaemon({ port = defaultPort, inference, herdrPollInte
       yield* Effect.try(() => assets.start()).pipe(Effect.catch((error) => Effect.logWarning('Asset index sync failed', error)))
       const brain = Option.getOrUndefined(yield* Effect.serviceOption(BrainService))
       const presence = createProactivePresence()
-      const worker = proactiveWorker ? makeProactiveWorker({
+      const worker = proactiveWorker && brain ? makeProactiveWorker({
         directory, store: yield* SqliteStore, ambient: yield* AmbientContextService, project: proactive.project, presence,
-        activeTurns: () => brain?.activeTurns() ?? 0, hasStreams: presence.hasStreams, syncPi: brain?.syncProactiveMessage,
-        soul: async () => {
-          const soul = await readSoul(directory).catch(() => defaultSoul)
-          return `${soul.name}\n${soul.personality}`
-        },
-      }, proactiveWorker) : null
+        activeTurns: brain.activeTurns, hasStreams: presence.hasStreams, agent: brain.proactiveAgent,
+      }, {
+        ...proactiveWorker, tokenCap: proactiveWorker.tokenCap ?? (yield* Effect.promise(() => readBackgroundTokenCap(directory))),
+      }) : null
       if (worker) yield* worker.start()
       const app = createGateway(runtime, token, brain, {
         directory, schedules, assets, herdr, codingClis, herdrOrchestration, proactive, presence, proactiveRuns: worker?.runs,
