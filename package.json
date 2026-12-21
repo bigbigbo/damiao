@@ -24,8 +24,10 @@
     "preview:web": "pnpm --filter @damiao/web build && pnpm --filter @damiao/web preview",
     "build": "pnpm --filter @damiao/web build",
     "typecheck": "pnpm -r typecheck && tsc -p test/tsconfig.json",
-    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/prompts verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack",
+    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/prompts verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack && pnpm test:tla",
     "test:fullstack": "node --import tsx --test test/*.test.ts",
+    "test:tla": "tla 'test/tla/*.tla.ts' -noTE -seed 1 -fp 0",
+    "test:tla:negative": "node --test test/tla/checker.test.mjs",
     "launchd:plist": "pnpm --silent --filter @damiao/daemon launchd:plist"
   },
   "devDependencies": {
@@ -34,6 +36,7 @@
     "@tanstack/react-query": "^5.108.2",
     "@types/node": "^24.19.2",
     "effect": "^4.1.5",
+    "tla": "^0.0.24",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "xstate": "^5.33.4"

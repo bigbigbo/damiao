@@ -19,3 +19,5 @@ Put new and refactored LLM prompts in `@damiao/prompts` with typed parameter sch
 ## Verification and open-source hygiene
 
 Before submitting changes, run `pnpm typecheck`, `pnpm verify`, and `pnpm build` from the repository root. Use synthetic fixtures only. Keep private paths, credentials, real user data, and hardcoded personal or company workflows out of the kernel and core. Do not bypass Gitleaks.
+
+For changes to concurrent protocols, update the bounded `test/tla/*.tla.ts` models alongside deterministic regression tests. Cite the production transitions, split actions at interleaving boundaries, and state the bounds and fairness assumptions. Run `pnpm test:tla` (also part of `pnpm verify`); `pnpm test:tla:negative` confirms the checker rejects a known violation. See [the model notes](test/tla/README.md).
