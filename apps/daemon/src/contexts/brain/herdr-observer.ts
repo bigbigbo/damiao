@@ -144,10 +144,11 @@ export class HerdrObserver {
           : worker.state === 'starting' && worker.control === 'drive' ? 'starting'
           : agent.status === 'blocked' || (stalled && worker.state !== 'completed') ? 'needs_input' : worker.state
         const stableWorking = agent.status === 'working' && now - since >= 60_000
-        const resumed = Boolean(worker.questionMessageId) && (completed || stableWorking
+        const alreadySettled = state === 'completed' && ['idle', 'done'].includes(agent.status)
+        const resumed = Boolean(worker.questionMessageId) && (completed || alreadySettled || stableWorking
           || (agent.status === 'working' || startupReady) && stateAdvanced)
         const reset = completed || stableWorking || resumed
-        if (completed) recordHerdrCompletion(db, worker, agent.completionSeq, agent.stateChangeSeq, now)
+        if (completed || (alreadySettled && resumed)) recordHerdrCompletion(db, worker, agent.completionSeq, agent.stateChangeSeq, now)
         const interval = Math.min(40, 10 * 2 ** activity.milestone) * 60_000
         if (state === 'working' && now - activity.checkedAt >= interval) {
           activity.checkedAt = now
@@ -160,7 +161,7 @@ export class HerdrObserver {
           .run(state, agent.stateChangeSeq, completed || !advanced ? agent.completionSeq ?? worker.seenCompletionSeq : worker.seenCompletionSeq, agent.terminalId, agent.agentSessionId,
             reset ? 0 : worker.autoStreak, reset ? 0 : worker.sameBlockCount, reset ? null : worker.blockHash, resumed ? null : worker.questionMessageId,
             state !== worker.state || resumed ? new Date(now).toISOString() : worker.updatedAt, worker.id)
-        if (resumed && !completed) {
+        if (resumed && state !== 'completed') {
           recordHerdrEvent(db, worker, 'milestone', `resumed:${worker.questionMessageId}`, { reason: 'terminal_resume' }, now)
         }
         if ((!worker.questionMessageId || resumed) && !completed && state !== 'completed' && reason) {

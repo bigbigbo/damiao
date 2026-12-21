@@ -97,7 +97,8 @@ export function needsHerdrInput(db: Connection, worker: WorkerRow, reason: 'star
 }
 
 export function markHerdrExit(db: Connection, worker: WorkerRow, now = Date.now()) {
-  db.prepare("UPDATE herdr_workers SET state = 'exited', updated_at = ? WHERE id = ?")
+  db.prepare(`UPDATE herdr_workers SET state = 'exited', updated_at = ?,
+    question_message_id = CASE WHEN state = 'completed' THEN NULL ELSE question_message_id END WHERE id = ?`)
     .run(new Date(now).toISOString(), worker.id)
   recordHerdrEvent(db, worker, 'exited', worker.terminalId ?? 'init', {}, now)
 }
@@ -117,26 +118,31 @@ export function clearHerdrQuestion(db: Connection, worker: WorkerRow, userMessag
 }
 
 export function resumeHerdrSession(db: Connection, id: string, threadId: ThreadId | null, userMessageId: MessageId) {
-  const questions = db.prepare<[string, ThreadId | null, MessageId], { id: MessageId; scope: 'worker' | 'session' }>(`
-    SELECT q.id, CASE WHEN ref.json ->> (ref.fullkey || '.scope') = 'session' OR (ref.json ->> (ref.fullkey || '.scope') IS NULL AND (
+  const questions = db.prepare<[string, ThreadId | null, MessageId], { id: MessageId; scope: 'worker' | 'session'; beforeReply: number }>(`
+    SELECT q.id, q.seq < u.seq AS beforeReply, CASE WHEN ref.json ->> (ref.fullkey || '.scope') = 'session' OR (ref.json ->> (ref.fullkey || '.scope') IS NULL AND (
       q.content GLOB '本段协调已用完 [0-9]* 轮。当前工位：*' OR q.content LIKE '后台协调连续 4 次失败，暂时无法继续。当前工位：%'
     )) THEN 'session' ELSE 'worker' END AS scope
     FROM messages u JOIN messages q ON q.thread_id IS u.thread_id, json_each(q.refs_json) AS ref
     WHERE ref.json ->> (ref.fullkey || '.kind') = 'herdr_question' AND ref.json ->> (ref.fullkey || '.sessionId') = ?
-      AND q.role = 'assistant' AND u.thread_id IS ? AND u.id = ? AND u.role = 'user' AND u.seq > q.seq
+      AND q.role = 'assistant' AND u.thread_id IS ? AND u.id = ? AND u.role = 'user'
+    ORDER BY q.seq DESC
   `).all(id, threadId, userMessageId)
-  if (!questions.length) return false
+  const latest = questions[0]
+  if (!latest?.beforeReply) return false
   const timestamp = new Date().toISOString()
   if (!db.prepare(`
     UPDATE herdr_sessions SET needs_attention = 0, wake_at = 0, epoch = epoch + 1, updated_at = ?
     WHERE id = ? AND thread_id IS ? AND status = 'active' AND needs_attention = 1
   `).run(timestamp, id, threadId).changes) return false
   const sessionQuestions = questions.filter(({ scope }) => scope === 'session').map(({ id }) => id)
-  const resumed = db.prepare<[string, string, string], WorkerRow>(`
+  // The old final-turn escalation marked its pause as worker-scoped even for workers not waiting for input.
+  const resumed = db.prepare<[string, string, string, MessageId], WorkerRow>(`
     UPDATE herdr_workers SET question_message_id = NULL, auto_streak = 0, same_block_count = 0, block_hash = NULL, updated_at = ?
-    WHERE session_id = ? AND status = 'live'
-      AND question_message_id IN (SELECT value FROM json_each(?)) RETURNING ${workerColumns}
-  `).all(timestamp, id, JSON.stringify(sessionQuestions))
+    WHERE session_id = ? AND status = 'live' AND (
+      question_message_id IN (SELECT value FROM json_each(?))
+      OR (question_message_id = ? AND state IN ('working', 'completed'))
+    ) RETURNING ${workerColumns}
+  `).all(timestamp, id, JSON.stringify(sessionQuestions), latest.id)
   for (const worker of resumed) {
     if (worker.state === 'starting' || worker.state === 'needs_input') {
       recordHerdrEvent(db, worker, 'needs_input', `resume:${userMessageId}`, { reason: 'resume' })

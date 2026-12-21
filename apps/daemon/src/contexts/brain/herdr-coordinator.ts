@@ -200,12 +200,13 @@ export class HerdrCoordinator {
     })
     if (!batch) return
     const { session, events, workers } = batch
-    const isCurrent = (db: Connection) => this.options.enabled() && Boolean(db.prepare(`
+    const isCurrent = (db: Connection, requireUnpaused = false) => this.options.enabled() && Boolean(db.prepare(`
       SELECT 1 FROM herdr_sessions WHERE id = ? AND epoch = ? AND lease_owner = ? AND status = 'active' AND lease_expires_at > ?
-    `).get(id, session.epoch, lease, Date.now()))
+        AND (? = 0 OR needs_attention = 0)
+    `).get(id, session.epoch, lease, Date.now(), Number(requireUnpaused)))
     const fence = (db: Connection) => {
       signal.throwIfAborted()
-      if (!isCurrent(db)) refuse('协调会话已变更。')
+      if (!isCurrent(db, true)) refuse('协调会话已变更。')
     }
     const collect = (message: Message | undefined) => { if (message) posted.push(message) }
     const select = (db: Connection, target: string) => {
@@ -495,20 +496,25 @@ export class HerdrCoordinator {
         else outcome.noted = true
         return { status: 'saved' }
       }),
-      tool('escalate_to_user', 'Ask the user in the originating chat and park the specified workers. For an observation-only worker, ask the user to act in the terminal.', questionSchema, async ({ workers, message, options }) => {
+      tool('escalate_to_user', 'Ask the user in the originating chat. Park only targeted workers waiting for input or blocked at startup. For an observation-only worker, ask the user to act in the terminal. With no such target, pause the session without parking workers; use an empty list for a session-wide decision.', questionSchema, async ({ workers, message, options }) => {
         const question = await this.write((db, tx) => {
           fence(db)
-          const rows = [...new Map(workers.map((target) => {
+          const targets = [...new Map(workers.map((target) => {
             const row = select(db, target)
             return [row.id, row] as const
           })).values()]
-          if (!rows.length) return refuse('请选择需要用户答复的工位。')
-          if (rows.some((row) => row.questionMessageId)) return refuse('工位已在等待答复。')
-          return postHerdrQuestion(tx, session, rows, message, options)
+          if (targets.some((row) => row.questionMessageId)) return refuse('工位已在等待答复。')
+          const rows = targets.filter(({ state }) => state === 'starting' || state === 'needs_input')
+          const paused = !rows.length
+          const reply = postHerdrQuestion(tx, session, rows, message, options, paused ? 'session' : 'worker')
+          if (!reply) return
+          if (paused) db.prepare('UPDATE herdr_sessions SET needs_attention = 1, updated_at = ? WHERE id = ?')
+            .run(reply.createdAt, session.id)
+          return { reply, paused }
         })
         if (!question) return refuse('发起线程已关闭，或没有可发送的求助内容。')
-        posted.push(question)
-        return { status: 'parked', messageId: question.id }
+        posted.push(question.reply)
+        return { status: question.paused ? 'paused' : 'parked', messageId: question.reply.id }
       }),
       tool('deliver_final', 'Deliver one final message to the originating chat and close the session.',
         Schema.Struct({ message: nonblankHerdrText }), async ({ message }, signal) => {
