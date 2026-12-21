@@ -6,6 +6,15 @@
   "type": "module",
   "exports": "./src/index.ts",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "effect": "^4.1.5",
+    "fast-check": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "tsx": "^4.23.15"
   }
 }
