@@ -155,14 +155,92 @@ test('Coordinator closes the tool surface and requires trusted quotes and fresh 
   assert.equal(await r.read((db) => db.prepare('SELECT count(*) FROM messages').pluck().get()), 3)
 })
 
-test('fingerprints preserve option numbers and focus; the loop hash ignores counters', () => {
-  const one = herdrScreenFingerprints('> 1. A\n  2. /tmp/a-2\n⠋ 5s, 900 tokens')
-  const noise = herdrScreenFingerprints('> 1. A\n  2. /tmp/a-2\n⠛ 6s, 1200 tokens')
-  assert.equal(one.blockHash, noise.blockHash)
-  assert.notEqual(one.screenToken, noise.screenToken)
-  assert.notEqual(one.blockHash, herdrScreenFingerprints('  1. A\n> 2. /tmp/a-2\n⠋ 5s, 900 tokens').blockHash)
-  assert.notEqual(one.blockHash, herdrScreenFingerprints('> 1. A\n  2. /tmp/a-3\n⠋ 5s, 900 tokens').blockHash)
-  assert.notEqual(one.screenToken, herdrScreenFingerprints('> 1. A\n  2. /tmp/a-3\n⠋ 5s, 900 tokens').screenToken)
+test('both fingerprints ignore only whole readings in terminal status positions', () => {
+  for (const [before, after] of [
+    ['2m 43s', '2m 44s'],
+    ['1h 02m 03s', '1h 02m 04s'],
+    ['Asking user · 2m 43s · ctrl+c', 'Asking user · 2m 44s · ctrl+c'],
+    ['Waiting for background agents · 3m 36s · 99.3 KiB', 'Waiting for background agents · 3m 37s · 101.4 KiB'],
+    ['⠋ 5s, 900 tokens', '⠛ 6s, 1200 tokens'],
+    ['⠋ Transfer | 120ms, 1.2k tok | 500 KB | 42% | 01:02:03', '⠛ Transfer | 45s, 1.3k tok | 1.4 MB | 43% | 01:02:04'],
+    ['Transfer · 1.2 MiB', 'Transfer · 1.3 MiB'],
+    ['Session: 250.22 AIC used', 'Session: 250.23 AIC used'],
+    ['> 1. Keep  2m 43s', '> 1. Keep     2m 44s'],
+  ] as const) {
+    const snapshot = (line: string) => herdrScreenFingerprints(`> 1. Continue\n  2. Stop\n${line}`)
+    assert.deepEqual(snapshot(before), snapshot(after), before)
+  }
+})
+
+test('fingerprints change for menu actions and meaningful numbers even near telemetry', () => {
+  for (const [before, after] of [
+    ['> 1. Keep\n  2. Stop', '  1. Keep\n> 2. Stop'],
+    ['> 1. Keep  2m 43s', '> 1. Stop  2m 44s'],
+    ['> 1. Keep', '> 3. Keep'],
+    ['> 1. /tmp/a-2', '> 1. /tmp/a-3'],
+    ['Delete 2 files', 'Delete 3 files'],
+    ['port 3000', 'port 3001'],
+    ['Update v1.2.3', 'Update v1.2.4'],
+    ['Commit a12b34d', 'Commit a12b35d'],
+    ['Error at example.ts:79 · 5s', 'Error at example.ts:80 · 6s'],
+    ['Error: retry after 5s', 'Error: retry after 10s'],
+    ['等待 5 秒', '等待 10 秒'],
+    ['> 1. Wait 5s', '> 1. Wait 10s'],
+    ['  2. Wait · 5s', '  2. Wait · 10s'],
+    ['  A. Wait | 5s', '  A. Wait | 10s'],
+    ['[Y] Wait · 5s', '[Y] Wait · 10s'],
+    ['> 1.  5s', '> 1.  10s'],
+    ['> 1. Allocate  500 MB', '> 1. Allocate  600 MB'],
+    ['Quota is 500 MB', 'Quota is 600 MB'],
+    ['| Quota | 42% |', '| Quota | 43% |'],
+    ['> 1. Keep\n  2. Stop', '> 1. Keep'],
+    ['Asking user · 5s · ctrl+c', 'Asking user · 6s · Enter'],
+  ] as const) {
+    const one = herdrScreenFingerprints(before)
+    const two = herdrScreenFingerprints(after)
+    assert.notEqual(one.screenToken, two.screenToken, before)
+    assert.notEqual(one.blockHash, two.blockHash, before)
+  }
+})
+
+test('long near-matches stay out of telemetry parsing', () => {
+  const padded = `Report${' '.repeat(65_536)}`
+  const digits = '9'.repeat(65_536)
+  assert.notEqual(herdrScreenFingerprints(`${padded}${digits}ms remaining`).screenToken,
+    herdrScreenFingerprints(`${padded}${digits}ns remaining`).screenToken)
+})
+
+test('answer_worker fences semantic changes, dedupes redraws and allows a new stage with the same screen', async (t) => {
+  const r = await rig(t)
+  r.history.push(await r.write((tx) => postUserMessage(tx, '选第一个')))
+  const basis = { kind: 'answered_in_context', quote: '选第一个' }
+  const screen = (label: string, seconds: number) => `> 1. ${label}\nAsking user · 2m ${seconds}s · ctrl+c`
+  r.setScreen(screen('Wait 5s', 43))
+  await r.enqueue()
+  await r.coordinator(async (request) => {
+    const { screenToken } = await r.apply(request, 'read_worker', { worker: 'worker' }) as { screenToken: string }
+    r.setScreen(screen('Wait 10s', 44))
+    assert.match(JSON.stringify(await r.answer(request, basis, ['Enter'], screenToken)), /屏幕已变化/)
+    r.setScreen(screen('Wait 5s', 45))
+    assert.deepEqual(await r.answer(request, basis, ['Enter'], screenToken), { status: 'sent' })
+    r.setScreen(screen('Wait 5s', 46))
+    assert.match(JSON.stringify(await r.answer(request, basis, ['Enter'], screenToken)), /可能已经送达/)
+  }).run('session')
+  assert.deepEqual(r.inputs, [{ keys: ['Enter'] }])
+
+  await observeCompletion(r)
+  r.live.status = 'blocked'
+  r.live.stateChangeSeq++
+  const observer = new HerdrObserver(r.store, r.gateway, () => true)
+  t.after(() => observer.stop())
+  await observer.observe([await r.row()], [r.live], new Set(), Date.now() - 2000)
+  r.setScreen(screen('Wait 5s', 47))
+  await r.enqueue()
+  await r.coordinator(async (request) => {
+    const { screenToken } = await r.apply(request, 'read_worker', { worker: 'worker' }) as { screenToken: string }
+    assert.deepEqual(await r.answer(request, basis, ['Enter'], screenToken), { status: 'sent' })
+  }).run('session')
+  assert.deepEqual(r.inputs, [{ keys: ['Enter'] }, { keys: ['Enter'] }])
 })
 
 test('automatic actions stop on attempt four or after two visits to one block', async (t) => {

@@ -6,6 +6,7 @@ import { Schema } from 'effect'
 import { HERDR_KEY_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../../platform/herdr-gateway.js'
 import { redactHerdrText, sanitizeHerdrExcerpt, stripAnsi } from '../../platform/herdr-redaction.js'
 import type { WorkerRow } from './herdr-ledger.js'
+import { normalizeHerdrScreenLine } from './herdr-screen-telemetry.js'
 import { sendPrompt, type DispatchPrompt } from './herdr-send-prompt.js'
 
 type Gateway = HerdrGateway['Service']
@@ -26,15 +27,12 @@ export async function verifyHerdrWorker(gateway: Gateway, worker: WorkerRow, sig
 }
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-const elapsed = /\b\d+(?:\.\d+)?\s*(?:ms|s|m)\s*$/u
-const dynamic = /\b\d+(?:\.\d+)?\s*(?:(?:ms|s|m|tok(?:ens)?|KB|MB)\b|%)/gu
 
 export function herdrScreenFingerprints(raw: string) {
-  const lines = stripAnsi(raw).replace(/[\u2800-\u28ff]/gu, '').split('\n')
-    .map((line) => line.trimEnd().replace(elapsed, '').trimEnd())
+  const lines = stripAnsi(raw).split('\n').map(normalizeHerdrScreenLine)
   return {
     screenToken: hash(lines.join('\n').trimEnd()),
-    blockHash: hash(lines.slice(-40).map((line) => line.replace(dynamic, '').replace(/[ \t]+/g, ' ').trimEnd()).join('\n').trimEnd()),
+    blockHash: hash(lines.slice(-40).map((line) => line.replace(/[ \t]+/g, ' ')).join('\n').trimEnd()),
   }
 }
 

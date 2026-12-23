@@ -1063,7 +1063,8 @@ test('the live Brain resumes startup and delivers, releasing the helper but reta
   const rig = await fixture(t)
   const git = await makeLinkedWorktree(rig)
   await writeFile(join(rig.checkout, 'tracked.txt'), 'Review after delivery')
-  const initialScreen = '> 1. Continue\n  2. Stop'
+  const startupScreen = (seconds: number) => `> 1. Continue\n  2. Stop\nAsking user · 2m ${seconds}s · ctrl+c`
+  const initialScreen = startupScreen(43)
   rig.setScreen(initialScreen)
   rig.blocked.add('startup')
   rig.reportBlockedAgent.add('startup')
@@ -1081,12 +1082,14 @@ test('the live Brain resumes startup and delivers, releasing the helper but reta
       const answer = () => invoke('answer_worker', { worker: 'startup', keys: ['Enter'], basis: { kind: 'startup_guard' },
         screenToken: herdrScreenFingerprints(initialScreen).screenToken })
       if (attempt === 1) {
+        rig.setScreen(startupScreen(44))
         assert.deepEqual(await answer(), { status: 'sent' })
         firstInput = true
         if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
       } else if (!activated) {
         assert.match(request.coordinationPrompt.prompt, /最新用户补充/)
         assert.match(request.coordinationPrompt.prompt, /本轮调整目标/)
+        rig.setScreen(startupScreen(45))
         assert.match(JSON.stringify(await answer()), /可能已经送达/)
         rig.setScreen('可以接收任务')
         startup().agent_status = 'idle'
