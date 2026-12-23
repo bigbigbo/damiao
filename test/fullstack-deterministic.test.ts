@@ -121,7 +121,11 @@ test('real daemon and web project a persisted reminder after 24 virtual hours wi
     assert.equal(completed?.runs[0]?.status, 'delivered')
     assert.equal(completed?.runs[0]?.actualStartedAt, at)
     assert.equal(completed?.runs[0]?.deliveredMessageId, reminder.entityId)
-    assert.deepEqual(projection.timeline().map(({ content }) => content), [message.content, replyText, '提醒：Check the fixture.'])
+    assert.deepEqual(projection.timeline().map(({ content }) => content), [message.content, replyText, 'Check the fixture.'])
+    assert.deepEqual(projection.timeline().at(-1)?.refs, [
+      { kind: 'schedule', scheduleId: schedule.id, scheduledAt: at, title: schedule.title, scheduleKind: 'reminder' },
+      { kind: 'reply_to', messageId: message.id },
+    ])
     assert.deepEqual(await fixture.persistedMessages(), projection.timeline().map(({ id, seq, content }) => ({ id, seq, content })))
     assert.equal(projection.unread.getSnapshot().main, 1)
     projection.unread.select('main')

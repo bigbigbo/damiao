@@ -69,7 +69,6 @@ import {
   upsertReadReceipts,
   upsertThread,
 } from './sync.js'
-import { removeStreamingDraft } from './activityProjection.js'
 import { EMPTY_READ_RECEIPTS, flattenTimelinePages, projectBookmarks, projectThreadRefetch, selectConversationPages } from './conversationProjection.js'
 import { projectOpenThreadSnapshot } from './threadProjection.js'
 
@@ -780,7 +779,6 @@ export function useAbortBrain(api: ApiClient) {
               }
             : prev,
         )
-        queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => removeStreamingDraft(prev, messageId))
       }
     },
   })

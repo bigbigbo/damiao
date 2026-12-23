@@ -13,6 +13,7 @@ import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
+import { draftsWithoutReplies } from '../queries/activityProjection.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import {
   useChatAssets,
@@ -27,8 +28,9 @@ import { mapAssetsToReplies } from '../services/assets.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls } from './ConversationHistoryControls.js'
+import { ConversationTurn, turnDraftKey, turnMessageKey } from './ConversationTurn.js'
 import { DecisionCard } from './DecisionCard.js'
-import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import type { MessageItemProps } from './MessageItem.js'
 import { ReopenSideChatButton } from './ReopenSideChatButton.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
@@ -87,6 +89,7 @@ export function ThreadPanel({
   const history = useConversationHistory(api, threadId, aroundSeq)
   const browsingHistory = aroundSeq !== undefined
   const messages = browsingHistory ? history.messages : threadQuery.messages
+  const visibleDrafts = draftsWithoutReplies(streamingDrafts, messages)
   const page = browsingHistory ? history : threadQuery
   const hasOlder = browsingHistory ? history.hasPreviousPage : threadQuery.hasNextPage
   const fetchingOlder = browsingHistory ? history.isFetchingPreviousPage : threadQuery.isFetchingNextPage
@@ -114,7 +117,7 @@ export function ThreadPanel({
   } = useTimelineScroll({
     laneKey: `thread:${threadId}`,
     messages,
-    streamingCount: streamingDrafts.length,
+    streamingCount: visibleDrafts.length,
     browsingHistory,
     anchorId: history.anchorId,
     jumpVersion,
@@ -180,39 +183,29 @@ export function ThreadPanel({
             </div>
           ) : null}
 
-          {messages.map((message) => (
-            <MessageItem
-              key={message.id}
-              message={message}
-              assistantName={assistantName}
-              readReceipt={mergedReadReceipts[message.id]}
-              assets={assetsByReply.get(message.id)}
-              assetApi={api}
-              bookmarks={bookmarks}
-              onOpenAsset={onOpenAsset}
-              onOpenThreadById={onOpenThread}
-              onReply={showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
-              onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
-            />
-          ))}
-
-          {showLiveActivity && (streamingDrafts.length > 0 ? (
-            streamingDrafts.map((draft) => (
-              <BrainStreamingCard
-                key={draft.id}
-                assistantName={assistantName}
-                draft={draft}
-                isStopping={isStoppingBrain}
-                onStop={onStopBrain}
-              />
-            ))
-          ) : (replyMutation.isPending || pendingSource) ? (
+          {[
+            ...messages.map((message) => (
+              <ConversationTurn key={turnMessageKey(message)} messageItem={{
+                message, assistantName,
+                readReceipt: mergedReadReceipts[message.id],
+                assets: assetsByReply.get(message.id),
+                assetApi: api, bookmarks, onOpenAsset, onOpenThreadById: onOpenThread,
+                onReply: showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined,
+                onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) }),
+              }} />
+            )),
+            ...(showLiveActivity ? visibleDrafts.map((draft) => (
+              <ConversationTurn key={turnDraftKey(draft.id)}
+                streamingCard={{ assistantName, draft, isStopping: isStoppingBrain, onStop: onStopBrain, compact: true }} />
+            )) : []),
+          ]}
+          {showLiveActivity && !streamingDrafts.length && (replyMutation.isPending || pendingSource) ? (
             <BrainStreamingCard
               assistantName={assistantName}
               isStopping={isStoppingBrain}
               onStop={onStopBrain}
             />
-          ) : null)}
+          ) : null}
 
           {threadDecisions.map((decision) => (
             <DecisionCard

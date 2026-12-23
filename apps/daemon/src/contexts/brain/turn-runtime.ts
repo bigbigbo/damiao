@@ -1,23 +1,23 @@
 import { MessageId, type JsonValue, type Message } from '@damiao/contracts'
-import { Cause, Deferred, Effect, PubSub, type Scope, Stream } from 'effect'
+import { Cause, Clock, Deferred, Effect, PubSub, type Scope, Stream } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import type { SqliteStore } from '../../platform/sqlite-store.js'
 import type { Conversation } from '../conversation/domain.js'
 import { syncPendingDeliveries, type SyncProactivePi } from '../proactive/delivery.js'
-import { InferenceError, type ActiveBrainSessionControls, type BrainDelta, type BrainInference, type BrainResult, type BrainService } from './domain.js'
+import { InferenceError, type ActiveBrainSessionControls, type BrainBlockSignal, type BrainDelta, type BrainInference, type BrainResult, type BrainService } from './domain.js'
 import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
 import { compactOneLine } from './pi-activity.js'
 import { buildUserPrompt } from './standing-context.js'
 import type { makeTurnAssembler } from './turn-assembly.js'
 import type { makeTurnScheduler } from './turn-scheduler.js'
+import { makeTurnTrace } from './turn-trace.js'
 
 interface ActiveRun {
   readonly scopeKey: string
   readonly message: Message
+  readonly publish: (delta: Pick<BrainDelta, 'text' | 'phase' | 'thinkingDelta' | 'step'> & { block?: BrainBlockSignal }) => void
   controls?: ActiveBrainSessionControls
-  userAborted: boolean
-  /** Text streamed so far in this turn only; a stopped turn keeps exactly what the user saw. */
-  streamedText: string
+  abortedAt?: number
 }
 
 export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, scheduler, assembleTurn }: {
@@ -43,29 +43,51 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       if (isMain) yield* Effect.tryPromise(() => syncPendingDeliveries(store, syncProactive)).pipe(Effect.catch(() => Effect.void))
       const refs: JsonValue[] = []
       const sideChatRefs: JsonValue[] = []
+      const clock = yield* Clock.Clock
+      const trace = makeTurnTrace()
+      let accepting = true
+      const isAccepting = () => accepting && !completed && activeRun.abortedAt === undefined
       const activeRun: ActiveRun = {
         scopeKey: message.threadId ?? '__main__',
         message,
-        userAborted: false,
-        streamedText: '',
+        publish({ block, ...delta }) {
+          if (!isAccepting()) return
+          const at = clock.currentTimeMillisUnsafe()
+          PubSub.publishUnsafe(deltas, {
+            messageId: message.id, threadId: message.threadId,
+            ...trace.record({ ...delta, ...(block ? { block: { ...block, at } } : {}) }, at),
+          })
+        },
       }
       activeRunRef = activeRun
       activeScopeRuns.set(activeRun.scopeKey, activeRun)
 
       const bindSessionReady = (controls: ActiveBrainSessionControls) => {
         activeRun.controls = controls
-        if (activeRun.userAborted) void controls.abort().catch(() => {})
+        if (activeRun.abortedAt !== undefined) void controls.abort().catch(() => {})
         return () => {
           if (activeRun.controls === controls) activeRun.controls = undefined
         }
       }
 
+      const publishFinal = (id: string | undefined, at: number) => {
+        if (id === undefined || id.startsWith('legacy-')) return
+        PubSub.publishUnsafe(deltas, {
+          messageId: message.id, threadId: message.threadId, text: '',
+          block: { id, kind: 'text', action: 'end', final: true, at },
+        })
+      }
+
       const settleUserAbort = (stopped = true) => {
-        const partial = activeRun.streamedText.trim()
-        if (partial.length > 0 || sideChatRefs.length > 0) {
+        accepting = false
+        const at = activeRun.abortedAt ?? clock.currentTimeMillisUnsafe()
+        const { content: partial, finalTextId, ref } = trace.finish(at, '', stopped ? 'abort' : 'proposal')
+        if (partial || ref || sideChatRefs.length > 0) {
+          publishFinal(finalTextId, at)
+          const note = '*(已手动停止生成)*'
           return conversation.saveBrainReply(message, {
-            content: stopped && partial ? `${partial}\n\n*(已手动停止生成)*` : '旁聊已创建。',
-            refs: sideChatRefs,
+            content: partial ? `${partial}\n\n${note}` : sideChatRefs.length ? '旁聊已创建。' : note,
+            refs: ref ? [...sideChatRefs, ref] : sideChatRefs,
           }).pipe(
             Effect.map((messageId) => {
               completed = { status: 'answered', messageId }
@@ -82,23 +104,21 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       }
 
       const finished = yield* Deferred.make<BrainResult>()
-      let accepting = true
       function finish<Result extends BrainResult>(result: Result): Result {
         completed = result
         Effect.runSync(Deferred.succeed(finished, result))
         return result
       }
-      const isAccepting = () => accepting && !completed && !activeRun.userAborted
-
       const assembled = yield* assembleTurn(message, {
         isAccepting, refs, sideChatRefs,
         miniAppGate: {
           recordRef: (ref) => { refs.push(ref) },
           async proposeDecision({ kind, content, details }) {
             if (completed?.status === 'pending_decision') return completed
-            if (!accepting || completed) throw inferenceError()
+            if (!isAccepting()) throw inferenceError()
+            const { ref } = trace.finish(clock.currentTimeMillisUnsafe(), content, 'proposal')
             return finish(Effect.runSync(conversation.saveBrainProposal(message, {
-              content, refs: [...refs],
+              content, refs: ref ? [...refs, ref] : [...refs],
             }, {
               kind,
               details: { content, ...details },
@@ -113,31 +133,28 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
           context,
           onSessionReady: bindSessionReady,
           hasCommittedToolOutcome: () => sideChatRefs.length > 0,
-          onDelta(text) {
-            if (accepting && !completed && text) {
-              activeRun.streamedText += text
-              PubSub.publishUnsafe(deltas, { messageId: message.id, threadId: message.threadId, text })
-            }
+          onDelta(text, block) {
+            if (text) activeRun.publish({ text, ...(block ? { block } : {}) })
           },
           onActivity(activity) {
-            if (accepting && !completed) {
-              PubSub.publishUnsafe(deltas, {
-                messageId: message.id, threadId: message.threadId, text: '', ...activity,
-              })
-            }
+            activeRun.publish({ text: '', ...activity })
           },
         }).pipe(
           Effect.provideService(DaemonConfig, config),
-          Effect.flatMap((content) => Effect.gen(function* () {
+          Effect.flatMap((reply) => Effect.gen(function* () {
             if (completed) return completed
-            if (activeRun.userAborted) return yield* settleUserAbort()
-            const messageId = yield* conversation.saveBrainReply(message, { content, refs })
+            if (activeRun.abortedAt !== undefined) return yield* settleUserAbort()
+            accepting = false
+            const at = clock.currentTimeMillisUnsafe()
+            const { content, finalTextId, ref } = trace.finish(at, reply, 'reply')
+            publishFinal(finalTextId, at)
+            const messageId = yield* conversation.saveBrainReply(message, { content, refs: ref ? [...refs, ref] : refs })
             completed = { status: 'answered', messageId }
             return completed
           })),
           Effect.catch((error) => {
             if (completed) return Effect.succeed(completed)
-            if (activeRun.userAborted || (error instanceof InferenceError && error.message === USER_ABORTED_MESSAGE)) {
+            if (activeRun.abortedAt !== undefined || (error instanceof InferenceError && error.message === USER_ABORTED_MESSAGE)) {
               return settleUserAbort()
             }
             if (sideChatRefs.length) return settleUserAbort(false)
@@ -155,20 +172,21 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         const peekCtx = yield* conversation.brainContext(id).pipe(Effect.catch(() => Effect.succeed(null)))
         if (peekCtx) {
           const existing = activeScopeRuns.get(peekCtx.message.threadId ?? '__main__')
-          if (existing && existing.message.id !== id && !existing.userAborted && existing.controls) {
+          if (existing && existing.message.id !== id && existing.abortedAt === undefined && existing.controls) {
+            const clock = yield* Clock.Clock
+            const start = clock.currentTimeMillisUnsafe()
             const steered = yield* Effect.promise(() =>
               existing.controls!.steer(buildUserPrompt(peekCtx)).catch(() => false),
             )
             if (steered) {
-              PubSub.publishUnsafe(deltas, {
-                messageId: existing.message.id,
-                threadId: existing.message.threadId,
+              existing.publish({
                 text: '',
                 step: {
                   id: `steer-${peekCtx.message.id}`,
                   kind: 'steer',
                   label: `收到插话: ${compactOneLine(peekCtx.message.content, 48)}`,
                   status: 'done',
+                  durationMs: Math.max(0, clock.currentTimeMillisUnsafe() - start),
                 },
               })
               yield* conversation.acknowledgeMessage(peekCtx.message, {
@@ -214,15 +232,16 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
     )
   })
 
-  const abortTurn: BrainService['Service']['abortTurn'] = (input) => Effect.promise(async () => {
+  const abortTurn: BrainService['Service']['abortTurn'] = (input) => Effect.gen(function* () {
     const targetRun = input?.messageId
       ? [...activeScopeRuns.values()].find((candidate) => candidate.message.id === input.messageId)
       : input?.threadId !== undefined
         ? activeScopeRuns.get(input.threadId ?? '__main__')
         : activeScopeRuns.get('__main__') ?? activeScopeRuns.values().next().value
     if (!targetRun) return { aborted: false, messageId: null }
-    targetRun.userAborted = true
-    await targetRun.controls?.abort().catch(() => {})
+    targetRun.abortedAt ??= yield* Clock.currentTimeMillis
+    const controls = targetRun.controls
+    if (controls) yield* Effect.promise(() => controls.abort().catch(() => {}))
     return { aborted: true, messageId: targetRun.message.id }
   })
 

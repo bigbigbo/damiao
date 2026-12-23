@@ -92,15 +92,16 @@ export function selectBrainActivity(input: {
 }) {
   const { connected, posting, drafts, activeMessages, timeline, activeThreadId } = input
   const all = Object.values(drafts)
+  const streaming = all.filter((draft) => !draft.settledBy)
   const assistantMood = !connected ? 'resting'
-    : all.length > 0 ? 'replying'
+    : streaming.length > 0 ? 'replying'
       : posting || activeMessages.length ? 'thinking' : 'idle'
   const mainStreamingDrafts = all.filter((draft) => draft.threadId === null)
   return {
-    assistantMood, streamingStepLabel: extractStreamingStepLabel(all),
+    assistantMood, streamingStepLabel: extractStreamingStepLabel(streaming),
     isAmbientFlowing: assistantMood === 'replying' || assistantMood === 'thinking',
     mainStreamingDrafts,
-    isMainBrainRunning: mainStreamingDrafts.length > 0 || posting
+    isMainBrainRunning: mainStreamingDrafts.some((draft) => !draft.settledBy) || posting
       || timeline.some((message) => message.role === 'user' && activeMessages.includes(message.id)),
     threadStreamingDrafts: activeThreadId ? all.filter((draft) => draft.threadId === activeThreadId) : [],
   } as const

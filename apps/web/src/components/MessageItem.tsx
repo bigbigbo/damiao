@@ -2,6 +2,7 @@ import {
   defaultAssistantName,
   quoteExcerpt,
   QuoteRef,
+  TurnTraceRef,
   type AssetRecord,
   type Decision,
   type JsonValue,
@@ -37,6 +38,7 @@ import {
 import { AssetCapsules } from './AssetCapsule.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MarkdownContent } from './MarkdownContent.js'
+import { TurnTrace, type TraceDisclosure } from './TurnTrace.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
 import { cn } from './ui/cn.js'
@@ -64,6 +66,7 @@ function renderUserPlainTextWithLinks(content: string) {
 
 export interface MessageItemProps {
   readonly assistantName?: string
+  readonly disclosure?: TraceDisclosure | undefined
   readonly message: Message
   readonly readReceipt?: MessageReadReceipt
   readonly brainFailure?: string
@@ -90,6 +93,7 @@ export interface MessageItemProps {
 
 export function MessageItem({
   assistantName = defaultAssistantName,
+  disclosure,
   message,
   readReceipt,
   brainFailure,
@@ -267,7 +271,7 @@ export function MessageItem({
   ) : null
 
   if (message.silent && message.role === 'assistant' && message.threadId === null && isFactStatus) {
-    return (
+      return (
       <p id={`message-${message.id}`} data-testid={`world-fact-status-${message.id}`}
         className="flex items-start gap-2 px-3 py-0.5 text-xs leading-5 text-[var(--damiao-text-secondary)]">
         <Layers className="mt-1 size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
@@ -376,6 +380,24 @@ export function MessageItem({
     )
   }
 
+  const trace = message.refs.find(Schema.is(TurnTraceRef))
+  const assistantBubble = (
+    <div
+      className={cn(
+        'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
+        isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
+      )}
+    >
+      {quoteBlock}
+      <MarkdownContent content={message.content} compact={message.threadId !== null} className={trace ? undefined : 'damiao-msg-enter'} />
+      {meta.historicalNotes.length > 0 ? (
+        <div className="mt-2 space-y-1 whitespace-pre-wrap wrap-anywhere text-xs text-[var(--damiao-text-secondary)]">
+          {meta.historicalNotes.map((note) => <p key={note}>{note}</p>)}
+        </div>
+      ) : null}
+    </div>
+  )
+
   return (
     <article
       id={`message-${message.id}`}
@@ -414,20 +436,10 @@ export function MessageItem({
         </div>
       </div>
 
-      <div
-        className={cn(
-          'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
-          isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
-        )}
-      >
-        {quoteBlock}
-        <MarkdownContent content={message.content} compact={message.threadId !== null} className="damiao-msg-enter" />
-        {meta.historicalNotes.length > 0 ? (
-          <div className="mt-2 space-y-1 whitespace-pre-wrap wrap-anywhere text-xs text-[var(--damiao-text-secondary)]">
-            {meta.historicalNotes.map((note) => <p key={note}>{note}</p>)}
-          </div>
-        ) : null}
-      </div>
+      {trace ? (
+        <TurnTrace blocks={trace.blocks} finalTextId={trace.finalTextId} final={assistantBubble}
+          truncated={trace.truncated} compact={message.threadId !== null} disclosure={disclosure} />
+      ) : assistantBubble}
 
       <div className="w-full min-w-0 max-w-[92%] sm:max-w-[88%]">
         {assets && assets.length > 0 && onOpenAsset ? (
