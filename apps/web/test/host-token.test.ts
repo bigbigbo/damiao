@@ -3,6 +3,29 @@ import { test } from 'node:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { JSDOM } from 'jsdom'
+import { readHostCredentials } from '../src/services/host-credentials.js'
+
+test('host credential priority clears one-time input while preserving unrelated URL state', () => {
+  const dom = new JSDOM('', { url: 'http://localhost:5174/focus?limit=1#pair=fragment&view=day' })
+  const host = dom.window as Parameters<typeof readHostCredentials>[0]
+  try {
+    host.localStorage.setItem('damiao.host-token', 'saved')
+    host.__DAMIAO_PAIR_CODE__ = 'injected'
+    host.__DAMIAO_TOKEN__ = 'development'
+    assert.deepEqual(readHostCredentials(host), { initialPairCode: 'fragment' })
+    assert.equal(host.location.href, 'http://localhost:5174/focus?limit=1#view=day')
+    assert.equal(host.__DAMIAO_PAIR_CODE__, undefined)
+    host.__DAMIAO_PAIR_CODE__ = 'injected'
+    assert.deepEqual(readHostCredentials(host), { initialToken: 'saved' })
+    assert.equal(host.__DAMIAO_PAIR_CODE__, undefined)
+    host.localStorage.clear()
+    host.__DAMIAO_PAIR_CODE__ = 'injected'
+    assert.deepEqual(readHostCredentials(host), { initialPairCode: 'injected' })
+    assert.deepEqual(readHostCredentials(host), { initialToken: 'development' })
+    delete host.__DAMIAO_TOKEN__
+    assert.deepEqual(readHostCredentials(host), {})
+  } finally { dom.window.close() }
+})
 
 test('remote App saves, replaces and clears the stored token across reloads, including on 401', async (context) => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://remote.example.test', pretendToBeVisual: true })

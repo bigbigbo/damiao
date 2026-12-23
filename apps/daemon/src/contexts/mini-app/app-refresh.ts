@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from '../../platform/fenced-files.js'
 import { join } from 'node:path'
 import { MiniAppId, type JsonValue, type MiniAppEndpointMethod, type MiniAppManifest, type MiniAppRefreshResult, type MiniAppRefreshStatus, type MiniAppRefreshTrigger } from '@damiao/contracts'
 import { Cause, Effect, type Scope, Stream } from 'effect'

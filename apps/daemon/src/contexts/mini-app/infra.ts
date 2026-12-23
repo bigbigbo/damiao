@@ -1,11 +1,12 @@
 import { join } from 'node:path'
-import { ConflictError, NotFoundError, ValidationError } from '@damiao/contracts'
+import { AgentHomeUnavailable, ConflictError, NotFoundError, ValidationError } from '@damiao/contracts'
 import { Effect, Layer, Option, Scope } from 'effect'
 import { CommandRunner } from '../../platform/command-runner.js'
 import { DaemonConfig } from '../../platform/config.js'
 import { HerdrGateway } from '../../platform/herdr-gateway.js'
 import { PluginHost } from '../../platform/plugin-host.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
+import { withAgentHomeWriterScope } from '../../platform/agent-home-lock.js'
 import { Conversation } from '../conversation/domain.js'
 import { makeAppCatalog } from './app-catalog.js'
 import { makeAppRefresh } from './app-refresh.js'
@@ -27,6 +28,7 @@ function wrapPromise<Value>(fn: () => Promise<Value>): Effect.Effect<Value, Mini
         || error instanceof ValidationError
         || error instanceof NotFoundError
         || error instanceof ConflictError
+        || error instanceof AgentHomeUnavailable
       ) {
         return error
       }
@@ -39,7 +41,7 @@ function wrapPromise<Value>(fn: () => Promise<Value>): Effect.Effect<Value, Mini
 }
 
 export function makeMiniAppLayer(options: MiniAppHostOptions = {}) {
-  return Layer.effect(MiniAppHost, Effect.gen(function* () {
+  return Layer.effect(MiniAppHost, withAgentHomeWriterScope(Effect.gen(function* () {
     const config = yield* DaemonConfig
     const plugins = yield* PluginHost
     const conversation = yield* Conversation
@@ -51,7 +53,7 @@ export function makeMiniAppLayer(options: MiniAppHostOptions = {}) {
     const runtime = makeWorkerRuntime(plugins, host.proposeDecision, options)
     const dispatchEndpoint = makeEndpointDispatcher(config.directory, appsRoot, host, runtime, options.requestTimeoutMs)
     const refresh = makeAppRefresh(appsRoot, dispatchEndpoint, host.broadcastAppUpdated)
-    const catalog = makeAppCatalog(appsRoot, host, runtime, refresh.refreshApp)
+    const catalog = makeAppCatalog(appsRoot, host, runtime, refresh.refreshApp, options.publishVersionLink)
 
     yield* Effect.addFinalizer(() => Effect.sync(runtime.shutdown))
     yield* refresh.start(options, storeOpt, scope)
@@ -71,7 +73,7 @@ export function makeMiniAppLayer(options: MiniAppHostOptions = {}) {
       refreshApp: (appId, reason) => wrapPromise(() => refresh.refreshApp(appId, reason)),
       activeWorkerCount: () => Effect.sync(runtime.activeWorkerCount),
     })
-  }))
+  })))
 }
 
 export const MiniAppHostLive = makeMiniAppLayer().pipe(

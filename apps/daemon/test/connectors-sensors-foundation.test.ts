@@ -70,7 +70,7 @@ function makeSqliteRuntime(directory: string) {
     directory,
     token: 'test-token',
   })
-  const layer = SqliteStore.layer.pipe(
+  const layer = SqliteStore.withConfigLock.pipe(
     Layer.provide(EventPubSub.layer),
     Layer.provide(configLayer),
   )

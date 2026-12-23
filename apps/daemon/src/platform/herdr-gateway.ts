@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from './fenced-files.js'
 import { dirname, join } from 'node:path'
 import { HERDR_KEY_PATTERN, HerdrIntegration, type HerdrRuntimeSnapshot, type HerdrStatusSnapshot } from '@damiao/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'

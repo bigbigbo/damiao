@@ -3,6 +3,7 @@ import { Effect, Layer, Option, PubSub, Scope, Semaphore } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import { HerdrGateway } from '../../platform/herdr-gateway.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
+import { withAgentHomeWriterScope } from '../../platform/agent-home-lock.js'
 import { AssetsService } from '../assets/service.js'
 import { CodingCliProbe } from '../connectors/cli-probes.js'
 import { AmbientContextService } from '../connectors/domain.js'
@@ -37,7 +38,7 @@ export { buildSystemPrompt, buildUserPrompt, DEFAULT_TAIL_CHAR_BUDGET, loadStand
 export { summarizeHerdrFocusLabel } from './turn-assembly.js'
 
 export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryIntervalMs?: number; now?: () => Date }) {
-  return Layer.effect(BrainService, Effect.gen(function* () {
+  return Layer.effect(BrainService, withAgentHomeWriterScope(Effect.gen(function* () {
     const conversation = yield* Conversation
     const engine = yield* BrainInference
     const herdr = yield* HerdrGateway
@@ -123,5 +124,5 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       activeMessages: scheduler.activeMessages,
       abortTurn: turns.abortTurn,
     })
-  }))
+  })))
 }

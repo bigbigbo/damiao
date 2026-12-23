@@ -74,7 +74,7 @@ async function fixture(context: TestContext) {
     },
   })
   async function start() {
-    const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(
+    const storage = SqliteStore.withConfigLock.pipe(Layer.provideMerge(Layer.merge(
       DaemonConfig.layer, EventPubSub.layer,
     )))
     const base = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))

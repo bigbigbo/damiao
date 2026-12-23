@@ -1,11 +1,11 @@
 import { constants } from 'node:fs'
-import { copyFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { ProactiveState } from '@damiao/contracts'
 import { focusFilePath, parseLegacyFocusMarkdown, type LegacyFocusDocument } from '../brain/focus-store.js'
 import { readMemoryFile, writeMemoryFile } from '../brain/memory-files.js'
 import type { Connection } from '../../platform/sqlite-store.js'
+import { copyFile } from '../../platform/fenced-files.js'
 import { asIso, DAY_MS } from './state.js'
 
 export const projectionHeader = '<!-- 只读投影：待办与正在办由大喵自动同步，长期目标请编辑 memory/GOALS.md。 -->'

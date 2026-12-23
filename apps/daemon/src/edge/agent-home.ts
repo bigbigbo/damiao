@@ -1,4 +1,5 @@
-import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
+import { mkdir, writeFile } from '../platform/fenced-files.js'
 import { join } from 'node:path'
 import { readMemoryFile, writeMemoryFile } from '../contexts/brain/memory-files.js'
 import { initializeProactivePreferencesFile } from '../contexts/proactive/preference-file.js'

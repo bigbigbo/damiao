@@ -9,5 +9,8 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()(
 export class ConflictError extends Schema.TaggedError<ConflictError>()(
   'ConflictError', { message: Schema.String },
 ) {}
+export class AgentHomeUnavailable extends Schema.TaggedError<AgentHomeUnavailable>()(
+  'AgentHomeUnavailable', { message: Schema.String },
+) {}
 
-export type DomainError = ValidationError | NotFoundError | ConflictError
+export type DomainError = ValidationError | NotFoundError | ConflictError | AgentHomeUnavailable

@@ -22,7 +22,7 @@ export interface TopBarProps {
   readonly sideChatBadge?: 'open' | 'archived'
   readonly hasUnread?: boolean
   readonly showMobileNavigation?: boolean
-  readonly connectionState: 'needsToken' | 'bootstrapping' | 'streaming' | 'reconnecting' | 'resyncRequired'
+  readonly connectionState: import('../tea/workspace.js').ConnectionState
   readonly connectionError: string | null
   readonly showMiniAppSplitToggle: boolean
   readonly isMiniAppSplit: boolean

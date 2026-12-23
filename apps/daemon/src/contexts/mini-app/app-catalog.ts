@@ -1,4 +1,5 @@
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from '../../platform/fenced-files.js'
 import { dirname, join } from 'node:path'
 import { ConflictError, MiniAppId, MiniAppManifest, NotFoundError, type Decision, type MiniAppRefreshStatus, type MiniAppSummary } from '@damiao/contracts'
 import { Schema } from 'effect'
@@ -39,6 +40,7 @@ export function makeAppCatalog(
   { proposeDecision, broadcastAppUpdated }: ReturnType<typeof makeHostBridge>,
   runtime: ReturnType<typeof makeWorkerRuntime>,
   refreshApp: ReturnType<typeof makeAppRefresh>['refreshApp'],
+  publishVersionLink = atomicSymlink,
 ) {
   const { beginVersionSwitch, finishVersionSwitch, bumpVersionEpoch, getWorker, disposeWorker } = runtime
   const versionSwitchLocks = new Map<string, Promise<void>>()
@@ -249,7 +251,7 @@ export function makeAppCatalog(
     // cannot observe the renamed `current` symlink and prematurely spawn a target worker.
     beginVersionSwitch(appId)
     try {
-      await atomicSymlink(join('versions', targetVersion), currentLink)
+      await publishVersionLink(join('versions', targetVersion), currentLink)
       symlinkCommitted = true
       await atomicWriteJson(statePath, nextState)
       committed = true

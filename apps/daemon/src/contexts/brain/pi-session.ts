@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CreateAgentSessionOptions, ExtensionFactory, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { MessageId } from '@damiao/contracts'
 import { brainPersonaPrompt, conversationHistoryPrompt, deliveredMessagePrompt, sideChatSeedPrompt } from '@damiao/prompts'
 import { Schema } from 'effect'
+import { agentHomeFence, commitAgentHomeWrite } from '../../platform/agent-home-lock.js'
 import { createAssetGuardExtension } from '../assets/guard.js'
 import { normalizeMcpConnectorSourceId } from '../connectors/mcp-pool.js'
 import { CapabilitySettings, defaultStateDirectory } from './capabilities.js'
@@ -46,20 +47,22 @@ export async function appendSpokenProactiveToPiSession(input: {
     // When no Pi session file exists yet, first foreground turn will seed full SQLite history including this message.
     return false
   }
-  const sm = SessionManager.open(existingPath, sessionsDir, input.cwd)
-  const entryType = input.messageId ? `${input.source ?? 'proactive-sent'}:${input.messageId}` : 'proactive-sent'
-  if (input.messageId && sm.getEntries().some((entry) => entry.type === 'custom_message' && (
-    entry.customType === entryType || entry.customType === 'daemon-history' && Array.isArray(entry.details)
-      && entry.details.includes(input.messageId)
-  ))) return true
-  sm.appendCustomMessageEntry(
-    entryType,
-    deliveredMessagePrompt.render({
-      source: input.source, hasMessageId: Boolean(input.messageId), sentAt: input.sentAt, content: input.content,
-    }),
-    false,
-  )
-  return true
+  return commitAgentHomeWrite(input.stateDir, () => {
+    const sm = SessionManager.open(existingPath, sessionsDir, input.cwd)
+    const entryType = input.messageId ? `${input.source ?? 'proactive-sent'}:${input.messageId}` : 'proactive-sent'
+    if (input.messageId && sm.getEntries().some((entry) => entry.type === 'custom_message' && (
+      entry.customType === entryType || entry.customType === 'daemon-history' && Array.isArray(entry.details)
+        && entry.details.includes(input.messageId)
+    ))) return true
+    sm.appendCustomMessageEntry(
+      entryType,
+      deliveredMessagePrompt.render({
+        source: input.source, hasMessageId: Boolean(input.messageId), sentAt: input.sentAt, content: input.content,
+      }),
+      false,
+    )
+    return true
+  })
 }
 
 /**
@@ -75,11 +78,17 @@ export async function openPiSession(
     configStore = new BrainModelConfigStore(),
     tailCharBudget = DEFAULT_TAIL_CHAR_BUDGET,
     stateDir,
-  }: Pick<CreateAgentSessionOptions, 'modelRuntime' | 'model'> & {
+    agentDir,
+    deviceId,
+    homeSignal,
+  }: Required<Pick<CreateAgentSessionOptions, 'modelRuntime'>> & Pick<CreateAgentSessionOptions, 'model'> & {
     configStore?: BrainModelConfigStore
     tailCharBudget?: number
     stateDir?: string
-  } = {},
+    agentDir?: string
+    deviceId?: string
+    homeSignal?: AbortSignal
+  },
 ) {
   const {
     createAgentSession,
@@ -88,10 +97,10 @@ export async function openPiSession(
     DEFAULT_COMPACTION_SETTINGS,
     DefaultResourceLoader,
     getAgentDir,
-    ModelRuntime,
     SessionManager,
     SettingsManager,
   } = await import('@earendil-works/pi-coding-agent')
+  homeSignal?.throwIfAborted()
   const { cwd, instructions, context, tools, soul = defaultSoul } = request
   const unattended = request.readOnlyGuard?.unattended === true
   const mountedTools = request.disableAllTools ? [] : unattended
@@ -108,12 +117,20 @@ export async function openPiSession(
   let sessionManager: ReturnType<typeof SessionManager.inMemory>
   if (stateDir && !isEphemeral) {
     const sessionsDir = join(stateDir, 'sessions')
-    await mkdir(sessionsDir, { recursive: true, mode: 0o700 })
-    const sessionId = toValidPiSessionId(context.message.threadId)
-    const existingPath = SessionManager.findById(cwd, sessionId, sessionsDir)
-    sessionManager = existingPath
-      ? SessionManager.open(existingPath, sessionsDir, cwd)
-      : SessionManager.create(cwd, sessionsDir, { id: sessionId })
+    sessionManager = commitAgentHomeWrite(stateDir, () => {
+      mkdirSync(sessionsDir, { recursive: true, mode: 0o700 })
+      const sessionId = toValidPiSessionId(context.message.threadId)
+      const existingPath = SessionManager.findById(cwd, sessionId, sessionsDir)
+      return existingPath
+        ? SessionManager.open(existingPath, sessionsDir, cwd)
+        : SessionManager.create(cwd, sessionsDir, { id: sessionId })
+    })
+    const fence = agentHomeFence(stateDir)
+    if (fence) {
+      // Pi 1.6 routes JSONL appends (including compaction and rollback entries) through this hook.
+      const persist = sessionManager._persist.bind(sessionManager)
+      sessionManager._persist = (entry) => fence.commit(() => persist(entry))
+    }
   } else {
     sessionManager = SessionManager.inMemory(cwd)
   }
@@ -130,15 +147,13 @@ export async function openPiSession(
 
   const effective = model ? undefined : await configStore.getEffectiveModel(cwd)
   if (!model && request.modelOverride) {
-    modelRuntime ??= await ModelRuntime.create()
-    const overrideModel = modelRuntime.getModel(request.modelOverride.provider, request.modelOverride.modelId)
+    const overrideModel = modelRuntime!.getModel(request.modelOverride.provider, request.modelOverride.modelId)
     if (overrideModel) {
       model = overrideModel
     } else throw new Error(`Requested Pi model override ${request.modelOverride.provider}/${request.modelOverride.modelId} was not found`)
   }
   if (!model && effective?.provider && effective?.modelId) {
-    modelRuntime ??= await ModelRuntime.create()
-    const resolvedModel = modelRuntime.getModel(effective.provider, effective.modelId)
+    const resolvedModel = modelRuntime!.getModel(effective.provider, effective.modelId)
     if (resolvedModel) {
       model = resolvedModel
     } else if (effective.source === 'configured') {
@@ -153,6 +168,7 @@ export async function openPiSession(
     defaultProvider: request.modelOverride?.provider ?? effective?.provider ?? undefined,
     defaultModel: request.modelOverride?.modelId ?? effective?.modelId ?? undefined,
     defaultThinkingLevel: thinkingLevel,
+    ...(deviceId ? { deviceId } : {}),
     cacheWarming: 'off',
     compaction: { enabled: !isEphemeral },
     // An automatic retry would be one more request past the budget check.
@@ -189,7 +205,7 @@ export async function openPiSession(
 
   const resourceLoader = new DefaultResourceLoader({
     cwd,
-    agentDir: getAgentDir(),
+    agentDir: agentDir ?? getAgentDir(),
     settingsManager,
     noSkills: true,
     noExtensions: true,
@@ -230,6 +246,7 @@ export async function openPiSession(
     },
   }))
 
+  homeSignal?.throwIfAborted()
   const { session } = await createAgentSession({
     cwd,
     modelRuntime,
@@ -260,9 +277,13 @@ export async function openPiSession(
     }
   }
   const disposeSession = session.dispose.bind(session)
+  const abortOnLockLoss = () => { void session.abort().catch(() => {}) }
+  homeSignal?.addEventListener('abort', abortOnLockLoss, { once: true })
   let closing: Promise<void> | undefined
   const dispose = () => closing ??= (async () => {
+    homeSignal?.removeEventListener('abort', abortOnLockLoss)
     try {
+      homeSignal?.throwIfAborted()
       await session.abort()
     } finally {
       try {

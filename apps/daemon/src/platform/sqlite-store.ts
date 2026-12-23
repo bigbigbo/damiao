@@ -4,11 +4,12 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import Database from 'better-sqlite3'
 import {
-  ConflictError, EventSeq, NotFoundError, ValidationError, type AgentEvent, type Command,
+  AgentHomeUnavailable, ConflictError, EventSeq, NotFoundError, ValidationError, type AgentEvent, type Command,
 } from '@damiao/contracts'
 import { Context, Effect, Layer, Option, PubSub, Stream } from 'effect'
 import { migrateLegacyFocusReminders, readLegacyFocusReminders } from '../contexts/schedules/legacy.js'
 import { DaemonConfig } from './config.js'
+import { AgentHomeLock } from './agent-home-lock.js'
 import { EventPubSub } from './event-pubsub.js'
 import { migrateProactive, migrateProactiveAgent } from './migrate-proactive.js'
 import { normalizeObjectKey } from './object-key.js'
@@ -290,13 +291,14 @@ function transactionEffect<Result>(run: () => Result) {
   return Effect.try({
     try: run,
     catch(error) {
-      if (error instanceof ConflictError || error instanceof ValidationError || error instanceof NotFoundError) return error
+      if (error instanceof ConflictError || error instanceof ValidationError || error instanceof NotFoundError
+        || error instanceof AgentHomeUnavailable) return error
       throw error
     },
   })
 }
 
-function makeStore(db: Connection, notifications: PubSub.PubSub<void>) {
+function makeStore(db: Connection, notifications: PubSub.PubSub<void>, fence: AgentHomeLock['Service']) {
   const bounds = db.prepare<[], { minSeq: EventSeq | null; maxSeq: EventSeq }>(`
     SELECT (SELECT MIN(seq) FROM events) AS minSeq,
            COALESCE((SELECT MAX(seq) FROM events), 0) AS maxSeq
@@ -313,7 +315,7 @@ function makeStore(db: Connection, notifications: PubSub.PubSub<void>) {
   const insertRequest = db.prepare('INSERT INTO client_requests VALUES (?, ?, ?, ?)')
 
   function write<Result>(run: (transaction: WriteTransaction) => Result) {
-    return transactionEffect(() => {
+    return transactionEffect(() => fence.commit(() => {
       if (db.inTransaction) throw new Error('A write transaction must start at the store boundary')
       let hasEvents = false
       const result = db.transaction(() => run({
@@ -329,7 +331,7 @@ function makeStore(db: Connection, notifications: PubSub.PubSub<void>) {
       })).immediate()
       if (hasEvents) PubSub.publishUnsafe(notifications, undefined)
       return result
-    })
+    }))
   }
 
   function command<Result>(operation: string, input: Command, run: (tx: WriteTransaction) => Result) {
@@ -383,10 +385,16 @@ export class SqliteStore extends Context.Service<SqliteStore, ReturnType<typeof 
   static readonly layer = Layer.effect(this, Effect.gen(function* () {
     const config = yield* DaemonConfig
     const notifications = yield* EventPubSub
+    const fence = yield* AgentHomeLock
     const db = yield* Effect.acquireRelease(
-      Effect.promise(() => openDatabase(config.sqliteInMemory ? ':memory:' : join(config.directory, 'damiao.db'), config.directory)),
+      Effect.promise(() => fence.initialize(() =>
+        openDatabase(config.sqliteInMemory ? ':memory:' : join(config.directory, 'damiao.db'), config.directory))),
       (connection) => Effect.sync(() => connection.close()),
     )
-    return makeStore(db, notifications)
+    return makeStore(db, notifications, fence)
   }))
+
+  static readonly withConfigLock = this.layer.pipe(Layer.provideMerge(
+    AgentHomeLock.forDirectory(DaemonConfig.use((config) => Effect.succeed(config.directory))),
+  ))
 }

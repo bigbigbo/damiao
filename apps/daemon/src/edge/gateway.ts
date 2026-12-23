@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -12,8 +12,9 @@ import {
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
+  AgentHomeUnavailable, BrainModelConnectivityInput,
 } from '@damiao/contracts'
-import { Cause, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
+import { Cause, Clock, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
 import type { createProactivePresence } from '../contexts/proactive/presence.js'
 import type { ProactiveService } from '../contexts/proactive/service.js'
@@ -41,11 +42,13 @@ import { DaemonConfig } from '../platform/config.js'
 import { saveImageAttachment } from '../platform/image-attachments.js'
 import { SqliteStore } from '../platform/sqlite-store.js'
 import { collectLiveActivitySnapshot } from './live-activity.js'
+import type { AgentHomeLock } from '../platform/agent-home-lock.js'
+import { type PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
+import { testModelConnectivity } from '../contexts/brain/connectivity-test.js'
+import { matchesHostToken, mountPairing, type Pairing } from './pairing.js'
 
-type GatewayRuntime = ManagedRuntime.ManagedRuntime<
-  Conversation | DaemonConfig | SqliteStore | MiniAppHost | AmbientContextService,
-  unknown
->
+type GatewayServices = Conversation | DaemonConfig | SqliteStore | MiniAppHost | AmbientContextService
+type GatewayRuntime = Pick<ManagedRuntime.ManagedRuntime<GatewayServices, unknown>, 'runPromise' | 'runPromiseExit'>
 
 const InstallMiniAppBody = Schema.Struct({
   appId: MiniAppId,
@@ -134,6 +137,10 @@ export interface GatewayOptions {
   readonly home?: string
   readonly piAgentDir?: string
   readonly modelConfig?: BrainModelConfigStore
+  readonly models?: PiModelRuntime['Service']
+  readonly lock?: AgentHomeLock['Service']
+  readonly pairing?: Pairing['Service']
+  readonly isLoopbackRequest?: typeof import('./pairing.js').isLoopbackRequest
   readonly schedules?: Schedules['Service']
   readonly assets?: Assets
   readonly herdr?: HerdrGateway['Service']
@@ -152,20 +159,46 @@ const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
 }
 
 export function createGateway(
-  runtime: GatewayRuntime,
+  gatewayRuntime: GatewayRuntime,
   token: string,
   brain?: BrainService['Service'],
   options?: GatewayOptions,
 ) {
   const app = new Hono().basePath('/v1')
+  const mutations = new AsyncLocalStorage<AbortSignal>()
+  const withMutationSignal = (options?: { signal?: AbortSignal }) => {
+    const signal = mutations.getStore()
+    return signal ? { signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal } : options
+  }
+  const runtime = {
+    runPromise<A, E>(effect: Effect.Effect<A, E, GatewayServices>, runOptions?: { signal?: AbortSignal }) {
+      return gatewayRuntime.runPromise(effect, withMutationSignal(runOptions))
+    },
+    runPromiseExit<A, E>(effect: Effect.Effect<A, E, GatewayServices>, runOptions?: { signal?: AbortSignal }) {
+      return gatewayRuntime.runPromiseExit(effect, withMutationSignal(runOptions))
+    },
+  } satisfies GatewayRuntime
   const tokenBytes = Buffer.from(token)
-  const modelConfig = options?.modelConfig ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
+  const modelConfig = options?.models?.configStore ?? options?.modelConfig
+    ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
   const capabilities = new CapabilitySettings(options?.directory ?? defaultStateDirectory(), options?.home, options?.piAgentDir)
   const orchestration = new OrchestrationPreferences(capabilities.directory)
-  const resolveEffectiveModel = () =>
-    modelConfig.getEffectiveModel(options?.directory).catch(() => NONE_EFFECTIVE_MODEL)
+  const resolveEffectiveModel = async () => {
+    try {
+      return options?.models
+        ? (await options.models.resolveModel()).effectiveBrainModel
+        : await modelConfig.getEffectiveModel(options?.directory)
+    } catch {
+      return options?.models ? { ...NONE_EFFECTIVE_MODEL, modelReady: false, authStatus: 'unconfigured' as const,
+        hasAnyConfiguredProvider: false } : NONE_EFFECTIVE_MODEL
+    }
+  }
 
   app.onError((error, context) => {
+    if (options?.lock?.signal.aborted && context.req.method !== 'GET' && context.req.method !== 'HEAD') {
+      return context.json({ error: 'Agent Home 写锁不可用，请重启 Daemon。', code: 'agent_home_unavailable' }, 503)
+    }
+    if (error instanceof AgentHomeUnavailable) return context.json({ error: error.message, code: 'agent_home_unavailable' }, 503)
     if (error instanceof ValidationError || Schema.isSchemaError(error)) return context.json({ error: error.message }, 400)
     if (error instanceof AmbientReadOnlyViolationError) {
       return context.json({ error: error.message, code: 'readonly_violation', connector: error.connector }, 403)
@@ -204,13 +237,19 @@ export function createGateway(
     return context.json({ error: 'Internal server error' }, 500)
   })
 
+  if (options?.pairing) mountPairing(app, token, options.pairing, (effect) => {
+    options.lock?.assertOwner()
+    return runtime.runPromise(effect)
+  }, options.isLoopbackRequest)
+
   app.use('*', async (context, next) => {
-    const bearer = context.req.header('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]
-    if (!bearer || !timingSafeEqual(Buffer.from(bearer), tokenBytes)) {
+    if (!matchesHostToken(context.req.header('Authorization'), tokenBytes)) {
       context.header('WWW-Authenticate', 'Bearer')
       return context.json({ error: 'Unauthorized' }, 401)
     }
-    await next()
+    if (!options?.lock || context.req.method === 'HEAD' || context.req.method === 'GET') return next()
+    options.lock.assertOwner()
+    await mutations.run(options.lock.signal, next)
   })
 
   const pageQuery = Schema.decodeUnknownEffect(PageQuery)
@@ -244,16 +283,18 @@ export function createGateway(
   })
 
   app.get('/system/brain-model', async (context) => {
-    const [models, brainConfig, effectiveBrainModel] = await Promise.all([
-      modelConfig.listDiscoveredModels(options?.directory).catch(() => []),
+    const [snapshot, brainConfig] = await Promise.all([
+      options?.models?.resolveModel().catch(() => undefined),
       modelConfig.getConfig().catch(() => ({ provider: null, modelId: null, thinkingLevel: null, updatedAt: null })),
-      resolveEffectiveModel(),
     ])
+    const models = await modelConfig.listDiscoveredModels(options?.directory, snapshot?.available).catch(() => [])
+    const effectiveBrainModel = snapshot?.effectiveBrainModel ?? await resolveEffectiveModel()
     return context.json({ models, brainConfig, effectiveBrainModel } satisfies BrainModelSettings)
   })
   app.put('/system/brain-model', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
-    const input = yield* jsonBody(context, UpdateBrainModelConfig)
-    const brainConfig = yield* Effect.promise(() => modelConfig.setConfig(input))
+    const input = yield* jsonBody(context, UpdateBrainModelConfig, true)
+    const now = yield* Clock.currentTimeMillis
+    const brainConfig = yield* Effect.promise(() => modelConfig.setConfig(input, now))
     const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
     const store = yield* SqliteStore
     yield* store.write((tx) => {
@@ -266,6 +307,18 @@ export function createGateway(
     })
     return { brainConfig, effectiveBrainModel }
   }))))
+  app.post('/system/brain-model/test', async (context) => {
+    const models = options?.models
+    if (!models) throw new InferenceError({ message: '模型运行环境不可用。' })
+    const input = await runtime.runPromise(jsonBody(context, BrainModelConnectivityInput, true))
+    const signal = AbortSignal.any([context.req.raw.signal, models.signal])
+    try {
+      return context.json(await runtime.runPromise(testModelConnectivity(models.getRuntime, input), { signal }))
+    } catch (error) {
+      models.signal.throwIfAborted()
+      throw error
+    }
+  })
 
   app.post('/client-state/last-seen', async (context) => context.json(await runtime.runPromise(
     jsonBody(context, AdvanceLastSeen).pipe(Effect.flatMap((input) => Conversation.use((service) => service.advanceLastSeen(input)))),

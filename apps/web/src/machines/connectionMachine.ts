@@ -5,6 +5,9 @@ import type { BrainDeltaFrame } from '../services/sse.js'
 
 export interface ConnectionMachineInput {
   readonly initialToken?: string | null
+  readonly initialPairCode?: string
+  readonly exchangePair?: (code: string, signal: AbortSignal) => Promise<string>
+  readonly onPairExchanged?: (token: string) => void
   readonly baseRetryMs?: number
   readonly maxRetryMs?: number
   readonly loadBootstrap: (token: string, signal: AbortSignal) => Promise<Bootstrap>
@@ -23,6 +26,9 @@ export interface ConnectionMachineInput {
 
 export interface ConnectionContext {
   readonly token: string | null
+  readonly pairCode: string | undefined
+  readonly exchangePair: ConnectionMachineInput['exchangePair']
+  readonly onPairExchanged: ConnectionMachineInput['onPairExchanged']
   readonly cursorSeq: EventSeq | null
   readonly connected: boolean
   readonly retryCount: number
@@ -129,10 +135,14 @@ export const connectionMachine = setup({
     events: {} as ConnectionEvent,
   },
   actors: {
+    pairActor: fromPromise<string, { code: string; exchange: NonNullable<ConnectionMachineInput['exchangePair']> }>(
+      ({ input, signal }) => input.exchange(input.code, signal),
+    ),
     bootstrapActor,
     streamActor,
   },
   guards: {
+    hasPair: ({ context }) => context.pairCode !== undefined && context.exchangePair !== undefined,
     hasToken: ({ context }) => Boolean(context.token && context.token.trim().length > 0),
     hasNonEmptySubmittedToken: ({ event }) =>
       event.type === 'SUBMIT_TOKEN' && event.token.trim().length > 0,
@@ -148,9 +158,12 @@ export const connectionMachine = setup({
   },
 }).createMachine({
   id: 'connection',
-  initial: 'needsToken',
+  initial: 'starting',
   context: ({ input }) => ({
     token: input.initialToken?.trim() ? input.initialToken.trim() : null,
+    pairCode: input.initialPairCode,
+    exchangePair: input.exchangePair,
+    onPairExchanged: input.onPairExchanged,
     cursorSeq: null,
     connected: false,
     retryCount: 0,
@@ -171,6 +184,7 @@ export const connectionMachine = setup({
       target: '.bootstrapping',
       actions: assign({
         token: ({ event }) => event.token.trim(),
+        pairCode: undefined,
         cursorSeq: null,
         connected: false,
         retryCount: 0,
@@ -182,6 +196,7 @@ export const connectionMachine = setup({
       target: '.needsToken',
       actions: assign({
         token: null,
+        pairCode: undefined,
         cursorSeq: null,
         connected: false,
         retryCount: 0,
@@ -191,6 +206,29 @@ export const connectionMachine = setup({
     },
   },
   states: {
+    starting: {
+      always: [
+        { guard: 'hasPair', target: 'exchangingPair' },
+        { target: 'needsToken' },
+      ],
+    },
+    exchangingPair: {
+      invoke: {
+        src: 'pairActor',
+        input: ({ context }) => ({ code: context.pairCode!, exchange: context.exchangePair! }),
+        onDone: {
+          target: 'bootstrapping',
+          actions: [
+            ({ context, event }) => context.onPairExchanged?.(event.output),
+            assign({ token: ({ event }) => event.output, pairCode: undefined, error: null }),
+          ],
+        },
+        onError: {
+          target: 'needsToken',
+          actions: assign({ token: null, pairCode: undefined, error: '配对码已过期或不可用。请刷新页面，或手动输入连接令牌。' }),
+        },
+      },
+    },
     needsToken: {
       always: {
         guard: 'hasToken',

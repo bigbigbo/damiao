@@ -19,6 +19,9 @@ import {
   Decision,
   DeleteComposioAccountResult,
   EffectiveBrainModel,
+  PairExchangeResult,
+  BrainModelConnectivityResult,
+  type BrainModelConnectivityInput,
   GenerateOrchestrationDraftResult,
   HerdrStatusSnapshot,
   OrchestrationPreferencesPayload,
@@ -251,14 +254,13 @@ export function createApiClient(config: ApiClientConfig) {
   function requestJson<Value>(
     path: string,
     schema: Schema.Decoder<Value>,
-    options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal },
+    options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; unauthenticated?: boolean },
   ): Effect.Effect<Value, ApiError> {
     return Effect.gen(function* () {
-      const token = yield* requireToken()
       const headers: Record<string, string> = {
-        Authorization: `Bearer ${token}`,
         Accept: 'application/json',
       }
+      if (!options?.unauthenticated) headers.Authorization = `Bearer ${yield* requireToken()}`
       const body = options?.body
       const isFormData = body instanceof FormData
       if (body !== undefined && !isFormData) {
@@ -271,6 +273,7 @@ export function createApiClient(config: ApiClientConfig) {
           headers,
           body: isFormData ? body : body === undefined ? undefined : JSON.stringify(body),
           signal: options?.signal,
+          ...(options?.unauthenticated ? { redirect: 'error', credentials: 'omit', cache: 'no-store' } as const : {}),
         }),
         catch: (cause) => new NetworkError({
           message: cause instanceof Error ? cause.message : String(cause),
@@ -304,6 +307,16 @@ export function createApiClient(config: ApiClientConfig) {
   }
 
   return {
+    exchangePairCode(pairCode: string, signal?: AbortSignal) {
+      return requestJson('/v1/auth/pair/exchange', PairExchangeResult, {
+        method: 'POST', body: { code: pairCode }, signal, unauthenticated: true,
+      })
+    },
+    testBrainModel(input: BrainModelConnectivityInput, signal?: AbortSignal) {
+      return requestJson('/v1/system/brain-model/test', BrainModelConnectivityResult, {
+        method: 'POST', body: input, signal,
+      })
+    },
     bootstrap(query?: { limit?: number; before?: EventSeq }, signal?: AbortSignal) {
       return requestJson(`/v1/bootstrap${buildPageQuery(query)}`, Bootstrap, { signal })
     },

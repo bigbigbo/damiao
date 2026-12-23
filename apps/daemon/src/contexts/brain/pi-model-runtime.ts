@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto'
+import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { EffectiveBrainModel } from '@damiao/contracts'
+import { Context, Effect, Layer, Schema } from 'effect'
+import { AgentHomeLock } from '../../platform/agent-home-lock.js'
+import { DaemonConfig } from '../../platform/config.js'
+import { BrainModelConfigStore } from './model-config.js'
+import { makeModelTransport } from './model-transport.js'
+import { makePiCredentials } from './pi-credentials.js'
+import { validateAndEscapeLiteralSecret } from './secret-input-guard.js'
+
+export class PiModelRuntimeError extends Schema.TaggedError<PiModelRuntimeError>()('PiModelRuntimeError', {
+  message: Schema.String,
+}) {}
+
+function loadDeviceId(directory: string, fence: AgentHomeLock['Service']): string {
+  return fence.commit(() => {
+    const path = join(directory, 'device-id')
+    let fd: number
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      const id = randomUUID()
+      writeFileSync(path, `${id}\n`, { flag: 'wx', mode: 0o600 })
+      return id
+    }
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error('Invalid device ID file')
+      const id = readFileSync(fd, 'utf8').trim()
+      if (!/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)) throw new Error('Invalid device ID')
+      fchmodSync(fd, 0o600)
+      return id
+    } finally { closeSync(fd) }
+  })
+}
+
+export async function makePiModelRuntime(
+  { directory, piAgentDir }: Pick<DaemonConfig['Service'], 'directory' | 'piAgentDir'>,
+  fence: AgentHomeLock['Service'],
+) {
+  const { ModelRuntime, getAgentDir } = await import('@earendil-works/pi-coding-agent')
+  const agentDir = piAgentDir ?? getAgentDir()
+  const modelPath = join(agentDir, 'models.json')
+  const credentials = makePiCredentials(join(agentDir, 'auth.json'), fence)
+  const configStore = new BrainModelConfigStore(directory, { agentDir })
+  const deviceId = loadDeviceId(directory, fence)
+  const transport = makeModelTransport(fence.signal)
+  let runtimePromise: ReturnType<typeof ModelRuntime.create> | undefined
+  let revision: string | undefined
+  let refresh = Promise.resolve<unknown>(undefined)
+
+  const modelRevision = async () => {
+    try {
+      const { ino, mtimeMs, size } = await stat(modelPath)
+      return `${ino}:${mtimeMs}:${size}`
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
+      throw error
+    }
+  }
+  const getRuntime = async () => {
+    if (!runtimePromise) {
+      runtimePromise = (async () => {
+        revision = await modelRevision()
+        const runtime = await ModelRuntime.create({
+          credentials, modelsPath: modelPath, allowModelNetwork: false, signal: fence.signal,
+        })
+        const stream = runtime.streamSimple.bind(runtime)
+        // Pi's AgentSession and completeSimple both enter this public method.
+        runtime.streamSimple = (model, context, options) => stream(model, context, {
+          ...options, fetch: transport.fetch,
+          signal: options?.signal ? AbortSignal.any([options.signal, fence.signal]) : fence.signal,
+        })
+        return runtime
+      })().catch((error) => { runtimePromise = undefined; throw error })
+    }
+    const runtime = await runtimePromise
+    const checkFiles = refresh.then(async () => {
+      const current = await modelRevision()
+      if (current !== revision) {
+        await runtime.refresh({ allowNetwork: false, signal: fence.signal })
+        revision = current
+      }
+    })
+    refresh = checkFiles.catch(() => {})
+    await checkFiles
+    return runtime
+  }
+  return {
+    configStore, deviceId, getRuntime, agentDir, directory, signal: fence.signal,
+    async resolveModel(cwd = directory) {
+      const runtime = await getRuntime()
+      const [selection, available] = await Promise.all([configStore.getEffectiveModel(cwd), runtime.getAvailable(undefined, { signal: fence.signal })])
+      const providers = runtime.getProviders()
+      const configured = providers.filter(({ id }) => runtime.hasConfiguredAuth(id) && runtime.getModels(id).length > 0)
+      const { provider, modelId } = selection
+      const authStatus = !provider || !modelId ? 'unconfigured'
+        : !runtime.getPhysicalModel(provider, modelId) ? 'model_missing'
+          : !runtime.hasConfiguredAuth(provider) ? 'auth_missing' : 'ready'
+      const effectiveBrainModel = {
+        ...selection, authStatus, modelReady: authStatus === 'ready', hasAnyConfiguredProvider: configured.length > 0,
+      } satisfies EffectiveBrainModel
+      return { effectiveBrainModel, available, configuredProviders: configured.length, totalProviders: providers.length }
+    },
+    async storeApiKey(provider: string, literal: string) {
+      const key = validateAndEscapeLiteralSecret(literal)
+      await credentials.modify(provider, async () => ({ type: 'api_key', key }), { signal: fence.signal })
+    },
+    async login(...[provider, type, interaction]: Parameters<Awaited<ReturnType<typeof getRuntime>>['login']>) {
+      fence.assertOwner()
+      const signal = interaction.signal ? AbortSignal.any([interaction.signal, fence.signal]) : fence.signal
+      return (await getRuntime()).login(provider, type, { ...interaction, signal }, { getDeviceId: () => deviceId, agentName: 'Damiao' })
+    },
+    async close() {
+      await transport.close()
+      const runtime = await runtimePromise?.catch(() => undefined)
+      await runtime?.settleCredentialWrites()
+    },
+  }
+}
+
+export class PiModelRuntime extends Context.Service<PiModelRuntime, Awaited<ReturnType<typeof makePiModelRuntime>>>()(
+  '@damiao/daemon/PiModelRuntime',
+) {
+  static readonly layer = Layer.effect(this, Effect.gen(function* () {
+    const config = yield* DaemonConfig
+    const fence = yield* AgentHomeLock
+    return yield* Effect.acquireRelease(Effect.tryPromise({
+      try: () => makePiModelRuntime(config, fence),
+      catch: () => new PiModelRuntimeError({ message: '无法初始化模型运行环境。' }),
+    }), (runtime) => Effect.promise(runtime.close))
+  }))
+}

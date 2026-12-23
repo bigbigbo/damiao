@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises'
+import { rm } from '../../platform/fenced-files.js'
 import { NotFoundError, SourceId, ValidationError, type ConfigFieldSchema, type JsonValue, type SensorDescriptor, type SensorEvent, type SensorFragmentInput, type SensorInstanceConfig, type SensorMode, type SensorPollResult, type SensorRuntimeHealth, type SensorStatusSnapshot } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
 import type { AgentPatrolExecutor } from './agent-patrol.js'

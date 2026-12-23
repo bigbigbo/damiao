@@ -11,6 +11,7 @@ import { agentPatrolSystemPrompt, agentPatrolUserPrompt } from './connectors.js'
 import { proactiveBriefingPrompt, proactiveReviewPrompt } from './proactive.js'
 import { scheduledQueryPrompt, scheduleTimeContextPrompt } from './schedules.js'
 import { searchRerankSystemPrompt, searchRerankUserPrompt, searchRewriteSystemPrompt, searchRewriteUserPrompt } from './search.js'
+import { modelConnectivityPrompt } from './model-connectivity.js'
 
 export * from './define.js'
 export * from './brain.js'
@@ -21,6 +22,7 @@ export * from './connectors.js'
 export * from './proactive.js'
 export * from './schedules.js'
 export * from './search.js'
+export * from './model-connectivity.js'
 
 export const PROMPT_REGISTRY = [
   brainSystemPrompt, brainPersonaPrompt, brainUserPrompt, brainPacingNudgePrompt, standingContextPrompt, sideChatSeedPrompt,
@@ -32,4 +34,5 @@ export const PROMPT_REGISTRY = [
   scheduledQueryPrompt, scheduleTimeContextPrompt,
   searchRewriteSystemPrompt, searchRewriteUserPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
   agentPatrolSystemPrompt, agentPatrolUserPrompt,
+  modelConnectivityPrompt,
 ] as const

@@ -289,6 +289,7 @@ export function App() {
     }
   }, [connectionState, connectionError, notifications, connection.discardRejectedToken])
 
+  if (connectionState === 'exchangingPair') return <main className="p-6" role="status">正在与本地 Daemon 配对…</main>
   if (connectionState === 'needsToken') {
     return (
       <TokenGate

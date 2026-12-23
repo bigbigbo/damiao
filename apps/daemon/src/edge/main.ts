@@ -3,14 +3,12 @@ import { join, resolve } from 'node:path'
 import { PiInference } from '../contexts/brain/infra.js'
 import { defaultSoul, readSoul } from '../contexts/brain/soul.js'
 import { stripHerdrCallerContext } from '../platform/herdr-gateway.js'
-import { scaffoldAgentHomeLayout } from './agent-home.js'
 import { defaultPort, hostname, startDaemon } from './server.js'
+import { startupHealth } from './startup-health.js'
 
 stripHerdrCallerContext(process.env)
 
 const stateDir = resolve(process.env.DAMIAO_DIR || join(homedir(), '.damiao'))
-await scaffoldAgentHomeLayout(stateDir)
-
 const daemon = await startDaemon({
   inference: PiInference,
   connectors: { autoPoll: true },
@@ -27,4 +25,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 const soul = await readSoul(stateDir).catch(() => defaultSoul)
-console.log(`${soul.name} listening on http://${hostname}:${defaultPort} (Agent Home: ${stateDir})`)
+const lines = await daemon.runtime.runPromise(startupHealth({
+  directory: stateDir, name: soul.name, address: `http://${hostname}:${defaultPort}`, terminal: process.stdout.isTTY === true,
+}))
+for (const line of lines) console.log(line)

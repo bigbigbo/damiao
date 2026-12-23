@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { access, link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { access, readFile, rm } from 'node:fs/promises'
+import { link, mkdir, rename, writeFile } from '../../platform/fenced-files.js'
 import { dirname, join } from 'node:path'
 import {
   type ConnectorInstanceConfig,

@@ -5,13 +5,14 @@ import { threadConversation, type ConversationKey } from '../services/conversati
 import { extractStreamingStepLabel } from '../services/damiaoScene.js'
 import { HttpError } from '../services/errors.js'
 
-export type ConnectionState = 'needsToken' | 'bootstrapping' | 'streaming' | 'reconnecting' | 'resyncRequired'
+export type ConnectionState = 'needsToken' | 'exchangingPair' | 'bootstrapping' | 'streaming' | 'reconnecting' | 'resyncRequired'
 
 export function selectConnectionStatus(state: ConnectionState, connected: boolean) {
   switch (state) {
     case 'streaming': return connected
       ? { tone: 'active', label: '已连接' } as const
       : { tone: 'neutral', label: '订阅中' } as const
+    case 'exchangingPair': return { tone: 'neutral', label: '配对中' } as const
     case 'bootstrapping': return { tone: 'neutral', label: '同步中' } as const
     case 'resyncRequired': return { tone: 'warning', label: '重同步' } as const
     case 'reconnecting': return { tone: 'warning', label: '重连中' } as const

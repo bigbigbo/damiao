@@ -5,9 +5,11 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App.js'
 import { createWorkspaceRouter } from './router.js'
 import { initTheme } from './services/theme.js'
+import { initializeHostCredentials } from './services/host-credentials.js'
 import './styles/index.css'
 
 initTheme()
+initializeHostCredentials()
 
 const queryClient = new QueryClient({
   defaultOptions: {

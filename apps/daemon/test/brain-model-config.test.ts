@@ -113,7 +113,7 @@ test('Pi sessions read the latest saved model, fall back to the global Pi defaul
 
 test('GET /v1/system/brain-model lists models with the saved and effective choice, and PUT saves it and emits brain.model_updated', async (context) => {
   const { directory, configStore, useGlobalDefault } = await fixture(context)
-  const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(
+  const storage = SqliteStore.withConfigLock.pipe(Layer.provideMerge(Layer.merge(
     Layer.succeed(DaemonConfig, { directory, token: 'a'.repeat(64) }), EventPubSub.layer,
   )))
   const base = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))

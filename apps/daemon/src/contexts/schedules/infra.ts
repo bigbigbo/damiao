@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  ConflictError, NotFoundError, ValidationError, quoteExcerpt, type CreateSchedule, type Schedule, type ScheduleAction,
+  ConflictError, NotFoundError, ValidationError, quoteExcerpt, type CreateSchedule, type DomainError, type Schedule, type ScheduleAction,
   type ScheduleCommandInput, type ScheduleDefinition, ScheduleList as ScheduleListSchema, type ScheduleRule, type ScheduleRun, type UpdateSchedule,
 } from '@damiao/contracts'
 import { Cause, Clock, Context, Deferred, Effect, Exit, Layer, Scope } from 'effect'
@@ -121,7 +121,7 @@ export function makeSchedules(store: Store, {
   let bridge: ScheduleBridge | undefined
   let pollScope: Scope.Closeable | undefined
   let controller = new AbortController()
-  let scan: Deferred.Deferred<void, ConflictError | NotFoundError | ValidationError> | undefined
+  let scan: Deferred.Deferred<void, DomainError> | undefined
   let query: Promise<void> | undefined
   let sync: Promise<void> | undefined
 
@@ -422,7 +422,7 @@ export function makeSchedules(store: Store, {
   const scanOnce = (signal: AbortSignal) => Effect.suspend(() => {
     if (signal.aborted) return Effect.void
     if (scan) return Deferred.await(scan)
-    const done = scan = Deferred.makeUnsafe<void, ConflictError | NotFoundError | ValidationError>()
+    const done = scan = Deferred.makeUnsafe<void, DomainError>()
     return Effect.gen(function* () {
       const current = yield* time
       if (!query) yield* recover(current)

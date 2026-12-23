@@ -31,7 +31,9 @@
     "better-sqlite3": "^12.11.1",
     "effect": "^4.1.5",
     "hono": "^5.0.3",
-    "tsx": "^4.23.15"
+    "proper-lockfile": "^4.1.2",
+    "tsx": "^4.23.15",
+    "undici": "^8.12.4"
   },
   "devDependencies": {
     "@damiao/testing": "workspace:*",

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AssistantSoul, defaultAssistantSoul, ValidationError } from '@damiao/contracts'
 import { Schema } from 'effect'
+import { link, mkdir, rename, writeFile } from '../../platform/fenced-files.js'
 
 export const defaultSoul: AssistantSoul = defaultAssistantSoul
 

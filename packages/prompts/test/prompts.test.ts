@@ -50,6 +50,7 @@ const fixtures = {
   'search.rerank.user': { query: 'example query', candidates: [{ candidate: 0, field: 'title', title: 'Example', excerpt: 'Example evidence.' }], truncated: true },
   'connectors.agent-patrol.system': { readOnlyToolNames: ['example_read'], assistantName: 'Fixture Assistant' },
   'connectors.agent-patrol.user': { rawPrompt: 'Example patrol task.', readOnlyToolNames: ['example_read'] },
+  'model.connectivity': {},
 } satisfies { [P in RegisteredPrompt as P['id']]: Parameters<P['render']>[0] }
 
 function renderFixture(prompt: RegisteredPrompt, input: unknown = fixtures[prompt.id]): string {

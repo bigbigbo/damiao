@@ -22,7 +22,7 @@ async function rig(t: TestContext) {
   const directory = join(root, 'agent')
   const repo = join(root, 'repo')
   await Promise.all([mkdir(directory), mkdir(repo)])
-  const runtime = ManagedRuntime.make(SqliteStore.layer.pipe(Layer.provide(Layer.merge(
+  const runtime = ManagedRuntime.make(SqliteStore.withConfigLock.pipe(Layer.provide(Layer.merge(
     Layer.succeed(DaemonConfig, { directory, token: 'fixture' }), EventPubSub.layer,
   ))))
   t.after(async () => { await runtime.dispose(); await rm(root, { recursive: true, force: true }) })

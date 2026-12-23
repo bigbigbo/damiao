@@ -142,6 +142,7 @@ export interface MiniAppHostOptions {
   readonly idleTimeoutMs?: number
   readonly autoRefresh?: boolean
   readonly refreshTickMs?: number
+  readonly publishVersionLink?: (target: string, linkPath: string) => Promise<void>
 }
 
 export function normalizeRefreshTriggers(

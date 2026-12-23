@@ -87,7 +87,7 @@ export function validateMiniAppBundle(bundle: MiniAppBundle, checks: MiniAppBund
       }
 
       const root = await mkdtemp(join(tmpdir(), 'damiao-mini-app-check-'))
-      const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(
+      const storage = SqliteStore.withConfigLock.pipe(Layer.provideMerge(Layer.merge(
         Layer.succeed(DaemonConfig, { directory: root, token: '' }),
         EventPubSub.layer,
       )))

@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 import {
   BrainModelConfig, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
 } from '@damiao/contracts'
-import { Schema } from 'effect'
+import { Clock, Effect, Schema } from 'effect'
+import { commitAgentHomeWrite } from '../../platform/agent-home-lock.js'
 
 type ModelInfo = Pick<DiscoveredModel, 'provider' | 'id' | 'name' | 'reasoning'>
 type PiThinkingLevel = NonNullable<CreateAgentSessionOptions['thinkingLevel']>
@@ -39,25 +41,24 @@ export class BrainModelConfigStore {
       : decodeConfig(contents)
   }
 
-  async setConfig(input: UpdateBrainModelConfig): Promise<BrainModelConfig> {
+  async setConfig(input: UpdateBrainModelConfig, now = Effect.runSync(Clock.currentTimeMillis)): Promise<BrainModelConfig> {
     const { provider, modelId, thinkingLevel = null } = decodeUpdate(input)
-    const config = { provider, modelId, thinkingLevel, updatedAt: new Date().toISOString() }
+    const config = { provider, modelId, thinkingLevel, updatedAt: new Date(now).toISOString() }
     const write = this.pendingWrite.then(() => this.writeFile(config))
     this.pendingWrite = write.catch(() => {})
     await write
     return config
   }
 
-  private async writeFile(config: BrainModelConfig): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 })
-    const temporary = `${this.path}.${randomUUID()}.tmp`
-    try {
-      await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
-      await rename(temporary, this.path)
-    } catch (error) {
-      await rm(temporary, { force: true })
-      throw error
-    }
+  private writeFile(config: BrainModelConfig): void {
+    commitAgentHomeWrite(this.directory, () => {
+      mkdirSync(this.directory, { recursive: true, mode: 0o700 })
+      const temporary = `${this.path}.${randomUUID()}.tmp`
+      try {
+        writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
+        renameSync(temporary, this.path)
+      } finally { rmSync(temporary, { force: true }) }
+    })
   }
 
   async getEffectiveModel(cwd = this.directory): Promise<EffectiveBrainModel & { thinkingLevel: PiThinkingLevel | null }> {
@@ -74,8 +75,8 @@ export class BrainModelConfigStore {
     }
   }
 
-  async listDiscoveredModels(cwd = this.directory): Promise<DiscoveredModel[]> {
-    const models = await (this.options.discoverModels?.(cwd) ?? this.discoverPiModels(cwd))
+  async listDiscoveredModels(cwd = this.directory, available: readonly ModelInfo[] = []): Promise<DiscoveredModel[]> {
+    const models = await (this.options.discoverModels?.(cwd) ?? available)
     return models.map(({ provider, id, name, reasoning }) => ({
       provider, id, name, reasoning,
       strengths: reasoning ? ['多步推理', '复杂信息归纳'] : ['日常问答', '文本整理'],
@@ -83,11 +84,4 @@ export class BrainModelConfigStore {
     }))
   }
 
-  private async discoverPiModels(cwd: string): Promise<readonly ModelInfo[]> {
-    const { createAgentSessionServices } = await import('@earendil-works/pi-coding-agent')
-    const { modelRuntime } = await createAgentSessionServices({
-      cwd, agentDir: this.options.agentDir, resourceLoaderOptions: { noExtensions: true },
-    })
-    return modelRuntime.getAvailable()
-  }
 }

@@ -487,7 +487,6 @@ test('foreground clarifications create a biweekly agent task without source synt
   await app.stop()
 
   const sessionDir = join(directory, 'sessions')
-  await mkdir(sessionDir)
   const session = SessionManager.create(directory, sessionDir, { id: toValidPiSessionId(null) })
   session.appendMessage({ role: 'assistant', content: [{ type: 'text', text: '已约定 Handoff' }], timestamp: Date.now() } as never)
   const legacyScope = JSON.stringify({ jiraProjects: ['DEMO'], repositories: { '/missing/old/repo': ['old-alias'] } })

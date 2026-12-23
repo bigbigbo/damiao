@@ -11,7 +11,7 @@ import {
   AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, defaultAssistantName,
   type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
-import { Effect, Schema } from 'effect'
+import { Effect, Layer, Schema } from 'effect'
 import {
   BrainInference, BrainModelConfigStore, DEFAULT_TAIL_CHAR_BUDGET, PiInference,
   appendSpokenProactiveToPiSession, buildUserPrompt, describePiToolStep, openPiSession,
@@ -25,6 +25,8 @@ import { DaemonConfig } from '../src/platform/config.js'
 import { SqliteStore } from '../src/platform/sqlite-store.js'
 import { scheduledQueryInstructions } from '../src/contexts/schedules/query.js'
 import { readSoul } from '../src/contexts/brain/soul.js'
+import { PiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
+import { AgentHomeLock } from '../src/platform/agent-home-lock.js'
 
 const nativeTools = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'tool_search']
 const mainSessionId = '00000000-0000-4000-8000-000000000001'
@@ -134,9 +136,17 @@ async function configureLoopback({ home, stateDir }: Awaited<ReturnType<typeof f
   await writeFile(join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { loopback: provider } }))
   await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
   return (request: InferenceRequest) => Effect.runPromise(BrainInference.use((engine) => engine.infer(request)).pipe(
-    Effect.provide(PiInference), Effect.provideService(DaemonConfig, { directory: stateDir, token: '' }),
+    Effect.provide(isolatedInference(stateDir)),
   ))
 }
+
+const isolatedInference = (directory: string) => PiInference.pipe(
+  Layer.provide(PiModelRuntime.layer),
+  Layer.provide(Layer.merge(
+    Layer.succeed(DaemonConfig, { directory, token: '' }),
+    AgentHomeLock.forDirectory(Effect.succeed(directory)),
+  )),
+)
 
 function reopenMainSession(stateDir: string) {
   const sessionsDir = join(stateDir, 'sessions')
@@ -745,7 +755,7 @@ test('PiInference runs the configured model in the persistent session, streaming
   await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
 
   const infer = (request: InferenceRequest) => Effect.runPromise(BrainInference.use((engine) => engine.infer(request)).pipe(
-    Effect.provide(PiInference), Effect.provideService(DaemonConfig, { directory: stateDir, token: '' }),
+    Effect.provide(isolatedInference(stateDir)),
   ))
   const deltas: string[] = []
   const steps: BrainActivityStep[] = []
@@ -1080,7 +1090,7 @@ test('conversation search uses the configured Pi provider only on demand and the
   assert.ok(requests.every(({ tools }) => !tools?.length))
   assert.match(wireText(1, 'user').join('\n'), /压测峰值稳定/)
   assert.doesNotMatch(wireText(1, 'user').join('\n'), new RegExp(page.messages[0]!.id))
-  await assert.rejects(stat(join(dirs.stateDir, 'sessions')), { code: 'ENOENT' })
+  assert.deepEqual(await readdir(join(dirs.stateDir, 'sessions')), [])
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const degraded = await search()

@@ -262,11 +262,15 @@ export const UpdateBrainModelConfig = Schema.Struct({
 })
 export type UpdateBrainModelConfig = typeof UpdateBrainModelConfig.Type
 
+export const EffectiveBrainModelAuthStatus = Schema.Literals(['ready', 'auth_missing', 'model_missing', 'unconfigured'])
 export const EffectiveBrainModel = Schema.Struct({
   provider: Schema.NullOr(Schema.String),
   modelId: Schema.NullOr(Schema.String),
   thinkingLevel: Schema.NullOr(Schema.String),
   source: Schema.Literals(['configured', 'pi_global_default', 'none']),
+  authStatus: Schema.optionalKey(EffectiveBrainModelAuthStatus),
+  modelReady: Schema.optionalKey(Schema.Boolean),
+  hasAnyConfiguredProvider: Schema.optionalKey(Schema.Boolean),
 })
 export type EffectiveBrainModel = typeof EffectiveBrainModel.Type
 
