@@ -23,9 +23,14 @@ function resolveStoredKey(key: string, env: Record<string, string> | undefined):
   return missing ? undefined : resolved
 }
 
-export function makePiCredentials(path: string, fence: AgentHomeLock['Service']): Store {
+export function makePiCredentials(
+  path: string, fence: AgentHomeLock['Service'], onWrite: (before: string, after: string) => void,
+): Store {
   let pending = Promise.resolve<unknown>(undefined)
-  const snapshot = () => new Map<string, Credential>(Object.entries(readConfig(path, 'auth.json', parseAuth).data))
+  const snapshot = () => {
+    const { data, revision } = readConfig(path, 'auth.json', parseAuth)
+    return { entries: new Map<string, Credential>(Object.entries(data)), revision }
+  }
   const serialize = <A>(write: () => Promise<A>): Promise<A> => {
     const result = pending.then(write)
     pending = result.catch(() => {})
@@ -49,33 +54,36 @@ export function makePiCredentials(path: string, fence: AgentHomeLock['Service'])
       try { authLock?.release() } finally { modelsLock.release() }
     }
   }
-  const save = (data: Map<string, Credential>) => writeSecureText(path, configJson(Object.fromEntries(data)))
+  const save = ({ entries, revision }: ReturnType<typeof snapshot>) => {
+    const after = writeSecureText(path, configJson(Object.fromEntries(entries)))
+    onWrite(revision, after)
+  }
   return {
     async read(providerId, options) {
       options?.signal?.throwIfAborted()
-      const credential = snapshot().get(providerId)
+      const credential = snapshot().entries.get(providerId)
       return credential?.type === 'api_key' && typeof credential.key === 'string'
         ? { ...credential, key: resolveStoredKey(credential.key, credential.env) }
         : credential
     },
     async list(options) {
       options?.signal?.throwIfAborted()
-      return [...snapshot()].flatMap(([providerId, value]) => value?.type === 'api_key' || value?.type === 'oauth'
+      return [...snapshot().entries].flatMap(([providerId, value]) => value?.type === 'api_key' || value?.type === 'oauth'
         ? [{ providerId, type: value.type }] : [])
     },
     modify: (providerId, modify, options) => serialize(async () => {
       fence.assertOwner()
       options?.signal?.throwIfAborted()
-      const previous = snapshot().get(providerId)
+      const previous = snapshot().entries.get(providerId)
       const value = await modify(previous)
       if (!value) return previous
       return commit(() => {
         options?.signal?.throwIfAborted()
         const latest = snapshot()
-        if (JSON.stringify(latest.get(providerId)) !== JSON.stringify(previous)) {
+        if (JSON.stringify(latest.entries.get(providerId)) !== JSON.stringify(previous)) {
           throw new Error('Pi credential changed during the operation')
         }
-        latest.set(providerId, value)
+        latest.entries.set(providerId, value)
         save(latest)
         return value
       })
@@ -83,7 +91,7 @@ export function makePiCredentials(path: string, fence: AgentHomeLock['Service'])
     delete: (providerId, options) => serialize(async () => commit(() => {
       options?.signal?.throwIfAborted()
       const data = snapshot()
-      if (data.delete(providerId)) save(data)
+      if (data.entries.delete(providerId)) save(data)
     })),
   }
 }

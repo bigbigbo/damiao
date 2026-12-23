@@ -48,13 +48,13 @@ export function probeLocalRuntimes(endpoints: readonly Target[] = targets): Effe
   return Effect.gen(function* () {
     const start = yield* Clock.currentTimeMillis
     const candidates: (Candidate | undefined)[] = []
-    let remaining = responseBudget
     const work = Effect.forEach(endpoints, ({ runtime, origin }, index) => Effect.scoped(Effect.gen(function* () {
       const url = new URL(origin)
       if (url.protocol !== 'http:' || (url.hostname !== '127.0.0.1' && url.hostname !== '[::1]')) return
       const client = yield* Effect.acquireRelease(Effect.sync(() => openClient(url.origin)), (client) =>
         Effect.promise(() => client.destroy().catch(() => undefined)))
       const result = yield* Effect.tryPromise(async (signal): Promise<Candidate | undefined> => {
+        let remaining = responseBudget
         const { statusCode, headers, body } = await client.request({
           path: runtime === 'ollama' ? '/api/tags' : '/v1/models', method: 'GET', signal,
         })

@@ -7,15 +7,14 @@ type Stop = 'none' | 'cancelled' | 'expired'
 type Result = 'pending' | 'success' | 'failure' | 'sync_error'
 type Session = {
   provider: Slot; method: Method; state: State; lease: boolean; prompt: number
-  stop: Stop; result: Result; terminals: number; warning: boolean
+  lastAcceptedPrompt: number; stop: Stop; result: Result; terminals: number; warning: boolean
 }
 const idle: Session = {
   provider: 0, method: 'oauth', state: 'idle', lease: false, prompt: 0,
-  stop: 'none', result: 'pending', terminals: 0, warning: false,
+  lastAcceptedPrompt: 0, stop: 'none', result: 'pending', terminals: 0, warning: false,
 }
 let left: Session = idle
 let right: Session = idle
-let staleResponseAccepted = false
 const read = (slot: Slot) => slot === 0 ? left : right
 function write(slot: Slot, value: Session) {
   if (slot === 0) left = value
@@ -25,7 +24,8 @@ const other = (slot: Slot) => slot === 0 ? right : left
 const interacting = (session: Session) => session.lease && session.stop === 'none' && session.result === 'pending'
 
 // provider-auth-sessions.ts: start serializes lookup and reservation. Reusing the
-// same method/provider or rejecting collisions does not mutate either slot.
+// a live same-method session or rejecting a stopping lease does not reserve a
+// slot. A start observing expiry can request timeout before SDK settlement.
 export function start(slot: Slot, provider: Slot, method: Method) {
   const peer = other(slot)
   if (read(slot).state !== 'idle' || (peer.lease &&
@@ -35,13 +35,13 @@ export function start(slot: Slot, provider: Slot, method: Method) {
 
 export function notifyExternal(slot: Slot) {
   const s = read(slot)
-  if (interacting(s) && s.state !== 'awaiting_input') write(slot, { ...s, state: 'awaiting_external' })
+  if (interacting(s) && s.state !== 'awaiting_input') write(slot, { ...s, lastAcceptedPrompt: 0, state: 'awaiting_external' })
 }
 
 export function prompt(slot: Slot) {
   const s = read(slot)
   if (interacting(s) && s.state !== 'awaiting_input' && s.prompt < 2) {
-    write(slot, { ...s, prompt: s.prompt + 1, state: 'awaiting_input' })
+    write(slot, { ...s, prompt: s.prompt + 1, lastAcceptedPrompt: 0, state: 'awaiting_input' })
   }
 }
 
@@ -50,8 +50,7 @@ export function prompt(slot: Slot) {
 export function respond(slot: Slot, revision: 1 | 2) {
   const s = read(slot)
   if (!interacting(s) || s.state !== 'awaiting_input' || s.prompt !== revision) return
-  staleResponseAccepted = s.prompt !== revision
-  write(slot, { ...s, state: 'verifying' })
+  write(slot, { ...s, lastAcceptedPrompt: revision, state: 'verifying' })
 }
 export function promptSignal(slot: Slot) {
   const s = read(slot)
@@ -60,7 +59,7 @@ export function promptSignal(slot: Slot) {
 
 export function cancel(slot: Slot) {
   const s = read(slot)
-  if (s.lease && s.stop === 'none') write(slot, { ...s, stop: 'cancelled', state: 'verifying' })
+  if (s.lease && s.stop === 'none') write(slot, { ...s, lastAcceptedPrompt: 0, stop: 'cancelled', state: 'verifying' })
 }
 
 // Eventually the hard deadline wins even if repeatedly extended; user input,
@@ -68,13 +67,13 @@ export function cancel(slot: Slot) {
 /** @fair */
 export function timeout(slot: Slot) {
   const s = read(slot)
-  if (s.lease && s.stop === 'none') write(slot, { ...s, stop: 'expired', state: 'verifying' })
+  if (s.lease && s.stop === 'none') write(slot, { ...s, lastAcceptedPrompt: 0, stop: 'expired', state: 'verifying' })
 }
 
 export function sdkReturns(slot: Slot, result: 'success' | 'failure' | 'sync_error') {
   const s = read(slot)
   if (s.lease && s.result === 'pending' && s.state !== 'awaiting_input') {
-    write(slot, { ...s, result, state: 'verifying' })
+    write(slot, { ...s, lastAcceptedPrompt: 0, result, state: 'verifying' })
   }
 }
 
@@ -99,7 +98,8 @@ export function finish(slot: Slot) {
 
 export const singleOAuthLease = () => !left.lease || !right.lease || left.method !== 'oauth' || right.method !== 'oauth'
 export const singleProviderLease = () => !left.lease || !right.lease || left.provider !== right.provider
-export const rejectsStaleResponse = () => !staleResponseAccepted
+const acceptedCurrentPrompt = (s: Session) => s.lastAcceptedPrompt === 0 || s.lastAcceptedPrompt === s.prompt
+export const rejectsStaleResponse = () => acceptedCurrentPrompt(left) && acceptedCurrentPrompt(right)
 const validTerminal = (s: Session) => s.terminals <= 1 && (s.terminals === 0 || !s.lease)
   && (s.terminals === 0 || s.result !== 'sync_error' ||
     (s.warning && s.state === (s.stop === 'none' ? 'synced_with_warning' : 'cancelled')))

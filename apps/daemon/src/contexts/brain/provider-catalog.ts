@@ -1,14 +1,15 @@
 import {
-  ConflictError, NonBlank, NotFoundError, ProviderId, type ProviderCatalogItem,
+  ConflictError, NotFoundError, ProviderId, ProviderModelSummary, type ProviderCatalogItem,
   type ProviderCatalogSnapshot, type ProviderModelsSnapshot,
 } from '@damiao/contracts'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Schema } from 'effect'
-import { builtinProviderIds, customAuthMode, hasConfiguredCommand, type ModelsJsonStore } from './models-json-store.js'
+import { builtinProviderIds, customAuthMode, isReadOnlyProvider, type ModelsJsonStore } from './models-json-store.js'
 import type { PiModelRuntime } from './pi-model-runtime.js'
 
 const isProviderId = Schema.is(ProviderId)
-const isNonBlank = Schema.is(NonBlank)
+const isModelId = Schema.is(ProviderModelSummary.fields.id)
+const isModelName = Schema.is(ProviderModelSummary.fields.name)
 const sources = {
   stored: 'Pi CLI 共享凭据', runtime: '运行时凭据', environment: '环境变量', fallback: 'Provider 默认凭据',
   models_json_key: 'models.json 凭据', models_json_command: 'models.json 命令型凭据',
@@ -18,9 +19,9 @@ const configError = 'Pi 模型配置无法完全加载，请检查 models.json �
 
 function modelList(runtime: ModelRuntime, id: string): ProviderModelsSnapshot['models'] {
   return runtime.getModels(id).filter((model) =>
-    isNonBlank(model.id) && model.id.length <= 200 && runtime.getPhysicalModel(id, model.id) !== undefined,
+    isModelId(model.id) && runtime.getPhysicalModel(id, model.id) !== undefined,
   ).map((model) => ({
-    id: model.id, name: (model.name.trim() || model.id).slice(0, 200), reasoning: model.reasoning,
+    id: model.id, name: isModelName(model.name) ? model.name.trim() : model.id, reasoning: model.reasoning,
     contextWindow: checkedNumber(model.contextWindow, 100_000_000), maxTokens: checkedNumber(model.maxTokens, 10_000_000),
     api: model.api,
   }))
@@ -33,8 +34,9 @@ export function makeProviderCatalog(models: PiModelRuntime['Service'], files: Mo
     const capture = <A>(fn: () => A, fallback: A) => {
       try { return fn() } catch { modelsJsonError = configError; return fallback }
     }
-    const custom = capture(() => files.readModels().data.providers, {})
-    const auth = capture(() => files.readAuth().data, {})
+    const config = capture(() => files.readModelsForDisplay(), { models: { providers: {} }, writable: false })
+    const custom = config.models.providers
+    const auth = capture(() => files.readAuth().data, null)
     let runtime: ModelRuntime | undefined
     try { runtime = await (refresh ? models.refreshRuntime() : models.getRuntime()) }
     catch (error) {
@@ -48,7 +50,7 @@ export function makeProviderCatalog(models: PiModelRuntime['Service'], files: Mo
       const provider = runtime?.getProvider(id)
       const origin = builtinProviderIds.has(id) ? 'builtin' : registry.has(id) ? 'extension' : 'models_json'
       const entry = Object.hasOwn(custom, id) ? custom[id] : undefined
-      const stored = Object.hasOwn(auth, id) ? auth[id] : undefined
+      const stored = auth && Object.hasOwn(auth, id) ? auth[id] : undefined
       const status = runtime?.getProviderAuthStatus(id)
       const source = status?.source ?? null
       const mode = entry && origin === 'models_json' ? customAuthMode(entry, Boolean(stored)) : undefined
@@ -69,7 +71,7 @@ export function makeProviderCatalog(models: PiModelRuntime['Service'], files: Mo
           isUsingOAuth, isUsingSubscription: runtime?.isUsingSubscription(id) ?? false,
           sharedWithPiCli: source === 'stored',
         },
-        editableCustom: origin === 'models_json' && entry !== undefined && !entry.oauth && !hasConfiguredCommand(entry),
+        editableCustom: config.writable && auth !== null && origin === 'models_json' && entry !== undefined && !isReadOnlyProvider(entry),
         ...(mode && { customAuthMode: mode }),
         configError: provider ? null : configError,
       }

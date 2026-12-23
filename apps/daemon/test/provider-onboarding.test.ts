@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -72,14 +72,24 @@ async function fixture(context: TestContext, configure?: (files: { modelsPath: s
 
 test('relay allocation covers the four independent occupancies and creates a single isolated entry', async (context) => {
   const f = await fixture(context, async ({ modelsPath, authPath }) => {
-    await writeFile(modelsPath, `{\n  // Retain data from other writers.\n  "unknown": {"n": 1}, "providers": ${JSON.stringify({
-      'relay-fixture-chat': { ...definition, future: ['preserve'] },
-    })},\n}\n`)
+    await writeFile(modelsPath, JSON.stringify({
+      unknown: { n: 1, note: '// and /* inside a JSON string are not comments' },
+      providers: { 'relay-fixture-chat': { ...definition, future: ['preserve'] } },
+    }))
     await writeFile(authPath, JSON.stringify({ 'relay-fixture-chat-2': { type: 'api_key', key: 'unrelated-fixture' } }))
   })
   const runtime = await f.models.getRuntime()
   const getProviders = runtime.getProviders.bind(runtime)
+  const refresh = runtime.refresh.bind(runtime)
+  const registrationRefreshes: ReturnType<typeof refresh>[] = []
+  runtime.refresh = (...args) => {
+    const pending = refresh(...args)
+    registrationRefreshes.push(pending)
+    return pending
+  }
   runtime.registerProvider('relay-fixture-chat-3', { name: 'Registered', api: 'openai-completions', baseUrl, models: [] })
+  await Promise.all(registrationRefreshes)
+  runtime.refresh = refresh
   // Isolate the models.json and registry sets from the getProviders() set.
   runtime.getProviders = () => getProviders().filter(({ id }) => id !== 'relay-fixture-chat' && id !== 'relay-fixture-chat-3')
   for (const id of ['relay-fixture-chat', 'relay-fixture-chat-2', 'relay-fixture-chat-3', 'openai']) {
@@ -90,7 +100,7 @@ test('relay allocation covers the four independent occupancies and creates a sin
   assert.equal(response.effectiveBrainModel.modelReady, true)
   assert.equal(response.provider.authStatus.source, 'stored')
   const disk = await f.json(f.modelsPath)
-  assert.deepEqual(disk.unknown, { n: 1 })
+  assert.deepEqual(disk.unknown, { n: 1, note: '// and /* inside a JSON string are not comments' })
   assert.deepEqual(disk.providers['relay-fixture-chat'].future, ['preserve'])
   assert.equal(disk.providers[response.providerId].apiKey, undefined)
   assert.equal((await f.json(f.authPath))[response.providerId].key, 'fixture$$LITERAL')
@@ -145,6 +155,77 @@ test('relay schema and safety gates reject extra fields, malformed or uncomposab
   await symlink(f.authPath, f.modelsPath)
   await f.request('POST', '/relay-providers', 409, relay)
   assert.equal(await readFile(f.authPath, 'utf8'), '{}')
+})
+
+test('models JSONC remains visible but all shared-file writes reject nonstandard JSON byte-for-byte', async (context) => {
+  const f = await fixture(context)
+  const id = 'fixture-local'
+  const providers = JSON.stringify({ [id]: definition })
+  const credential = { [id]: { type: 'api_key', key: 'fixture-existing' } }
+  const auth = `\uFEFF${JSON.stringify(credential)}\n`
+  await writeFile(f.authPath, auth)
+  const checkNoWrites = async (models: string, auth: string, file: string) => {
+    const fingerprint = async () => Promise.all([f.modelsPath, f.authPath].map(async (path) => {
+      const { ino, mtimeNs } = await stat(path, { bigint: true })
+      return { bytes: await readFile(path), ino, mtimeNs }
+    }))
+    const original = await fingerprint()
+    const path = `/custom-providers/${id}`
+    for (const [method, route, body] of [
+      ['POST', '/relay-providers', relay],
+      ['PUT', path, { ...custom, authMode: 'none' }],
+      ['DELETE', path, undefined],
+      ['DELETE', `/providers/${id}/auth?confirmShared=1`, undefined],
+      ['POST', '/provider-auth/sessions', { providerId: id, method: 'api_key', confirmOverwrite: true }],
+    ] as const) {
+      assert.ok((await f.request(method, route, 409, body)).error.includes(file))
+      assert.deepEqual(await fingerprint(), original)
+    }
+    await assert.rejects(f.models.storeApiKey(id, 'fixture-other'), { _tag: 'ConflictError', message: new RegExp(file) })
+    assert.deepEqual(await fingerprint(), original)
+    assert.deepEqual(original.map(({ bytes }) => bytes), [Buffer.from(models), Buffer.from(auth)])
+    await assert.rejects(stat(f.journal), { code: 'ENOENT' })
+  }
+  for (const models of [
+    `{\n // Keep this note.\n "providers":${providers}\n}\n`,
+    `{/* Keep this note. */"providers":${providers}}\n`,
+    `{"providers":${providers},}\n`,
+  ]) {
+    await writeFile(f.modelsPath, models)
+    const { providers } = Schema.decodeUnknownSync(ProviderCatalogSnapshot)(await f.request('GET', '/providers', 200))
+    assert.equal(providers.find((provider) => provider.id === id)?.editableCustom, false)
+    await checkNoWrites(models, auth, 'models.json')
+  }
+  const models = `{"providers":${providers}}\n`
+  await writeFile(f.modelsPath, models)
+  const plainAuth = JSON.stringify(credential)
+  for (const invalid of [`// Keep this note.\n${plainAuth}`, `${plainAuth.slice(0, -1)},}\n`]) {
+    await writeFile(f.authPath, invalid)
+    await checkNoWrites(models, invalid, 'auth.json')
+  }
+})
+
+test('command-configured providers are read-only even when a shared credential could be deleted', async (context) => {
+  const models = JSON.stringify({ providers: {
+    'command-key': { ...definition, apiKey: '!fixture-command-not-executed' },
+    'command-header': { ...definition, headers: { 'X-Fixture': '!fixture-command-not-executed' } },
+  } })
+  const auth = JSON.stringify({ 'command-header': { type: 'api_key', key: 'fixture-existing' } })
+  const f = await fixture(context, async ({ modelsPath, authPath }) => {
+    await writeFile(modelsPath, models)
+    await writeFile(authPath, auth)
+  })
+  const catalog = Schema.decodeUnknownSync(ProviderCatalogSnapshot)(await f.request('GET', '/providers', 200))
+  assert.equal(catalog.providers.find(({ id }) => id === 'command-key')?.authStatus.source, 'models_json_command')
+  for (const id of ['command-key', 'command-header']) {
+    assert.equal(catalog.providers.find((provider) => provider.id === id)?.editableCustom, false)
+    const route = `/custom-providers/${id}`
+    await f.request('PUT', route, 409, { ...custom, authMode: 'none' })
+    await f.request('DELETE', route, 409)
+    assert.deepEqual(await readFile(f.modelsPath), Buffer.from(models))
+    assert.deepEqual(await readFile(f.authPath), Buffer.from(auth))
+    await assert.rejects(stat(f.journal), { code: 'ENOENT' })
+  }
 })
 
 test('environment relays resolve a real env reference, never rewrite or create auth.json, and clone only model capabilities', async (context) => {
@@ -249,7 +330,7 @@ test('custom provider no-auth projection clears a stored key, preserves unknown 
 })
 
 test('startup rolls back unapplied, partly applied and fully applied uncommitted journals', async (context) => {
-  const models = '{ "providers": {} }\n'
+  const models = '{\n // A journal written before strict writes must preserve this comment.\n "providers": {}\n}\n'
   const changedModels = '{"providers":{"pending":{}}}'
   const auth = '{ "keep": {"type": "api_key", "key": "keep-fixture"} }\n'
   const changedAuth = '{ "pending": {"type": "api_key", "key": "pending-fixture"} }\n'
@@ -337,6 +418,7 @@ test('native Pi login saves a key with no redundant refresh, auto-selects only o
   const effective: EffectiveBrainModel = signout.effectiveBrainModel
   assert.equal(effective.authStatus, 'auth_missing')
   assert.equal(effective.provider, 'first')
+  assert.equal(refreshes, 0)
   const cancelled = authSession(await f.request('POST', '/provider-auth/sessions', 201, { providerId: 'first', method: 'api_key' }))
   const cancel = `/provider-auth/sessions/${cancelled.sessionId}/cancel`
   await wait(cancelled.sessionId, 'awaiting_input')
@@ -349,4 +431,85 @@ test('native Pi login saves a key with no redundant refresh, auto-selects only o
   await f.request('POST', '/provider-auth/sessions', 503, { providerId: 'first', method: 'api_key' })
   await f.request('DELETE', '/providers/second/auth?confirmShared=1', 503)
   assert.equal((await f.json(f.authPath)).second.type, 'api_key')
+})
+
+test('ordinary reads detect creation, atomic replacement and removal of auth.json, and reject symlinks', async (context) => {
+  const f = await fixture(context, ({ modelsPath }) => writeFile(modelsPath, JSON.stringify({
+    providers: { external: definition, second: definition },
+  })))
+  const authStatus = async (id: string) => {
+    const catalog = Schema.decodeUnknownSync(ProviderCatalogSnapshot)(await f.request('GET', '/providers', 200))
+    return catalog.providers.find((provider) => provider.id === id)?.authStatus
+  }
+  assert.equal((await authStatus('external'))?.configured, false)
+  await f.request('PUT', '/brain-model', 422, { provider: 'external', modelId })
+  await writeFile(f.authPath, '\uFEFF{"external":{"type":"api_key","key":"fixture-external"}}')
+  assert.equal((await authStatus('external'))?.source, 'stored')
+  await f.request('PUT', '/brain-model', 200, { provider: 'external', modelId })
+
+  const replacement = join(f.pi, 'external-replacement.json')
+  await writeFile(replacement, '{"second":{"type":"api_key","key":"fixture-other"}}')
+  await rename(replacement, f.authPath)
+  assert.equal((await authStatus('external'))?.configured, false)
+  assert.equal((await authStatus('second'))?.source, 'stored')
+  await rm(f.authPath)
+  assert.equal((await authStatus('second'))?.configured, false)
+
+  await writeFile(replacement, '{"second":{"type":"api_key","key":"fixture-other"}}')
+  await symlink(replacement, f.authPath)
+  await assert.rejects(f.models.getRuntime(), { _tag: 'ConflictError', message: /auth\.json/ })
+  const catalog = Schema.decodeUnknownSync(ProviderCatalogSnapshot)(await f.request('GET', '/providers', 200))
+  assert.ok(catalog.modelsJsonError)
+  assert.equal(catalog.providers.find(({ id }) => id === 'second')?.authStatus.configured, false)
+})
+
+test('login does not acknowledge unrelated auth.json edits made while waiting for input', async (context) => {
+  const f = await fixture(context, ({ modelsPath }) => writeFile(modelsPath, JSON.stringify({
+    providers: { first: definition, external: definition },
+  })))
+  const runtime = await f.models.getRuntime()
+  await f.models.login('first', 'api_key', {
+    notify() {},
+    async prompt() {
+      await writeFile(f.authPath, '{"external":{"type":"api_key","key":"fixture-external"}}')
+      return 'fixture-login'
+    },
+  })
+  assert.equal(runtime.hasConfiguredAuth('first'), true)
+  assert.equal(runtime.hasConfiguredAuth('external'), false)
+  assert.equal((await f.models.getRuntime()).getProviderAuthStatus('external').source, 'stored')
+})
+
+test('catalog reads during SDK credential settlement do not start a redundant refresh', async (context) => {
+  const f = await fixture(context, ({ modelsPath }) => writeFile(modelsPath, JSON.stringify({
+    providers: { first: definition },
+  })))
+  const runtime = await f.models.getRuntime()
+  const sdkLogin = runtime.login.bind(runtime)
+  const refresh = runtime.refresh.bind(runtime)
+  let markWritten!: () => void
+  let settle!: () => void
+  const written = new Promise<void>((resolve) => { markWritten = resolve })
+  const settled = new Promise<void>((resolve) => { settle = resolve })
+  let refreshes = 0
+  runtime.refresh = (...args) => { refreshes++; return refresh(...args) }
+  runtime.login = async (...args) => {
+    const result = await sdkLogin(...args)
+    markWritten()
+    await settled
+    return result
+  }
+  const login = f.models.login('first', 'api_key', { notify() {}, prompt: async () => 'fixture-login' })
+  try {
+    await Promise.race([written, login])
+    const inFlightRead = f.models.getRuntime()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(refreshes, 0)
+    settle()
+    assert.equal((await inFlightRead).getProviderAuthStatus('first').source, 'stored')
+  } finally {
+    settle()
+    await login
+  }
+  assert.equal(refreshes, 0)
 })

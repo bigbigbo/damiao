@@ -7,7 +7,9 @@ import {
 import { Context, Effect, Layer, Schema } from 'effect'
 import { AgentHomeLock } from '../../platform/agent-home-lock.js'
 import { makeModelsTransaction } from './models-json-transaction.js'
-import { configConflict, configJson, parseAuth, parseModels, readConfig, type AuthFile, type JsonObject } from './pi-config-files.js'
+import {
+  configConflict, configJson, parseAuth, parseModels, parseModelsForDisplay, readConfig, type AuthFile, type JsonObject,
+} from './pi-config-files.js'
 import { PiModelRuntime } from './pi-model-runtime.js'
 import { validateAndEscapeLiteralSecret } from './secret-input-guard.js'
 
@@ -24,6 +26,11 @@ export function hasConfiguredCommand(provider: JsonObject): boolean {
     || (provider.models as JsonObject[] | undefined)?.some((model) => hasCommandHeader(model.headers)) === true
     || Object.values((provider.modelOverrides as Record<string, JsonObject> | undefined) ?? {})
       .some((model) => hasCommandHeader(model.headers))
+}
+
+export const isReadOnlyProvider = (provider: JsonObject) => Boolean(provider.oauth) || hasConfiguredCommand(provider)
+function assertEditableProvider(provider: JsonObject) {
+  if (isReadOnlyProvider(provider)) throw new ConflictError({ message: '该 Provider 包含仅可在 Pi 中编辑的配置。' })
 }
 
 export function customAuthMode(provider: JsonObject, hasStored: boolean): CustomProviderAuthMode | undefined {
@@ -130,6 +137,7 @@ export function makeModelsJsonStore(
   const deleteAuth = (auth: AuthFile, id: string) => Object.hasOwn(auth, id) && delete auth[id]
   return {
     readModels, readAuth, recover: tx.recover,
+    readModelsForDisplay: () => readConfig(tx.modelsPath, 'models.json', parseModelsForDisplay).data,
     assertWritable() {
       fence.assertOwner()
       tx.assertNoPending()
@@ -172,9 +180,7 @@ export function makeModelsJsonStore(
       return edit(mode !== 'env_var', ({ providers, auth, occupied, protectedIds }) => {
         if (protectedIds.has(id) || (occupied.has(id) && !Object.hasOwn(providers, id))) throw collision()
         const previous = Object.hasOwn(providers, id) ? providers[id]! : {}
-        if (previous.oauth || hasConfiguredCommand(previous)) {
-          throw new ConflictError({ message: '该 Provider 包含仅可在 Pi 中编辑的配置。' })
-        }
+        assertEditableProvider(previous)
         const oldModels = new Map((previous.models as JsonObject[] | undefined)?.map((model) => [model.id, model]))
         const provider: JsonObject = {
           ...previous, name: input.name, baseUrl: input.baseUrl, api: input.api, authHeader: input.authHeader ?? false,
@@ -189,6 +195,7 @@ export function makeModelsJsonStore(
       return edit(true, ({ providers, auth, protectedIds }) => {
         if (protectedIds.has(id)) throw collision()
         if (!Object.hasOwn(providers, id)) throw new NotFoundError({ message: '未找到自定义 Provider。' })
+        assertEditableProvider(providers[id]!)
         delete providers[id]
         return { value: id, authChanged: deleteAuth(auth, id), verify: async (runtime) => {
           if (runtime.getProvider(id)) throw verificationFailed()

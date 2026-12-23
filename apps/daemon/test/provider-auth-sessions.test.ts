@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ConflictError, NotFoundError, ValidationError, type ProviderAuthSessionSnapshot } from '@damiao/contracts'
 import { CredentialSynchronizationError } from '@earendil-works/pi-coding-agent'
-import { Effect, Fiber, Random } from 'effect'
+import { Clock, Effect, Fiber, Random } from 'effect'
 import { TestClock } from 'effect/testing'
 import { makeProviderAuthSessions } from '../src/contexts/brain/provider-auth-sessions.js'
 import type { AuthInteraction } from '../src/contexts/brain/provider-auth-interaction.js'
@@ -62,6 +62,7 @@ test('OAuth locks globally, API keys lock per provider, and locks survive abort 
     try {
       yield* tick
       assert.equal(f.flows.get('controlled')?.interaction.signal?.aborted, true)
+      assert.ok((yield* conflict(oauth)) instanceof ConflictError)
       assert.ok((yield* conflict({ providerId: 'unrelated', method: 'oauth' })) instanceof ConflictError)
     } finally { f.flows.get('controlled')?.reject(syncError('controlled')) }
     const terminal = yield* Fiber.join(cancelled)
@@ -82,6 +83,39 @@ test('OAuth locks globally, API keys lock per provider, and locks survive abort 
 
 const retention = 2 * minute
 const syncError = (id: string) => new CredentialSynchronizationError(id, 'login', { type: 'api_key', key: 'fixture-secret' }, {})
+
+test('start expires a due lease before the timer wakes and rejects reuse until the SDK settles', async () => {
+  for (const contender of [
+    { providerId: 'controlled', method: 'api_key' },
+    { providerId: 'controlled', method: 'oauth' },
+    { providerId: 'other', method: 'oauth' },
+  ] as const) {
+    const f = fixture()
+    let now = 0
+    // Advance observed time without waking the timer fiber.
+    const clock = await Effect.runPromise(Clock.clockWith(Effect.succeed))
+    const frozenTimer: Clock.Clock = { ...clock, currentTimeMillisUnsafe: () => now,
+      currentTimeMillis: Effect.sync(() => now), sleep: () => Effect.never }
+    await Effect.runPromise(Effect.gen(function* () {
+      const sessions = yield* f.sessions
+      const { snapshot } = yield* sessions.start({ ...contender, providerId: 'controlled' })
+      yield* tick
+      const flow = f.flows.get('controlled')!
+      try {
+        now = Date.parse(snapshot.expiresAt)
+        assert.equal(flow.interaction.signal?.aborted, false)
+        assert.ok((yield* sessions.start(contender).pipe(Effect.flip)) instanceof ConflictError)
+        assert.equal(flow.interaction.signal?.aborted, true)
+      } finally { flow.reject(new Error('SDK cleanup settled')) }
+      yield* waitFor(sessions, snapshot.sessionId, 'expired')
+      const next = yield* sessions.start(contender)
+      assert.equal(next.created, true)
+      yield* tick
+      f.flows.get(contender.providerId)!.resolve()
+      yield* waitFor(sessions, next.snapshot.sessionId, 'succeeded')
+    }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, frozenTimer)))
+  }
+})
 
 test('多步提示支持空回车、严格输入、通知与回调抢先中止', async () => {
   const f = fixture()

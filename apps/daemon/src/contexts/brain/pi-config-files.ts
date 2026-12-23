@@ -33,23 +33,39 @@ export function configConflict(file: 'models.json' | 'auth.json' | 'pending-rela
   return new ConflictError({ message: `${file} 无法安全读取或校验，请先修复该文件。` })
 }
 
-export function readSecureText(path: string): string | null {
+const revisionOf = (info: Stats) => `${info.ino}:${info.mtimeMs}:${info.size}`
+
+export function configFileRevision(path: string, file: 'models.json' | 'auth.json'): string {
+  const info = lstatSync(path, { throwIfNoEntry: false })
+  if (!info) return ''
+  if (!info.isFile()) throw configConflict(file)
+  return revisionOf(info)
+}
+
+function readSecureFile(path: string) {
   let fd: number
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { raw: null, revision: '' }
     throw error
   }
   try {
-    if (!fstatSync(fd).isFile()) throw new Error('Expected a regular configuration file')
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(fd))
+    const info = fstatSync(fd)
+    if (!info.isFile()) throw new Error('Expected a regular configuration file')
+    return {
+      raw: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(fd)),
+      revision: revisionOf(info),
+    }
   } finally { closeSync(fd) }
 }
 
+export const readSecureText = (path: string) => readSecureFile(path).raw
+
+const stripBom = (contents: string) => contents.replace(/^\uFEFF/, '')
+
 function parseJsonc(contents: string): unknown {
-  // Match Pi's models.json dialect: BOM, line comments and trailing commas.
-  const withoutComments = contents.replace(/^\uFEFF/, '')
-    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*/g, (token) => token[0] === '"' ? token : '')
+  const withoutComments = contents.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
+    (token) => token[0] === '"' ? token : ' ')
   return JSON.parse(withoutComments.replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (token, tail, offset: number) => {
     if (tail === undefined) return token
     let previous = offset - 1
@@ -58,30 +74,41 @@ function parseJsonc(contents: string): unknown {
   }))
 }
 
-export function parseModels(contents: string | null): ModelsFile {
-  if (contents === null) return { providers: {} }
-  const parsed = parseJsonc(contents)
+function validatedModels(parsed: unknown): ModelsFile {
   if (!modelsSchema.Check(parsed)) throw configConflict('models.json')
   return parsed as ModelsFile
 }
 
+export function parseModels(contents: string | null): ModelsFile {
+  return contents === null ? { providers: {} } : validatedModels(JSON.parse(stripBom(contents)))
+}
+
+export function parseModelsForDisplay(contents: string | null): { models: ModelsFile; writable: boolean } {
+  try { return { models: parseModels(contents), writable: true } }
+  catch (error) {
+    if (!(error instanceof SyntaxError) || contents === null) throw error
+    return { models: validatedModels(parseJsonc(stripBom(contents))), writable: false }
+  }
+}
+
 export function parseAuth(contents: string | null): AuthFile {
   if (contents === null) return {}
-  const parsed = parseJsonc(contents)
+  const parsed = JSON.parse(stripBom(contents)) as unknown
   if (!isAuthFile(parsed)) throw configConflict('auth.json')
   return parsed
 }
 
 export function readConfig<A>(path: string, file: 'models.json' | 'auth.json', parse: (raw: string | null) => A) {
   try {
-    const raw = readSecureText(path)
-    return { raw, data: parse(raw) }
+    const file = readSecureFile(path)
+    return { ...file, data: parse(file.raw) }
   } catch { throw configConflict(file) }
 }
 
 export const configJson = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
 
-export function writeSecureText(path: string, contents: string | null): void {
+export function writeSecureText(path: string, contents: string | null): string {
+  let revision = ''
   if (contents === null) {
     rmSync(path, { force: true })
   } else {
@@ -92,6 +119,7 @@ export function writeSecureText(path: string, contents: string | null): void {
         fchmodSync(fd, 0o600)
         writeFileSync(fd, contents)
         fsyncSync(fd)
+        revision = revisionOf(fstatSync(fd))
       } finally { closeSync(fd) }
       renameSync(temporary, path)
     } finally { rmSync(temporary, { force: true }) }
@@ -99,6 +127,7 @@ export function writeSecureText(path: string, contents: string | null): void {
   const directory = openSync(dirname(path), constants.O_RDONLY)
   try { fsyncSync(directory) }
   finally { closeSync(directory) }
+  return revision
 }
 
 export function lockPiConfig(path: string, fence: AgentHomeLock['Service']) {

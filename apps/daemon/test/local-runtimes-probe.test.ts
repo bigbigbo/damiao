@@ -37,7 +37,7 @@ test('Ollama and vLLM IPv4/IPv6 probing bypasses global and environment proxies 
   let proxied = 0
   const proxy = await server(context, '127.0.0.1', (_request, response) => { proxied++; response.writeHead(502).end() })
   const previous = getGlobalDispatcher()
-  const proxyKeys = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY']
+  const proxyKeys = ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NO_PROXY']
   const saved = proxyKeys.map((key) => process.env[key])
   for (const key of proxyKeys) process.env[key] = /no_proxy/i.test(key) ? '' : proxy
   const dispatcher = new EnvHttpProxyAgent()
@@ -78,6 +78,27 @@ test('redirects are not followed and the body cap rejects both declared and chun
     })
     assert.deepEqual((await Effect.runPromise(probeLocalRuntimes([{ runtime: 'vllm', origin }]))).candidates, [])
   }
+})
+
+test('an oversized vLLM response cannot consume the healthy Ollama body budget', async (context) => {
+  const closed = Deferred.makeUnsafe<void>()
+  const vllm = await server(context, '127.0.0.1', (_request, response) => {
+    response.on('close', () => Deferred.doneUnsafe(closed, Effect.void))
+    response.write('x'.repeat(256 * 1024), () => response.write('overflow'))
+  })
+  const raw = JSON.stringify({ models: [{ name: 'ready:q4', ignored: 'x'.repeat(192 * 1024) }] })
+  const ollama = await server(context, '::1', (_request, response) => {
+    void Effect.runPromise(Deferred.await(closed)).then(() => {
+      response.setHeader('content-length', Buffer.byteLength(raw))
+      response.end(raw)
+    })
+  })
+  const { candidates } = await Effect.runPromise(probeLocalRuntimes([
+    { runtime: 'vllm', origin: vllm }, { runtime: 'ollama', origin: ollama },
+  ]))
+  assert.deepEqual(candidates.map(({ runtime, models }) => ({ runtime, models })), [
+    { runtime: 'ollama', models: [{ id: 'ready:q4' }] },
+  ])
 })
 
 test('an unfinished probe is destroyed at the shared 800ms deadline without discarding completed results', async (context) => {

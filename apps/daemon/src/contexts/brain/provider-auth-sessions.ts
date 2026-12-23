@@ -14,6 +14,7 @@ const minute = 60_000
 const retention = 2 * minute
 const iso = (ms: number) => new Date(ms).toISOString()
 const conflict = (message: string) => new ConflictError({ message })
+const stopping = () => conflict('旧登录会话正在中止，请稍后重试。')
 const cancelledWarning = '登录已中止，但凭据可能已写入本机 ~/.pi/agent/auth.json，请核对或按需登出。'
 const syncWarning = '凭据已保存，但未能同步模型设置，请重新同步。'
 type Stop = 'cancelled' | 'expired'
@@ -190,10 +191,13 @@ export const makeProviderAuthSessions = (dependencies: SessionDependencies) => E
       const existing = active.get(input.providerId)
       if (existing) {
         expireIfDue(existing)
+        if (existing.stop) return yield* stopping()
         if (existing.snapshot.method === input.method) return { snapshot: existing.snapshot, created: false }
         return yield* conflict('此 Provider 已有其他登录方式正在运行。')
       }
       if (input.method === 'oauth' && oauth) {
+        expireIfDue(oauth)
+        if (oauth.stop) return yield* stopping()
         return yield* conflict(`已有 ${oauth.snapshot.providerId} 登录会话，请先取消。`)
       }
       yield* Effect.tryPromise({ try: () => dependencies.prepare(input), catch: (error) => error })

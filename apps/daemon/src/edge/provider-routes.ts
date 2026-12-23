@@ -91,7 +91,7 @@ export function mountProviderRoutes(
           throw new ConflictError({ message: '请在运行环境中移除该 Provider 的环境变量。' })
         }
         if (!Object.hasOwn(rawAuth, id)) throw new NotFoundError({ message: '未找到共享凭据。' })
-        await runtime.logout(id, { signal: models.signal })
+        await models.logout(id)
       })
       return yield* updates.publish
     }).pipe(Effect.uninterruptible))))

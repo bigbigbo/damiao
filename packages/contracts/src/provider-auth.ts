@@ -16,9 +16,11 @@ export const CustomProviderApi = Schema.Literals([
 ])
 export type CustomProviderApi = typeof CustomProviderApi.Type
 
-const modelId = NonBlank.check(Schema.isMaxLength(200))
-const modelName = NonBlank.check(Schema.isMaxLength(200))
-const providerName = NonBlank.check(Schema.isMaxLength(80))
+const withoutControlCharacters = Schema.makeFilter((value: string) =>
+  !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value) || 'Provider and model labels cannot contain control characters')
+const modelId = NonBlank.check(Schema.isMaxLength(200), withoutControlCharacters)
+const modelName = NonBlank.check(Schema.isMaxLength(200), withoutControlCharacters)
+const providerName = NonBlank.check(Schema.isMaxLength(80), withoutControlCharacters)
 const intBetween = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }))
 const contextWindow = intBetween(1, 100_000_000)
 const maxTokens = intBetween(1, 10_000_000)

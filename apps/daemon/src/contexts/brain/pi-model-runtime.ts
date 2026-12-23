@@ -1,6 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EffectiveBrainModel } from '@damiao/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
@@ -9,7 +9,7 @@ import { DaemonConfig } from '../../platform/config.js'
 import { BrainModelConfigStore } from './model-config.js'
 import { makeModelTransport } from './model-transport.js'
 import { makePiCredentials } from './pi-credentials.js'
-import { configConflict } from './pi-config-files.js'
+import { configFileRevision } from './pi-config-files.js'
 import { validateAndEscapeLiteralSecret } from './secret-input-guard.js'
 
 export class PiModelRuntimeError extends Schema.TaggedError<PiModelRuntimeError>()('PiModelRuntimeError', {
@@ -44,29 +44,58 @@ export async function makePiModelRuntime(
   const { ModelRuntime, getAgentDir } = await import('@earendil-works/pi-coding-agent')
   const agentDir = piAgentDir ?? getAgentDir()
   const modelPath = join(agentDir, 'models.json')
-  const credentials = makePiCredentials(join(agentDir, 'auth.json'), fence)
+  const authPath = join(agentDir, 'auth.json')
+  const authWrites = new AsyncLocalStorage<{ revisions: Map<string, string>; settled: Promise<void> }>()
+  const pendingSyncs = new Set<Promise<void>>()
+  let writeVersion = 0
+  const credentials = makePiCredentials(authPath, fence, (before, after) => {
+    writeVersion++
+    const operation = authWrites.getStore()
+    if (operation) {
+      operation.revisions.set(before, after)
+      pendingSyncs.add(operation.settled)
+    }
+  })
   const configStore = new BrainModelConfigStore(directory, { agentDir })
   const deviceId = loadDeviceId(directory, fence)
   const transport = makeModelTransport(fence.signal)
   let runtimePromise: ReturnType<typeof ModelRuntime.create> | undefined
-  let revision: string | undefined
+  const fileRevisions = () => ({
+    models: configFileRevision(modelPath, 'models.json'),
+    auth: configFileRevision(authPath, 'auth.json'),
+  })
+  let revision: ReturnType<typeof fileRevisions>
+  const synchronizedWrites = new Map<string, string>()
   let refresh = Promise.resolve<unknown>(undefined)
 
-  const modelRevision = async () => {
+  const enqueueSync = <A>(work: () => A | Promise<A>) => {
+    const next = refresh.then(work)
+    refresh = next.catch(() => {})
+    return next
+  }
+  const synchronizeCredentials = async <A>(work: () => Promise<A>) => {
+    let resolve!: () => void
+    const settled = new Promise<void>((done) => { resolve = done })
+    const revisions = new Map<string, string>()
     try {
-      const info = await lstat(modelPath)
-      if (!info.isFile()) throw configConflict('models.json')
-      const { ino, mtimeMs, size } = info
-      return `${ino}:${mtimeMs}:${size}`
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
-      throw error
+      const result = await authWrites.run({ revisions, settled }, work)
+      for (const [before, after] of revisions) synchronizedWrites.set(before, after)
+      // Only acknowledge the SDK's own synchronized writes. Gaps in the chain
+      // leave external edits (or failed synchronization) visible to getRuntime.
+      for (let after = synchronizedWrites.get(revision.auth); after !== undefined; after = synchronizedWrites.get(revision.auth)) {
+        synchronizedWrites.delete(revision.auth)
+        revision.auth = after
+      }
+      return result
+    } finally {
+      pendingSyncs.delete(settled)
+      resolve()
     }
   }
   const getRuntime = async (forceRefresh = false) => {
     if (!runtimePromise) {
       runtimePromise = (async () => {
-        revision = await modelRevision()
+        revision = fileRevisions()
         const runtime = await ModelRuntime.create({
           credentials, modelsPath: modelPath, allowModelNetwork: false, signal: fence.signal,
         })
@@ -80,15 +109,26 @@ export async function makePiModelRuntime(
       })().catch((error) => { runtimePromise = undefined; throw error })
     }
     const runtime = await runtimePromise
-    const checkFiles = refresh.then(async () => {
-      const current = await modelRevision()
-      if (current !== revision || forceRefresh) {
+    await enqueueSync(async () => {
+      while (true) {
+        // Wait only after an SDK write, never while a user is still logging in.
+        if (pendingSyncs.size > 0) {
+          await Promise.all(pendingSyncs)
+          continue
+        }
+        const current = fileRevisions()
+        if (current.models === revision.models && current.auth === revision.auth && !forceRefresh) return
+        const version = writeVersion
         await runtime.refresh({ allowNetwork: false, signal: fence.signal })
+        if (version !== writeVersion) {
+          forceRefresh = true
+          continue
+        }
         revision = current
+        synchronizedWrites.clear()
+        return
       }
     })
-    refresh = checkFiles.catch(() => {})
-    await checkFiles
     return runtime
   }
   return {
@@ -119,7 +159,15 @@ export async function makePiModelRuntime(
     async login(...[provider, type, interaction]: Parameters<Awaited<ReturnType<typeof getRuntime>>['login']>) {
       fence.assertOwner()
       const signal = interaction.signal ? AbortSignal.any([interaction.signal, fence.signal]) : fence.signal
-      return (await getRuntime()).login(provider, type, { ...interaction, signal }, { getDeviceId: () => deviceId, agentName: 'Damiao' })
+      const runtime = await getRuntime()
+      return synchronizeCredentials(() => runtime.login(provider, type, { ...interaction, signal }, {
+        getDeviceId: () => deviceId, agentName: 'Damiao',
+      }))
+    },
+    async logout(provider: string) {
+      fence.assertOwner()
+      const runtime = await getRuntime()
+      return synchronizeCredentials(() => runtime.logout(provider, { signal: fence.signal }))
     },
     async close() {
       await transport.close()

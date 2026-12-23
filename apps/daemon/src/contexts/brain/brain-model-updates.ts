@@ -1,6 +1,8 @@
-import { BrainModelSelectionError, type BrainModelConfig, type EffectiveBrainModel, type UpdateBrainModelConfig } from '@damiao/contracts'
+import {
+  BrainModelSelectionError, ProviderModelRef, type BrainModelConfig, type EffectiveBrainModel, type UpdateBrainModelConfig,
+} from '@damiao/contracts'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { Clock, Context, Effect, Layer } from 'effect'
+import { Clock, Context, Effect, Layer, Schema } from 'effect'
 import { SqliteStore } from '../../platform/sqlite-store.js'
 import { PiModelRuntime } from './pi-model-runtime.js'
 
@@ -24,6 +26,7 @@ export function checkBrainModelSelection(runtime: ModelRuntime, provider: string
 }
 
 const operation = <A>(tryAction: () => Promise<A>) => Effect.tryPromise({ try: tryAction, catch: (error) => error })
+const isModelId = Schema.is(ProviderModelRef.fields.modelId)
 
 function makeBrainModelUpdates(models: PiModelRuntime['Service'], store: SqliteStore['Service']) {
   const publish = Effect.gen(function* () {
@@ -49,7 +52,7 @@ function makeBrainModelUpdates(models: PiModelRuntime['Service'], store: SqliteS
         ])
         signal.throwIfAborted()
         if (config.updatedAt !== null || effective.provider || !runtime.hasConfiguredAuth(provider)) return null
-        const model = runtime.getModels(provider).find(({ id }) => runtime.getPhysicalModel(provider, id))
+        const model = runtime.getModels(provider).find(({ id }) => isModelId(id) && runtime.getPhysicalModel(provider, id))
         if (!model) return null
         await models.configStore.setConfig({ provider, modelId: model.id }, now)
         return { provider, modelId: model.id }

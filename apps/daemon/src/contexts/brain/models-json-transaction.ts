@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { Schema } from 'effect'
 import type { AgentHomeLock } from '../../platform/agent-home-lock.js'
-import { configConflict, configJson, lockPiConfig, parseAuth, parseModels, readSecureText, writeSecureText } from './pi-config-files.js'
+import { configConflict, configJson, lockPiConfig, parseAuth, parseModelsForDisplay, readSecureText, writeSecureText } from './pi-config-files.js'
 
 const Entry = Schema.Struct({
   before: Schema.NullOr(Schema.String),
@@ -21,7 +21,8 @@ export function makeModelsTransaction(directory: string, fence: AgentHomeLock['S
       const contents = readSecureText(journalPath)
       if (contents === null) return undefined
       const journal = decodeJournal(contents)
-      parseModels(journal.models.before)
+      // Old journals may restore original JSONC bytes, but no new edit may rewrite them.
+      parseModelsForDisplay(journal.models.before)
       if (journal.auth) parseAuth(journal.auth.before)
       return journal
     } catch { throw configConflict('pending-relay-tx.json') }

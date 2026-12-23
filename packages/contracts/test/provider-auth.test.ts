@@ -44,3 +44,23 @@ test('provider contracts round trip and reject extra fields even within credenti
   assert.throws(() => upsert({ ...custom, baseUrl: 'https://remote.invalid' }))
   assert.throws(() => upsert({ ...custom, baseUrl: 'http://127.0.0.1', authHeader: true }))
 })
+
+test('provider and model labels reject control characters in relay and custom writes', () => {
+  const decodeRelay = Schema.decodeUnknownSync(CreateIsolatedRelayProviderInput, { onExcessProperty: 'error' })
+  const decodeCustom = Schema.decodeUnknownSync(UpsertCustomProviderInput, { onExcessProperty: 'error' })
+  const base = { baseUrl: 'http://127.0.0.1:8000/v1', name: 'Local Provider' }
+  const relay = { ...base, modelId: 'fixture-chat', modelName: 'Fixture Chat', baseModelRef: null,
+    explicitApi: 'openai-completions', credential: { mode: 'env_var', envVarName: 'FIXTURE_KEY' }, selectAsActiveBrain: false }
+  const custom = { ...base, api: 'openai-completions', authMode: 'none', models: [{ id: relay.modelId, name: relay.modelName }] }
+  assert.deepEqual(decodeRelay(relay), relay)
+  assert.deepEqual(decodeCustom(custom), custom)
+  for (const control of ['\x00', '\t', '\n', '\x1f', '\x7f', '\x9f', '\u2028', '\u2029']) {
+    const bad = `fixture${control}label`
+    for (const field of ['name', 'modelId', 'modelName']) {
+      assert.throws(() => decodeRelay({ ...relay, [field]: bad }))
+    }
+    assert.throws(() => decodeCustom({ ...custom, name: bad }))
+    assert.throws(() => decodeCustom({ ...custom, models: [{ id: bad }] }))
+    assert.throws(() => decodeCustom({ ...custom, models: [{ id: relay.modelId, name: bad }] }))
+  }
+})
