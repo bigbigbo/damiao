@@ -12,7 +12,7 @@ import {
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
-  AgentHomeUnavailable, BrainModelConnectivityInput,
+  AgentHomeUnavailable, BrainModelConnectivityInput, BrainModelSelectionError,
 } from '@damiao/contracts'
 import { Cause, Clock, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
@@ -45,7 +45,10 @@ import { collectLiveActivitySnapshot } from './live-activity.js'
 import type { AgentHomeLock } from '../platform/agent-home-lock.js'
 import { type PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
 import { testModelConnectivity } from '../contexts/brain/connectivity-test.js'
+import { checkBrainModelSelection, publishBrainModel } from '../contexts/brain/brain-model-updates.js'
 import { matchesHostToken, mountPairing, type Pairing } from './pairing.js'
+import { mountProviderRoutes, type ProviderRoutes } from './provider-routes.js'
+import { jsonBody, optionalJsonBody } from './request-body.js'
 
 type GatewayServices = Conversation | DaemonConfig | SqliteStore | MiniAppHost | AmbientContextService
 type GatewayRuntime = Pick<ManagedRuntime.ManagedRuntime<GatewayServices, unknown>, 'runPromise' | 'runPromiseExit'>
@@ -63,24 +66,6 @@ const AbortBrainBody = Schema.Struct({
   threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   messageId: Schema.optionalKey(Schema.NullOr(MessageId)),
 })
-
-function jsonBody<Value>(context: Context, schema: Schema.Decoder<Value>, strict = false) {
-  return Effect.tryPromise({
-    try: () => context.req.json<unknown>(),
-    catch: () => new ValidationError({ message: 'Expected a JSON object' }),
-  }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(schema, strict ? { onExcessProperty: 'error' } : undefined)))
-}
-
-/** Decodes a body that may be empty: an absent body counts as `{}`. */
-function optionalJsonBody<Value>(context: Context, schema: Schema.Decoder<Value>, strict = false) {
-  return Effect.promise(() => context.req.text()).pipe(
-    Effect.flatMap((text) => Effect.try({
-      try: () => (text.trim().length > 0 ? JSON.parse(text) : {}) as unknown,
-      catch: () => new ValidationError({ message: 'Expected a JSON object' }),
-    })),
-    Effect.flatMap(Schema.decodeUnknownEffect(schema, strict ? { onExcessProperty: 'error' } : undefined)),
-  )
-}
 
 async function eventStream(
   context: Context,
@@ -138,6 +123,7 @@ export interface GatewayOptions {
   readonly piAgentDir?: string
   readonly modelConfig?: BrainModelConfigStore
   readonly models?: PiModelRuntime['Service']
+  readonly providers?: ProviderRoutes
   readonly lock?: AgentHomeLock['Service']
   readonly pairing?: Pairing['Service']
   readonly isLoopbackRequest?: typeof import('./pairing.js').isLoopbackRequest
@@ -217,6 +203,7 @@ export function createGateway(
     if (error instanceof HerdrCommandFailure) return context.json({ error: sanitizeHerdrExcerpt(error.message), code: error.code }, 503)
     if (error instanceof NotFoundError) return context.json({ error: error.message }, 404)
     if (error instanceof ConflictError) return context.json({ error: error.message }, 409)
+    if (error instanceof BrainModelSelectionError) return context.json({ error: error.message, code: error.code }, 422)
     if (error instanceof InferenceError) return context.json({ error: error.message, code: 'inference_error' }, 503)
     if (error instanceof MiniAppError) {
       const status =
@@ -293,20 +280,25 @@ export function createGateway(
   })
   app.put('/system/brain-model', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
     const input = yield* jsonBody(context, UpdateBrainModelConfig, true)
+    if (options?.providers) {
+      const { sessions, updates } = options.providers
+      return yield* sessions.exclusive(updates.select(input).pipe(Effect.uninterruptible))
+    }
     const now = yield* Clock.currentTimeMillis
-    const brainConfig = yield* Effect.promise(() => modelConfig.setConfig(input, now))
-    const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
-    const store = yield* SqliteStore
-    yield* store.write((tx) => {
-      tx.appendEvent({
-        type: 'brain.model_updated',
-        entityId: 'brain-model',
-        version: 1,
-        summary: { brainConfig, effectiveBrainModel },
-      })
+    const brainConfig = yield* Effect.tryPromise({
+      async try() {
+        if (input.provider && input.modelId) {
+          if (!options?.models) throw new InferenceError({ message: '模型运行环境不可用。' })
+          checkBrainModelSelection(await options.models.getRuntime(), input.provider, input.modelId)
+        }
+        return modelConfig.setConfig(input, now)
+      },
+      catch: (error) => error,
     })
-    return { brainConfig, effectiveBrainModel }
+    const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
+    return yield* publishBrainModel(yield* SqliteStore, brainConfig, effectiveBrainModel)
   }))))
+  if (options?.models && options.providers) mountProviderRoutes(app, runtime.runPromise, options.models, options.providers)
   app.post('/system/brain-model/test', async (context) => {
     const models = options?.models
     if (!models) throw new InferenceError({ message: '模型运行环境不可用。' })

@@ -7,6 +7,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Bootstrap, BrainModelSettings, EventSeq, MessageId } from '@damiao/contracts'
 import { Layer, ManagedRuntime, Schema } from 'effect'
 import { BrainModelConfigStore, openPiSession, type InferenceRequest } from '../src/contexts/brain/index.js'
+import { makePiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
 import { makeAmbientContextLayer } from '../src/contexts/connectors/index.js'
 import { ConversationSqlite } from '../src/contexts/conversation/infra.js'
 import { makeMiniAppLayer } from '../src/contexts/mini-app/index.js'
@@ -15,6 +16,7 @@ import { DaemonConfig } from '../src/platform/config.js'
 import { EventPubSub } from '../src/platform/event-pubsub.js'
 import { PluginHost } from '../src/platform/plugin-host.js'
 import { SqliteStore } from '../src/platform/sqlite-store.js'
+import { acquireAgentHomeLock, AgentHomeLock } from '../src/platform/agent-home-lock.js'
 
 const provider = 'fixture-local'
 const models = [
@@ -112,16 +114,22 @@ test('Pi sessions read the latest saved model, fall back to the global Pi defaul
 })
 
 test('GET /v1/system/brain-model lists models with the saved and effective choice, and PUT saves it and emits brain.model_updated', async (context) => {
-  const { directory, configStore, useGlobalDefault } = await fixture(context)
-  const storage = SqliteStore.withConfigLock.pipe(Layer.provideMerge(Layer.merge(
-    Layer.succeed(DaemonConfig, { directory, token: 'a'.repeat(64) }), EventPubSub.layer,
+  const { directory, agentDir, useGlobalDefault } = await fixture(context)
+  await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: {
+    [provider]: { api: 'openai-completions', apiKey: 'fixture-value', baseUrl: 'http://127.0.0.1:8000/v1', models },
+    'fixture-unauthenticated': { api: 'openai-completions', baseUrl: 'https://model.invalid/v1', models },
+  } }))
+  const fence = acquireAgentHomeLock(directory)
+  const pi = await makePiModelRuntime({ directory, piAgentDir: agentDir }, fence)
+  const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.mergeAll(
+    Layer.succeed(DaemonConfig, { directory, token: 'a'.repeat(64) }), EventPubSub.layer, Layer.succeed(AgentHomeLock, fence),
   )))
   const base = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
   const runtime = ManagedRuntime.make(Layer.mergeAll(
     makeMiniAppLayer({ autoRefresh: false }), makeAmbientContextLayer({ autoPoll: false }),
   ).pipe(Layer.provideMerge(base)))
-  context.after(() => runtime.dispose())
-  const gateway = createGateway(runtime, 'a'.repeat(64), undefined, { directory, modelConfig: configStore })
+  context.after(async () => { await runtime.dispose(); await pi.close(); fence.release() })
+  const gateway = createGateway(runtime, 'a'.repeat(64), undefined, { directory, models: pi, lock: fence })
   async function request<Result>(path: string, status: number, body?: object) {
     const response = await gateway.fetch(new Request(`http://127.0.0.1/v1${path}`, {
       headers: { Authorization: `Bearer ${'a'.repeat(64)}`, 'Content-Type': 'application/json' },
@@ -131,7 +139,9 @@ test('GET /v1/system/brain-model lists models with the saved and effective choic
     assert.equal(response.status, status, JSON.stringify(payload))
     return payload
   }
-  const none = { provider: null, modelId: null, thinkingLevel: null, source: 'none' }
+  const ready = { authStatus: 'ready', hasAnyConfiguredProvider: true, modelReady: true }
+  const none = { provider: null, modelId: null, thinkingLevel: null, source: 'none',
+    ...ready, authStatus: 'unconfigured', modelReady: false }
 
   const initial = await request<BrainModelSettings>('/system/brain-model', 200)
   assert.deepEqual(Schema.decodeUnknownSync(BrainModelSettings)(initial), initial)
@@ -143,8 +153,13 @@ test('GET /v1/system/brain-model lists models with the saved and effective choic
 
   await request('/system/brain-model', 400, { provider, modelId: 'chat', thinkingLevel: 'extreme' })
   await request('/system/brain-model', 400, { provider })
+  assert.equal((await request<{ code: string }>('/system/brain-model', 422, { provider, modelId: 'missing' })).code, 'model_not_found')
+  assert.equal((await request<{ code: string }>('/system/brain-model', 422, {
+    provider: 'fixture-unauthenticated', modelId: 'chat',
+  })).code, 'auth_missing')
+  assert.deepEqual(await pi.configStore.getConfig(), unset)
   const cursor = (await runtime.runPromise(SqliteStore.use((store) => store.eventBounds))).maxSeq
-  const configured = { provider, modelId: 'chat', thinkingLevel: 'low', source: 'configured' }
+  const configured = { provider, modelId: 'chat', thinkingLevel: 'low', source: 'configured', ...ready }
   const saved = await request<Omit<BrainModelSettings, 'models'>>('/system/brain-model', 200, {
     provider, modelId: 'chat', thinkingLevel: 'low',
   })
@@ -165,6 +180,6 @@ test('GET /v1/system/brain-model lists models with the saved and effective choic
   const cleared = await request<Omit<BrainModelSettings, 'models'>>('/system/brain-model', 200, { provider: null, modelId: null })
   assert.deepEqual(
     [cleared.brainConfig.provider, cleared.brainConfig.thinkingLevel, cleared.effectiveBrainModel],
-    [null, null, { provider, modelId: 'reasoner', thinkingLevel: 'low', source: 'pi_global_default' }],
+    [null, null, { provider, modelId: 'reasoner', thinkingLevel: 'low', source: 'pi_global_default', ...ready }],
   )
 })

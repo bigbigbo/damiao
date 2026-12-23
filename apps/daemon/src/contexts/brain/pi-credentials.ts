@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { CreateModelRuntimeOptions } from '@earendil-works/pi-coding-agent'
 import type { AgentHomeLock } from '../../platform/agent-home-lock.js'
+import { makeModelsTransaction } from './models-json-transaction.js'
+import { configJson, lockPiConfig, parseAuth, parseModels, readConfig, writeSecureText } from './pi-config-files.js'
 
 type Store = NonNullable<CreateModelRuntimeOptions['credentials']>
 type Credential = NonNullable<Awaited<ReturnType<Store['read']>>>
@@ -25,29 +25,31 @@ function resolveStoredKey(key: string, env: Record<string, string> | undefined):
 
 export function makePiCredentials(path: string, fence: AgentHomeLock['Service']): Store {
   let pending = Promise.resolve<unknown>(undefined)
-  const snapshot = () => {
-    try {
-      const data: unknown = JSON.parse(readFileSync(path, 'utf8'))
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid Pi credential file')
-      return new Map(Object.entries(data) as [string, Credential][])
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Map<string, Credential>()
-      throw error
-    }
-  }
+  const snapshot = () => new Map<string, Credential>(Object.entries(readConfig(path, 'auth.json', parseAuth).data))
   const serialize = <A>(write: () => Promise<A>): Promise<A> => {
     const result = pending.then(write)
     pending = result.catch(() => {})
     return result
   }
-  const save = (data: Map<string, Credential>) => {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    const tmp = `${path}.${randomUUID()}.tmp`
+  const commit = <A>(write: () => A) => {
+    const directory = dirname(path)
+    const modelPath = join(directory, 'models.json')
+    const modelsLock = lockPiConfig(modelPath, fence)
+    let authLock: ReturnType<typeof lockPiConfig> | undefined
     try {
-      writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(data), null, 2)}\n`, { flag: 'wx', mode: 0o600 })
-      renameSync(tmp, path)
-    } finally { rmSync(tmp, { force: true }) }
+      authLock = lockPiConfig(path, fence)
+      return fence.commit(() => {
+        modelsLock.check()
+        authLock!.check()
+        makeModelsTransaction(directory, fence).assertNoPending()
+        readConfig(modelPath, 'models.json', parseModels)
+        return write()
+      })
+    } finally {
+      try { authLock?.release() } finally { modelsLock.release() }
+    }
   }
+  const save = (data: Map<string, Credential>) => writeSecureText(path, configJson(Object.fromEntries(data)))
   return {
     async read(providerId, options) {
       options?.signal?.throwIfAborted()
@@ -67,7 +69,7 @@ export function makePiCredentials(path: string, fence: AgentHomeLock['Service'])
       const previous = snapshot().get(providerId)
       const value = await modify(previous)
       if (!value) return previous
-      return fence.commit(() => {
+      return commit(() => {
         options?.signal?.throwIfAborted()
         const latest = snapshot()
         if (JSON.stringify(latest.get(providerId)) !== JSON.stringify(previous)) {
@@ -78,7 +80,7 @@ export function makePiCredentials(path: string, fence: AgentHomeLock['Service'])
         return value
       })
     }),
-    delete: (providerId, options) => serialize(async () => fence.commit(() => {
+    delete: (providerId, options) => serialize(async () => commit(() => {
       options?.signal?.throwIfAborted()
       const data = snapshot()
       if (data.delete(providerId)) save(data)

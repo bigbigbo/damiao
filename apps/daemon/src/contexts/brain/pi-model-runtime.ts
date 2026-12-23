@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EffectiveBrainModel } from '@damiao/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
@@ -9,6 +9,7 @@ import { DaemonConfig } from '../../platform/config.js'
 import { BrainModelConfigStore } from './model-config.js'
 import { makeModelTransport } from './model-transport.js'
 import { makePiCredentials } from './pi-credentials.js'
+import { configConflict } from './pi-config-files.js'
 import { validateAndEscapeLiteralSecret } from './secret-input-guard.js'
 
 export class PiModelRuntimeError extends Schema.TaggedError<PiModelRuntimeError>()('PiModelRuntimeError', {
@@ -53,14 +54,16 @@ export async function makePiModelRuntime(
 
   const modelRevision = async () => {
     try {
-      const { ino, mtimeMs, size } = await stat(modelPath)
+      const info = await lstat(modelPath)
+      if (!info.isFile()) throw configConflict('models.json')
+      const { ino, mtimeMs, size } = info
       return `${ino}:${mtimeMs}:${size}`
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
       throw error
     }
   }
-  const getRuntime = async () => {
+  const getRuntime = async (forceRefresh = false) => {
     if (!runtimePromise) {
       runtimePromise = (async () => {
         revision = await modelRevision()
@@ -79,7 +82,7 @@ export async function makePiModelRuntime(
     const runtime = await runtimePromise
     const checkFiles = refresh.then(async () => {
       const current = await modelRevision()
-      if (current !== revision) {
+      if (current !== revision || forceRefresh) {
         await runtime.refresh({ allowNetwork: false, signal: fence.signal })
         revision = current
       }
@@ -90,11 +93,14 @@ export async function makePiModelRuntime(
   }
   return {
     configStore, deviceId, getRuntime, agentDir, directory, signal: fence.signal,
+    refreshRuntime: () => getRuntime(true),
     // Request-specific guards can wrap the same direct transport instead of global fetch.
     fetch: transport.fetch,
-    async resolveModel(cwd = directory) {
+    async resolveModel(cwd = directory, { currentSnapshot = false } = {}) {
       const runtime = await getRuntime()
-      const [selection, available] = await Promise.all([configStore.getEffectiveModel(cwd), runtime.getAvailable(undefined, { signal: fence.signal })])
+      const selection = await configStore.getEffectiveModel(cwd)
+      const available = currentSnapshot ? runtime.getAvailableSnapshot()
+        : await runtime.getAvailable(undefined, { signal: fence.signal })
       const providers = runtime.getProviders()
       const configured = providers.filter(({ id }) => runtime.hasConfiguredAuth(id) && runtime.getModels(id).length > 0)
       const { provider, modelId } = selection

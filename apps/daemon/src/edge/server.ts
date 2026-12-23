@@ -9,6 +9,10 @@ import { BrainInference, BrainService } from '../contexts/brain/domain.js'
 import { HerdrOrchestrationService } from '../contexts/brain/herdr-dispatch.js'
 import { brainLayer } from '../contexts/brain/infra.js'
 import { PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
+import { BrainModelUpdates } from '../contexts/brain/brain-model-updates.js'
+import { ModelsJsonStore } from '../contexts/brain/models-json-store.js'
+import { ProviderAuthSessions } from '../contexts/brain/provider-auth-sessions.js'
+import { LocalRuntimesProbe } from '../contexts/brain/local-runtimes-probe.js'
 import { initializeSoul } from '../contexts/brain/soul.js'
 import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { AmbientContextService } from '../contexts/connectors/domain.js'
@@ -79,7 +83,10 @@ export async function createDaemon({
     HerdrOrchestrationService.layer,
   ).pipe(Layer.provideMerge(base))
   const withProactive = ProactiveService.layer(proactiveClock).pipe(Layer.provideMerge(core))
-  const modelServices = Layer.merge(PiModelRuntime.layer, Pairing.layer).pipe(Layer.provideMerge(withProactive))
+  const modelRuntime = Layer.merge(PiModelRuntime.layer, Pairing.layer).pipe(Layer.provideMerge(withProactive))
+  const modelSettings = Layer.mergeAll(BrainModelUpdates.layer, ModelsJsonStore.layer, LocalRuntimesProbe.layer)
+    .pipe(Layer.provideMerge(modelRuntime))
+  const modelServices = ProviderAuthSessions.layer.pipe(Layer.provideMerge(modelSettings))
   const daemonLayer = inference
     ? brainLayer({ herdrPollIntervalMs, memoryIntervalMs: memoryClock?.intervalMs, now: memoryClock?.now })
       .pipe(Layer.provide(inference), Layer.provideMerge(modelServices))
@@ -90,6 +97,10 @@ export async function createDaemon({
       const { directory, token, home, piAgentDir } = yield* DaemonConfig
       const lock = yield* AgentHomeLock
       const models = yield* PiModelRuntime
+      const providers = {
+        updates: yield* BrainModelUpdates, files: yield* ModelsJsonStore, sessions: yield* ProviderAuthSessions,
+        localRuntimes: yield* LocalRuntimesProbe,
+      }
       const pairing = yield* Pairing
       yield* Effect.promise(() => initializeSoul(directory))
       const proactive = yield* ProactiveService
@@ -121,7 +132,7 @@ export async function createDaemon({
       }) : null
       if (worker) yield* worker.start()
       return createGateway(runtime, token, brain, {
-        directory, home, piAgentDir, lock, models, pairing, schedules, assets, herdr, codingClis, herdrOrchestration,
+        directory, home, piAgentDir, lock, models, providers, pairing, schedules, assets, herdr, codingClis, herdrOrchestration,
         proactive, presence, proactiveRuns: worker?.runs,
       })
     })).pipe(Scope.provide(runtime.scope)))
