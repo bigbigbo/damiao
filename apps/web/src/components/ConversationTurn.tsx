@@ -15,7 +15,7 @@ export function turnMessageKey(message: Message, replyTo = extractMessageMeta(me
 }
 
 export function ConversationTurn(props: { messageItem: MessageItemProps } | { streamingCard: BrainStreamingCardProps }) {
-  const disclosure = useTraceDisclosure()
+  const disclosure = useTraceDisclosure('streamingCard' in props)
   return 'messageItem' in props
     ? <MessageItem {...props.messageItem} disclosure={disclosure} />
     : <BrainStreamingCard {...props.streamingCard} disclosure={disclosure} />

@@ -274,18 +274,20 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   await click(query('[data-testid="streaming-stop-button"]')!)
   assert.equal(stops, 1)
   assert.equal(toggle('thinking-block').textContent, '思考用时 <1 秒')
-  assert.equal(toggle('thinking-block').getAttribute('aria-expanded'), 'false')
+  assert.equal(toggle('thinking-block').getAttribute('aria-expanded'), 'true')
   assert.equal(toggle('tool-group').textContent, '已读取 2 项，已搜索 1 项')
-  await click(toggle('tool-group'))
-  await click(toggle('thinking-block'))
+  assert.equal(toggle('tool-group').getAttribute('aria-expanded'), 'true')
   assert.ok(window.document.body.textContent?.includes(thought))
+  await click(toggle('tool-group'))
+  assert.equal(toggle('tool-group').getAttribute('aria-expanded'), 'false')
 
   await render([sender], [{ ...draft, blocks: [...blocks, ...more], content: 'Progress reportFinal answer' }])
-  assert.equal(query('.damiao-assistant-bubble'), null, 'Unconfirmed progress is rendered inline')
+  assert.equal(query('[data-testid="streaming-final-reply"]'), null, 'Unconfirmed progress is rendered inline')
   await render([sender], [{ ...draft, blocks: [...blocks, ...more], content: 'Progress reportFinal answer', finalTextId: 'answer' }])
   const liveTrace = query('[data-testid="turn-trace"]')!
-  assert.match(liveTrace.textContent!, /已读取.*Lookup a.*思考用时 <1 秒.*完整末尾.*Progress report.*已完成 1 步.*思考用时 1.6 秒.*Final answer/s)
-  assert.equal(liveTrace.querySelector('.damiao-assistant-bubble')?.textContent, 'Final answer')
+  assert.match(liveTrace.textContent!, /已读取.*思考用时 <1 秒.*完整末尾.*Progress report.*已完成 1 步.*思考用时 1.6 秒.*Final answer/s)
+  assert.equal(liveTrace.querySelector('[data-testid="streaming-final-reply"]')?.textContent, 'Final answer')
+  assert.equal(liveTrace.querySelector('.damiao-assistant-bubble'), null)
   assert.equal(liveTrace.querySelectorAll('strong').length, 2)
 
   const trace: TurnTraceRef = { kind: 'turn_trace', finalTextId: 'answer', blocks: [
@@ -296,7 +298,7 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   assert.equal(query(`[data-testid="streaming-draft-${source}"]`), null)
   assert.equal(window.document.querySelectorAll('[data-testid="turn-trace"]').length, 1)
   assert.equal(toggle('thinking-block').getAttribute('aria-expanded'), 'true')
-  assert.equal(toggle('tool-group').getAttribute('aria-expanded'), 'true')
+  assert.equal(toggle('tool-group').getAttribute('aria-expanded'), 'false')
   assert.ok(window.document.body.textContent?.includes(thought))
   assert.equal(query(`[data-testid="message-schedule-meta-${replyId}"]`)?.textContent, 'Fixture title')
 
@@ -311,7 +313,8 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   assert.ok(window.document.body.textContent?.includes(thought))
   await click(query(`[data-testid="message-copy-${replyId}"]`)!)
   assert.deepEqual(written, [reply.content])
-  assert.equal(query(`[data-testid="message-item-${old.id}"] .damiao-assistant-bubble`)?.textContent, 'Final answer')
+  assert.equal(query(`[data-testid="assistant-reply-body-${old.id}"]`)?.textContent, 'Final answer')
+  assert.equal(query(`[data-testid="message-item-${old.id}"] .damiao-assistant-bubble`), null)
   assert.equal(query(`[data-testid="message-item-${old.id}"] [data-testid="turn-trace"]`), null)
 })
 

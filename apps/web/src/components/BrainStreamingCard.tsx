@@ -89,7 +89,7 @@ export function BrainStreamingCard({
       {blocks.length ? (
         <TurnTrace blocks={blocks} compact={compact} live disclosure={disclosure} finalTextId={final?.id}
           final={final?.kind === 'text' && final.text.trim() ? (
-            <div className="damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5">
+            <div data-testid="streaming-final-reply" className="min-w-0 max-w-[92%] px-1.5 py-0.5 sm:max-w-[88%]">
               <MarkdownContent content={final.text} compact={compact} streaming={final.status === 'streaming'} />
             </div>
           ) : null}

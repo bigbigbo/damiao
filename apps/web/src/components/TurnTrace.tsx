@@ -6,15 +6,16 @@ import { MarkdownContent } from './MarkdownContent.js'
 import { cn } from './ui/cn.js'
 import { StatusDot } from './ui/status-dot.js'
 
-export function useTraceDisclosure() {
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+export function useTraceDisclosure(defaultOpen = false) {
+  const [initialOpen] = useState(defaultOpen)
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const isOpen = (id: string) => overrides.get(id) ?? initialOpen
   return {
-    expanded,
+    isOpen,
     toggle(id: string) {
-      setExpanded((prev) => {
-        const next = new Set(prev)
-        if (next.has(id)) next.delete(id)
-        else next.add(id)
+      setOverrides((prev) => {
+        const next = new Map(prev)
+        next.set(id, !(prev.get(id) ?? initialOpen))
         return next
       })
     },
@@ -52,8 +53,8 @@ export function TurnTrace({ blocks, finalTextId, final, disclosure, compact, liv
   readonly live?: boolean
   readonly truncated?: boolean | undefined
 }) {
-  const local = useTraceDisclosure()
-  const { expanded, toggle } = disclosure ?? local
+  const local = useTraceDisclosure(Boolean(live))
+  const { isOpen, toggle } = disclosure ?? local
   const rows = groupTurnBlocks(blocks.filter((block) =>
     block.kind !== 'text' || block.id === finalTextId || block.text.trim()))
   const firstDisclosure = rows.find((row) => row.kind !== 'text')
@@ -70,7 +71,7 @@ export function TurnTrace({ blocks, finalTextId, final, disclosure, compact, liv
           ) : null
         }
         const id = `${row.kind}:${row.id}`
-        const open = expanded.has(id)
+        const open = isOpen(id)
         const running = row.kind === 'tools' ? row.tools.findLast((tool) => tool.status === 'running') : undefined
         const thinking = row.kind === 'thinking' && row.status === 'streaming'
         const label = row.kind === 'tools' ? running?.label ?? toolSummary(row.tools)

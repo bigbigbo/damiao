@@ -383,9 +383,10 @@ export function MessageItem({
   const trace = message.refs.find(Schema.is(TurnTraceRef))
   const assistantBubble = (
     <div
+      data-testid={`assistant-reply-body-${message.id}`}
       className={cn(
-        'damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5',
-        isActiveThreadAnchor ? 'ring-1 ring-[var(--damiao-focus-color)]' : '',
+        'min-w-0 max-w-[92%] px-1.5 py-0.5 sm:max-w-[88%]',
+        isActiveThreadAnchor ? 'rounded-xl ring-1 ring-[var(--damiao-focus-color)] ring-offset-2 ring-offset-[var(--damiao-bg-canvas)]' : '',
       )}
     >
       {quoteBlock}

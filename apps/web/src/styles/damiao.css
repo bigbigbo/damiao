@@ -175,7 +175,7 @@
 }
 
 .damiao-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"]) {
-  border-color: var(--damiao-accent-border);
+  border-color: color-mix(in srgb, var(--damiao-focus-color) 45%, var(--damiao-border-default));
   box-shadow: var(--damiao-shadow-composer-focus);
 }
 
@@ -191,17 +191,6 @@
 
 .damiao-user-quote { background-color: rgb(255 255 255 / 0.08); }
 .damiao-user-quote:hover { background-color: rgb(255 255 255 / 0.14); }
-
-.damiao-assistant-bubble {
-  background: var(--damiao-surface-assistant);
-  border: 1px solid var(--damiao-border-hairline);
-  box-shadow: var(--damiao-shadow-card);
-  backdrop-filter: blur(8px);
-}
-
-.dark .damiao-assistant-bubble {
-  backdrop-filter: none;
-}
 
 .damiao-msg-enter { animation: damiao-msg-enter 240ms var(--damiao-ease-out) backwards; }
 
