@@ -7,7 +7,7 @@ import {
   CreateMessage, CreateProactiveTodo, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
   ConversationSearchInput,
   GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
-  ProactiveFeedQuery, ProactivePresenceInput, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, UpdateComposioConfigInput, UpdateSchedule,
+  ProactiveFeedQuery, ProactivePresenceInput, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, SteerBrainInput, UpdateComposioConfigInput, UpdateSchedule,
   ThreadId, ThreadListQuery, UpdateBrainModelConfig, UpdateCapabilities, UpdateColdIndexCapacity, UpdateConnectorV2Input,
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
@@ -112,6 +112,7 @@ async function eventStream(
       const exit = await runtime.runPromiseExit(Effect.scoped(Effect.gen(function* () {
         const store = yield* SqliteStore
         const live = brain ? yield* PubSub.subscribe(brain.deltas) : undefined
+        const queue = brain && context.req.query('brainQueue') === '1' ? yield* PubSub.subscribe(brain.queueChanges) : undefined
         const saved = store.followEvents(after).pipe(
           Stream.map((event) => ({ id: String(event.seq), data: JSON.stringify(event) })),
         )
@@ -119,7 +120,11 @@ async function eventStream(
           Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
         )) : saved
         yield* Effect.promise(() => stream.write(': connected\n\n'))
-        yield* Stream.runForEach(frames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
+        const allFrames = brain && queue ? Stream.merge(frames,
+          Stream.concat(Stream.succeed(undefined), Stream.fromSubscription(queue)).pipe(
+            Stream.map(() => ({ event: 'brain.queue', data: JSON.stringify(brain.queueSnapshot()) })),
+          )) : frames
+        yield* Stream.runForEach(allFrames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
       })), { signal: controller.signal })
       if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) throw Cause.squash(exit.cause)
     } finally {
@@ -229,7 +234,7 @@ export function createGateway(
       ...snapshot,
       enabledMiniApps: [...enabledMiniApps],
       effectiveBrainModel,
-      ...(brain ? { activeBrainMessages: brain.activeMessages() } : {}),
+      ...(brain ? { activeBrainMessages: brain.activeMessages(), brainQueue: brain.queueSnapshot() } : {}),
     }
   }))))
 
@@ -307,6 +312,11 @@ export function createGateway(
     const payload = await runtime.runPromise(optionalJsonBody(context, AbortBrainBody))
     if (!brain) return context.json({ aborted: false, messageId: null })
     return context.json(await runtime.runPromise(brain.abortTurn(payload)))
+  })
+  app.post('/brain/steer', async (context) => {
+    const payload = await runtime.runPromise(jsonBody(context, SteerBrainInput))
+    if (!brain) return context.json({ steered: false, messageId: null, targetMessageId: null })
+    return context.json(await runtime.runPromise(brain.steerTurn(payload)))
   })
 
   app.get('/threads', async (context) => context.json(await runtime.runPromise(

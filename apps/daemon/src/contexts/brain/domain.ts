@@ -1,6 +1,6 @@
 import {
   type AIConversationSearchResult, type ConversationSearchInput,
-  type AssistantSoul, type BrainBlockUpdate, type BrainDelta, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
+  type AssistantSoul, type BrainBlockUpdate, type BrainDelta, type BrainQueueSnapshot, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type SteerBrainInput, type SteerBrainResult, type ThreadId,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
 import type { ProactiveAgentBridge } from '../proactive/agent.js'
@@ -10,6 +10,7 @@ export interface TurnContext {
   threadSummary?: string | null
   quotedMessage?: { role: 'user' | 'assistant'; content: string }
   history: readonly Message[]
+  acknowledged?: boolean
 }
 
 export interface BrainTurn {
@@ -34,7 +35,10 @@ export type BrainActivityPhase = NonNullable<BrainDelta['phase']>
 export type BrainBlockSignal = Omit<BrainBlockUpdate, 'at'>
 
 export interface ActiveBrainSessionControls {
+  /** True once the session has taken the message, not merely queued it internally. */
   steer(text: string): Promise<boolean>
+  /** A terminating tool cannot wait for steering that would be delivered after the tool returns. */
+  stopUndeliveredSteers?(): void
   abort(): Promise<void>
 }
 
@@ -152,6 +156,9 @@ export class BrainService extends Context.Service<BrainService, {
   activeTurns(): number
   proactiveAgent: ProactiveAgentBridge
   activeMessages(): readonly MessageId[]
+  queueSnapshot(): BrainQueueSnapshot
+  queueChanges: PubSub.PubSub<void>
+  steerTurn(input: SteerBrainInput): Effect.Effect<SteerBrainResult, DomainError>
   abortTurn(input?: {
     readonly threadId?: ThreadId | null
     readonly messageId?: MessageId | null

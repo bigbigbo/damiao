@@ -20,6 +20,7 @@ import type {
   SensorsListPayload,
   SourceId,
   StartComposioAuthInput,
+  SteerBrainInput,
   Thread,
   ThreadId,
   ThreadPage,
@@ -43,7 +44,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { Effect } from 'effect'
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import type { ApiClient } from '../services/api.js'
 import { VersionConflictError } from '../services/errors.js'
 import { extractReplyReadReceipts } from '../services/payloads.js'
@@ -763,6 +764,27 @@ export function useUpdateBrainModel(api: ApiClient) {
       })
     },
   })
+}
+
+export function useSteerBrain(steerBrain: ApiClient['steerBrain']) {
+  const locked = useRef(false)
+  const mutation = useMutation({
+    mutationFn: (input: SteerBrainInput) => Effect.runPromise(steerBrain(input)),
+  })
+  return {
+    pending: mutation.isPending,
+    accepted: mutation.data?.steered === true,
+    notice: mutation.isError ? '插队请求失败，请重试。'
+      : mutation.data?.steered === false ? '未能插队，消息会继续处理。' : null,
+    steer(input: SteerBrainInput) {
+      if (locked.current) return
+      locked.current = true
+      void mutation.mutateAsync(input).then(
+        ({ steered }) => { locked.current = steered },
+        () => { locked.current = false },
+      )
+    },
+  }
 }
 
 export function useAbortBrain(api: ApiClient) {

@@ -55,6 +55,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
     const orchestration = new OrchestrationPreferences(directory)
     const scope = yield* Scope.Scope
     const deltas = yield* Effect.acquireRelease(PubSub.sliding<BrainDelta>(256), PubSub.shutdown)
+    const queueChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown)
     const foreground = yield* Semaphore.make(1)
     const background = yield* Semaphore.make(1)
     const provider = yield* Semaphore.make(1)
@@ -109,11 +110,11 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       wakeHerdr: () => { observer.refresh(); coordinator.wake() },
     })
     const { proactiveAgent, syncProactive } = makeProactiveAgent({ config, engine, provider, assembleTurn })
-    const turns = makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, scheduler, assembleTurn })
+    const turns = makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn })
     yield* turns.followMessages(scope)
 
     return BrainService.of({
-      run: (id) => Effect.suspend(() => turns.run(id)),
+      run: turns.run,
       generateOrchestrationDraft: makeOrchestrationDraftGenerator({ config, engine, codingClis, orchestration }),
       searchConversations: (input, signal) => aiConversationSearch(input, conversation.search,
         (cancellation) => engine.prepareConversationSearch?.(directory, cancellation) ?? Effect.succeed(undefined), signal),
@@ -121,6 +122,9 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       activeTurns: scheduler.activeTurns,
       proactiveAgent,
       activeMessages: scheduler.activeMessages,
+      queueChanges,
+      queueSnapshot: turns.queueSnapshot,
+      steerTurn: turns.steerTurn,
       abortTurn: turns.abortTurn,
     })
   }))

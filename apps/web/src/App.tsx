@@ -421,6 +421,8 @@ export function App() {
       composerSession={showMainColumn ? composerSessions.get('main') : undefined}
       presence={presence}
       streamingDrafts={viewingMainHistory ? [] : mainStreamingDrafts}
+      brainQueue={context.connected ? meta?.brainQueue : undefined}
+      steerBrain={api.steerBrain}
       isBrainRunning={!viewingMainHistory && isMainBrainRunning}
       isStoppingBrain={abortBrainMutation.isPending}
       onStopBrain={() => void abortBrainMutation.mutateAsync({ threadId: null }).catch(() => {})}
@@ -592,6 +594,7 @@ export function App() {
               pendingDecisions={pendingDecisions}
               streamingDrafts={threadStreamingDrafts}
               activeBrainMessages={activeBrainMessages}
+              brainQueue={context.connected ? meta?.brainQueue : undefined}
               isStoppingBrain={abortBrainMutation.isPending}
               onStopBrain={() =>
                 void abortBrainMutation.mutateAsync({ threadId: activeThread.id }).catch(() => {})

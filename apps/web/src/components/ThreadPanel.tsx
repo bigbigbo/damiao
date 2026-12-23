@@ -49,6 +49,7 @@ export interface ThreadPanelProps {
   readonly pendingDecisions: ReadonlyArray<Decision>
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
   readonly activeBrainMessages?: ReadonlyArray<string>
+  readonly brainQueue?: MessageItemProps['brainQueue']
   readonly isStoppingBrain?: boolean
   readonly onStopBrain?: () => void
   readonly onOpenThread: (threadId: ThreadId) => void
@@ -76,6 +77,7 @@ export function ThreadPanel({
   pendingDecisions,
   streamingDrafts,
   activeBrainMessages = [],
+  brainQueue,
   isStoppingBrain = false,
   onStopBrain,
   onOpenThread,
@@ -189,6 +191,8 @@ export function ThreadPanel({
               <ConversationTurn key={turnMessageKey(message)} messageItem={{
                 message, assistantName,
                 readReceipt: mergedReadReceipts[message.id],
+                brainQueue: showLiveActivity ? brainQueue : undefined,
+                steerBrain: api.steerBrain,
                 assets: assetsByReply.get(message.id),
                 assetApi: api, bookmarks, onOpenAsset, onOpenThreadById: onOpenThread,
                 onReply: showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined,

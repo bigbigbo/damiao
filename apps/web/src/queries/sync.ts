@@ -5,6 +5,7 @@ import {
   type Bootstrap,
   type BrainModelConfig,
   type BrainModelSettings,
+  type BrainQueueSnapshot,
   type Decision,
   type EffectiveBrainModel,
   type EventSeq,
@@ -194,6 +195,7 @@ export function applyBootstrapSnapshot(
     enabledMiniApps: snapshot.enabledMiniApps,
     effectiveBrainModel: snapshot.effectiveBrainModel ?? null,
     activeBrainMessages: snapshot.activeBrainMessages,
+    brainQueue: snapshot.brainQueue,
   }
 
   queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, meta)
@@ -221,6 +223,10 @@ export function applyBootstrapSnapshot(
   void queryClient.invalidateQueries({ queryKey: queryKeys.assistantSoul })
   void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
   void queryClient.invalidateQueries({ queryKey: queryKeys.schedules })
+}
+
+export function applyBrainQueue(queryClient: QueryClient, brainQueue: BrainQueueSnapshot): void {
+  queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => prev && { ...prev, brainQueue })
 }
 
 export function markPendingBrainMessage(

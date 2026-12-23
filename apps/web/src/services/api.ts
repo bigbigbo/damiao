@@ -47,6 +47,7 @@ import {
   SensorsListPayload,
   SensorStatusSnapshot,
   StartComposioAuthResult,
+  SteerBrainResult,
   Thread,
   ThreadPage,
   UserPluginsReloadResult,
@@ -55,6 +56,7 @@ import {
   type AgentEvent,
   type AssetListQuery,
   type AssetUpdateInput,
+  type BrainQueueSnapshot,
   type DecisionId,
   type EventSeq,
   type JsonValue,
@@ -63,6 +65,7 @@ import {
   type RunSensorV2Input,
   type SourceId,
   type StartComposioAuthInput,
+  type SteerBrainInput,
   type CreateSchedule,
   type ScheduleAction,
   type ScheduleCommandInput,
@@ -791,6 +794,7 @@ export function createApiClient(config: ApiClientConfig) {
       onOpen?: () => void
       onEvent: (event: AgentEvent) => void
       onDelta?: (delta: BrainDeltaFrame) => void
+      onBrainQueue?: (snapshot: BrainQueueSnapshot) => void
     }): Effect.Effect<void, StreamEventsError> {
       return requireToken().pipe(
         Effect.flatMap((token) =>
@@ -803,9 +807,14 @@ export function createApiClient(config: ApiClientConfig) {
             onOpen: options.onOpen,
             onEvent: options.onEvent,
             onDelta: options.onDelta,
+            onBrainQueue: options.onBrainQueue,
           }),
         ),
       )
+    },
+
+    steerBrain(input: SteerBrainInput) {
+      return requestJson('/v1/brain/steer', SteerBrainResult, { method: 'POST', body: input })
     },
 
     abortBrain(input?: {

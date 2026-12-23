@@ -28,11 +28,11 @@ export const makeTurnScheduler = (foreground: Semaphore.Semaphore, background: S
       }))
     }
 
-    const enterForeground = (id: MessageId) => Effect.gen(function* () {
+    const enterForeground = (id: MessageId) => {
       foregroundMessages.set(id, (foregroundMessages.get(id) ?? 0) + 1)
       Latch.closeUnsafe(foregroundIdle)
-      if (pauseBackground) yield* Deferred.succeed(pauseBackground, undefined)
-    })
+      if (pauseBackground) Deferred.doneUnsafe(pauseBackground, Effect.void)
+    }
     const leaveForeground = (id: MessageId) => {
       const count = foregroundMessages.get(id) ?? 0
       if (count > 1) foregroundMessages.set(id, count - 1)

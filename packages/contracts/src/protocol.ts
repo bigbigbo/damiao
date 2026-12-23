@@ -301,6 +301,30 @@ export const BriefingItem = Schema.Struct({
 })
 export type BriefingItem = typeof BriefingItem.Type
 
+export const SteerBrainInput = Schema.Struct({
+  messageId: MessageId,
+  threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+})
+export type SteerBrainInput = typeof SteerBrainInput.Type
+
+export const SteerBrainResult = Schema.Struct({
+  steered: Schema.Boolean,
+  messageId: Schema.NullOr(MessageId),
+  targetMessageId: Schema.NullOr(MessageId),
+  reason: Schema.optionalKey(Schema.Literals(['not_waiting', 'scope_mismatch', 'no_active_turn', 'not_accepted'])),
+})
+export type SteerBrainResult = typeof SteerBrainResult.Type
+
+export const BrainQueueSnapshot = Schema.Struct({
+  queuedMessageIds: Schema.Array(MessageId),
+  running: Schema.NullOr(Schema.Struct({
+    messageId: MessageId,
+    threadId: Schema.NullOr(ThreadId),
+    canSteer: Schema.Boolean,
+  })),
+})
+export type BrainQueueSnapshot = typeof BrainQueueSnapshot.Type
+
 export const Bootstrap = Schema.Struct({
   ...pageFields,
   cursorSeq: EventSeq,
@@ -312,6 +336,7 @@ export const Bootstrap = Schema.Struct({
   readReceipts: Schema.optionalKey(Schema.Array(MessageReadReceipt)),
   effectiveBrainModel: Schema.optionalKey(EffectiveBrainModel),
   activeBrainMessages: Schema.optionalKey(Schema.Array(MessageId)),
+  brainQueue: Schema.optionalKey(BrainQueueSnapshot),
 })
 export type Bootstrap = typeof Bootstrap.Type
 

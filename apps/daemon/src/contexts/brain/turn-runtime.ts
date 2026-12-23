@@ -1,4 +1,4 @@
-import { MessageId, type JsonValue, type Message } from '@damiao/contracts'
+import { MessageId, type BrainQueueSnapshot, type DomainError, type JsonValue, type Message, type SteerBrainResult } from '@damiao/contracts'
 import { Cause, Clock, Deferred, Effect, PubSub, type Scope, Stream } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import type { SqliteStore } from '../../platform/sqlite-store.js'
@@ -16,31 +16,57 @@ interface ActiveRun {
   readonly scopeKey: string
   readonly message: Message
   readonly publish: (delta: Pick<BrainDelta, 'text' | 'phase' | 'thinkingDelta' | 'step'> & { block?: BrainBlockSignal }) => void
+  readonly recordSteer: (message: Message, startedAt: number) => void
+  readonly steers: Set<Deferred.Deferred<void>>
+  closing: boolean
   controls?: ActiveBrainSessionControls
   abortedAt?: number
 }
 
-export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, scheduler, assembleTurn }: {
+interface QueuedRun {
+  state: 'waiting' | 'steering' | 'steered' | 'started'
+  claim?: Deferred.Deferred<void>
+  readonly steered: Deferred.Deferred<BrainResult>
+  readonly result: Deferred.Deferred<BrainResult, DomainError | InferenceError>
+}
+
+export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn }: {
   readonly conversation: Conversation['Service']
   readonly engine: BrainInference['Service']
   readonly store: SqliteStore['Service']
   readonly syncProactive: SyncProactivePi
   readonly config: DaemonConfig['Service']
   readonly deltas: PubSub.PubSub<BrainDelta>
+  readonly queueChanges: PubSub.PubSub<void>
   readonly scheduler: Effect.Success<ReturnType<typeof makeTurnScheduler>>
   readonly assembleTurn: ReturnType<typeof makeTurnAssembler>
 }) {
   const activeScopeRuns = new Map<string, ActiveRun>()
+  const pendingRuns = new Map<MessageId, QueuedRun>()
+  const queueChanged = () => { PubSub.publishUnsafe(queueChanges, undefined) }
+  const canSteer = (run: ActiveRun) => !run.closing && run.abortedAt === undefined && run.controls !== undefined
 
-  function run(id: MessageId) {
+  function queueSnapshot(): BrainQueueSnapshot {
+    const active = activeScopeRuns.values().next().value
+    return {
+      queuedMessageIds: [...pendingRuns].flatMap(([id, run]) =>
+        run.state === 'waiting' || run.state === 'steering' ? [id] : []),
+      running: active ? { messageId: active.message.id, threadId: active.message.threadId, canSteer: canSteer(active) } : null,
+    }
+  }
+
+  function runTurn(id: MessageId, queued: QueuedRun) {
     let completed: BrainResult | undefined
     let activeRunRef: ActiveRun | undefined
     const turn = Effect.gen(function* () {
-      if (completed) return completed
+      // The permit alone is not a claim. Never wait for a steer while holding it.
+      if (queued.state !== 'waiting') return null
+      queued.state = 'started'
+      queueChanged()
       const context = yield* conversation.brainContext(id)
       const { message } = context
+      if (context.acknowledged) return { status: 'acknowledged', messageId: id } as const
       const isMain = message.threadId === null
-      if (isMain) yield* Effect.tryPromise(() => syncPendingDeliveries(store, syncProactive)).pipe(Effect.catch(() => Effect.void))
       const refs: JsonValue[] = []
       const sideChatRefs: JsonValue[] = []
       const clock = yield* Clock.Clock
@@ -50,24 +76,48 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       const activeRun: ActiveRun = {
         scopeKey: message.threadId ?? '__main__',
         message,
+        closing: false,
+        steers: new Set(),
         publish({ block, ...delta }) {
           if (!isAccepting()) return
-          const at = clock.currentTimeMillisUnsafe()
-          PubSub.publishUnsafe(deltas, {
-            messageId: message.id, threadId: message.threadId,
-            ...trace.record({ ...delta, ...(block ? { block: { ...block, at } } : {}) }, at),
-          })
+          record(delta, block)
         },
+        recordSteer(source, startedAt) {
+          record({ text: '', step: {
+            id: `steer-${source.id}`, kind: 'steer',
+            label: `收到插话: ${compactOneLine(source.content, 48)}`, status: 'done',
+            durationMs: Math.max(0, clock.currentTimeMillisUnsafe() - startedAt),
+          } })
+        },
+      }
+      function record(delta: Pick<BrainDelta, 'text' | 'phase' | 'thinkingDelta' | 'step'>, block?: BrainBlockSignal) {
+        const at = clock.currentTimeMillisUnsafe()
+        PubSub.publishUnsafe(deltas, {
+          messageId: message.id, threadId: message.threadId,
+          ...trace.record({ ...delta, ...(block ? { block: { ...block, at } } : {}) }, at),
+        })
       }
       activeRunRef = activeRun
       activeScopeRuns.set(activeRun.scopeKey, activeRun)
+      queueChanged()
+      if (isMain) yield* Effect.tryPromise(() => syncPendingDeliveries(store, syncProactive)).pipe(Effect.catch(() => Effect.void))
 
       const bindSessionReady = (controls: ActiveBrainSessionControls) => {
         activeRun.controls = controls
+        queueChanged()
         if (activeRun.abortedAt !== undefined) void controls.abort().catch(() => {})
         return () => {
-          if (activeRun.controls === controls) activeRun.controls = undefined
+          if (activeRun.controls === controls) {
+            activeRun.controls = undefined
+            queueChanged()
+          }
         }
+      }
+
+      const closeSteering = () => {
+        activeRun.closing = true
+        queueChanged()
+        return Effect.forEach([...activeRun.steers], Deferred.await, { discard: true })
       }
 
       const publishFinal = (id: string | undefined, at: number) => {
@@ -109,12 +159,20 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         Effect.runSync(Deferred.succeed(finished, result))
         return result
       }
+      const currentProposal = () => completed?.status === 'pending_decision' ? completed : undefined
       const assembled = yield* assembleTurn(message, {
         isAccepting, refs, sideChatRefs,
         miniAppGate: {
           recordRef: (ref) => { refs.push(ref) },
           async proposeDecision({ kind, toolName, content, details }) {
-            if (completed?.status === 'pending_decision') return completed
+            const existing = currentProposal()
+            if (existing) return existing
+            if (!isAccepting()) throw inferenceError()
+            const drain = closeSteering()
+            activeRun.controls?.stopUndeliveredSteers?.()
+            if (activeRun.steers.size > 0) await Effect.runPromise(drain)
+            const committed = currentProposal()
+            if (committed) return committed
             if (!isAccepting()) throw inferenceError()
             const { ref } = trace.finish(clock.currentTimeMillisUnsafe(), content, 'proposal', toolName)
             return finish(Effect.runSync(conversation.saveBrainProposal(message, {
@@ -142,6 +200,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         }).pipe(
           Effect.provideService(DaemonConfig, config),
           Effect.flatMap((reply) => Effect.gen(function* () {
+            yield* closeSteering()
             if (completed) return completed
             if (activeRun.abortedAt !== undefined) return yield* settleUserAbort()
             accepting = false
@@ -152,61 +211,105 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
             completed = { status: 'answered', messageId }
             return completed
           })),
-          Effect.catch((error) => {
-            if (completed) return Effect.succeed(completed)
+          Effect.catch(Effect.fnUntraced(function* (error) {
+            yield* closeSteering()
+            if (completed) return completed
             if (activeRun.abortedAt !== undefined || (error instanceof InferenceError && error.message === USER_ABORTED_MESSAGE)) {
-              return settleUserAbort()
+              return yield* settleUserAbort()
             }
-            if (sideChatRefs.length) return settleUserAbort(false)
-            return Effect.fail(error)
-          }),
+            if (sideChatRefs.length) return yield* settleUserAbort(false)
+            return yield* Effect.fail(error)
+          })),
         ),
         Deferred.await(finished),
       ).pipe(Effect.ensuring(Effect.sync(() => { accepting = false })))
     })
 
-    return Effect.acquireUseRelease(
-      scheduler.enterForeground(id),
-      () => Effect.gen(function* () {
-        // A message that arrives while a turn is streaming in the same conversation steers that turn.
-        const peekCtx = yield* conversation.brainContext(id).pipe(Effect.catch(() => Effect.succeed(null)))
-        if (peekCtx) {
-          const existing = activeScopeRuns.get(peekCtx.message.threadId ?? '__main__')
-          if (existing && existing.message.id !== id && existing.abortedAt === undefined && existing.controls) {
-            const clock = yield* Clock.Clock
-            const start = clock.currentTimeMillisUnsafe()
-            const steered = yield* Effect.promise(() =>
-              existing.controls!.steer(buildUserPrompt(peekCtx)).catch(() => false),
-            )
-            if (steered) {
-              existing.publish({
-                text: '',
-                step: {
-                  id: `steer-${peekCtx.message.id}`,
-                  kind: 'steer',
-                  label: `收到插话: ${compactOneLine(peekCtx.message.content, 48)}`,
-                  status: 'done',
-                  durationMs: Math.max(0, clock.currentTimeMillisUnsafe() - start),
-                },
-              })
-              yield* conversation.acknowledgeMessage(peekCtx.message, {
-                note: '已实时插话并入当前推理回合',
-              }).pipe(Effect.ignore)
-              completed = { status: 'acknowledged', messageId: peekCtx.message.id }
-              return completed
-            }
-          }
-        }
-        return yield* scheduler.withForegroundPermit(turn)
-      }),
-      () => Effect.sync(() => {
+    const attempt = scheduler.withForegroundPermit(turn.pipe(
+      Effect.ensuring(Effect.suspend(() => {
         if (activeRunRef && activeScopeRuns.get(activeRunRef.scopeKey) === activeRunRef) {
+          const active = activeRunRef
+          active.closing = true
           activeScopeRuns.delete(activeRunRef.scopeKey)
+          queueChanged()
+          return Effect.forEach([...active.steers], Deferred.await, { discard: true })
         }
-        scheduler.leaveForeground(id)
-      }),
-    )
+        return Effect.void
+      })),
+    ))
+    return Effect.gen(function* () {
+      while (true) {
+        const result = yield* attempt
+        if (result) return result
+        if (queued.state === 'steered') return yield* Deferred.await(queued.steered)
+        if (queued.claim) yield* Deferred.await(queued.claim)
+      }
+    })
   }
+
+  const run = (id: MessageId) => Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const existing = pendingRuns.get(id)
+        if (existing) return { queued: existing, owner: false }
+        const queued: QueuedRun = { state: 'waiting', steered: Deferred.makeUnsafe(), result: Deferred.makeUnsafe() }
+        pendingRuns.set(id, queued)
+        scheduler.enterForeground(id)
+        queueChanged()
+        return { queued, owner: true }
+      }),
+      ({ queued, owner }) => owner ? Effect.raceFirst(runTurn(id, queued), Deferred.await(queued.steered)) : Deferred.await(queued.result),
+      ({ queued, owner }, exit) => owner ? Effect.sync(() => {
+        pendingRuns.delete(id)
+        scheduler.leaveForeground(id)
+        queueChanged()
+      }).pipe(Effect.andThen(Deferred.done(queued.result, exit))) : Effect.void,
+    )
+
+  const steerTurn: BrainService['Service']['steerTurn'] = Effect.fnUntraced(function* ({ messageId, threadId }) {
+    const declined = (reason: NonNullable<SteerBrainResult['reason']>, targetMessageId: MessageId | null = null): SteerBrainResult =>
+      ({ steered: false, messageId, targetMessageId, reason })
+    const queued = pendingRuns.get(messageId)
+    if (queued?.state !== 'waiting') return declined('not_waiting')
+    const target = activeScopeRuns.values().next().value
+    if (!target || !canSteer(target)) return declined('no_active_turn')
+    const context = yield* conversation.brainContext(messageId)
+    const { message } = context
+    if (threadId !== undefined && threadId !== message.threadId) return declined('scope_mismatch')
+    const clock = yield* Clock.Clock
+    const prompt = buildUserPrompt(context)
+    const settled = Deferred.makeUnsafe<void>()
+
+    // Keep the claim and SDK outcome together even if the HTTP caller disconnects.
+    return yield* Effect.uninterruptible(Effect.gen(function* () {
+      if (pendingRuns.get(messageId) !== queued || queued.state !== 'waiting') return declined('not_waiting')
+      const controls = target.controls
+      if (target.message.threadId !== message.threadId) return declined('scope_mismatch')
+      if (activeScopeRuns.get(target.scopeKey) !== target || target.message.id === messageId
+        || !canSteer(target) || !controls) return declined('no_active_turn')
+      const startedAt = clock.currentTimeMillisUnsafe()
+      queued.state = 'steering'
+      queued.claim = settled
+      target.steers.add(settled)
+      return yield* Effect.gen(function* () {
+        const accepted = yield* Effect.tryPromise(() => controls.steer(prompt)).pipe(Effect.orElseSucceed(() => false))
+        if (!accepted) return declined('not_accepted', target.message.id)
+        queued.state = 'steered'
+        queueChanged()
+        target.recordSteer(message, startedAt)
+        yield* conversation.acknowledgeMessage(message, { note: '已手动插队并入当前推理回合' })
+        return { steered: true, messageId, targetMessageId: target.message.id }
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        if (queued.state === 'steered') {
+          Deferred.doneUnsafe(queued.steered, Effect.succeed({ status: 'acknowledged', messageId }))
+        } else {
+          queued.state = 'waiting'
+        }
+        queued.claim = undefined
+        target.steers.delete(settled)
+        Deferred.doneUnsafe(settled, Effect.void)
+      })))
+    }))
+  })
 
   const followMessages = (scope: Scope.Scope) => Effect.gen(function* () {
     const { maxSeq } = yield* store.eventBounds
@@ -226,24 +329,26 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
             type: 'brain.failed', entityId: event.entityId, version: 1,
             summary: { messageId: event.entityId, reason },
           })).pipe(Effect.ignore)
-        })), scope).pipe(Effect.asVoid)
+        })), scope, { startImmediately: true }).pipe(Effect.asVoid)
       }),
       Effect.forkScoped,
     )
   })
 
   const abortTurn: BrainService['Service']['abortTurn'] = (input) => Effect.gen(function* () {
+    const clock = yield* Clock.Clock
     const targetRun = input?.messageId
       ? [...activeScopeRuns.values()].find((candidate) => candidate.message.id === input.messageId)
       : input?.threadId !== undefined
         ? activeScopeRuns.get(input.threadId ?? '__main__')
         : activeScopeRuns.get('__main__') ?? activeScopeRuns.values().next().value
     if (!targetRun) return { aborted: false, messageId: null }
-    targetRun.abortedAt ??= yield* Clock.currentTimeMillis
+    targetRun.abortedAt ??= clock.currentTimeMillisUnsafe()
+    queueChanged()
     const controls = targetRun.controls
     if (controls) yield* Effect.promise(() => controls.abort().catch(() => {}))
     return { aborted: true, messageId: targetRun.message.id }
   })
 
-  return { run, followMessages, abortTurn }
+  return { run, followMessages, abortTurn, steerTurn, queueSnapshot }
 }
