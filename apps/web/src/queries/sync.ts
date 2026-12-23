@@ -369,7 +369,7 @@ export function applyBrainDelta(
   )
 }
 
-function clearDeliveredDrafts(queryClient: QueryClient, messages: readonly { readonly id: string }[]) {
+export function clearDeliveredDrafts(queryClient: QueryClient, messages: readonly { readonly id: string }[]) {
   const delivered = new Set(messages.map(({ id }) => id))
   queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => {
     let remaining = prev

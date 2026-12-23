@@ -271,7 +271,7 @@ export function MessageItem({
   ) : null
 
   if (message.silent && message.role === 'assistant' && message.threadId === null && isFactStatus) {
-      return (
+    return (
       <p id={`message-${message.id}`} data-testid={`world-fact-status-${message.id}`}
         className="flex items-start gap-2 px-3 py-0.5 text-xs leading-5 text-[var(--damiao-text-secondary)]">
         <Layers className="mt-1 size-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />

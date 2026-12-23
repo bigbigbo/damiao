@@ -1,5 +1,5 @@
 // One foreground turn with an already-visible draft, one queued tail delta
-// and one possible failed reply read. No database replacement or resync.
+// and up to two failed reply reads. No database replacement or resync.
 let turn: 'streaming' | 'stopping' | 'saved' = 'streaming'
 let stoppedPrefix = 0
 let proposalTool: 'notStarted' | 'running' | 'committed' | 'sdkEnded' = 'notStarted'
@@ -10,8 +10,7 @@ let draftText = 1
 let savedText = 0
 let tailPublished = false
 let tailDelivered = false
-let fetch: 'idle' | 'pending' | 'failed' | 'cached' = 'idle'
-let failedRead = false
+let fetch: 'idle' | 'sseRead' | 'sseFailed' | 'invalidatedRead' | 'retryFailed' | 'laterRefetch' | 'cached' = 'idle'
 
 // turn-runtime.ts: publish records a block before sending to PubSub.
 export function publishTail() {
@@ -59,7 +58,7 @@ export function commitReply() {
 export function receiveReplyEvent() {
   if (turn !== 'saved' || durableFrame) return
   durableFrame = true
-  fetch = 'pending'
+  fetch = 'sseRead'
 }
 
 // sync.ts: applyBrainDelta drops queued tail frames after durable completion.
@@ -70,24 +69,29 @@ export function receiveTailDelta() {
 }
 
 export function failReplyRead() {
-  if (fetch !== 'pending' || failedRead) return
-  fetch = 'failed'
-  failedRead = true
+  if (fetch === 'sseRead') fetch = 'sseFailed'
+  else if (fetch === 'invalidatedRead') fetch = 'retryFailed'
 }
 
 // sync.ts: applySseEvent invalidates the page to retry a failed reply read.
 /** @fair */
 export function retryReplyRead() {
-  if (fetch === 'failed') fetch = 'pending'
+  if (fetch === 'sseFailed') fetch = 'invalidatedRead'
 }
 
-// sync.ts: mergeLatestTimelinePage/mergeLatestThreadPage; the view can observe
-// this cache update before clearDeliveredDrafts runs.
+// hooks.ts: a later timeline or thread query can succeed after both reads fail.
+/** @fair */
+export function refetchReply() {
+  if (fetch === 'retryFailed') fetch = 'laterRefetch'
+}
+
+// sync.ts and the timeline/thread queryFns in hooks.ts cache the fetched page.
 /** @fair */
 export function cacheReply() {
-  if (fetch === 'pending') fetch = 'cached'
+  if (fetch === 'sseRead' || fetch === 'invalidatedRead' || fetch === 'laterRefetch') fetch = 'cached'
 }
 
+// sync.ts (SSE) and client.ts (query onSuccess) clear the draft only after cache commit.
 /** @fair */
 export function clearDeliveredDraft() {
   if (fetch === 'cached') draft = false

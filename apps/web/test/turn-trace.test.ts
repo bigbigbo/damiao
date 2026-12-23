@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type BrainDelta, type Message, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
-import { QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query'
+import { EventSeq, MessageId, ThreadId, type BrainDelta, type Message, type MessagePage, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
+import { notifyManager, QueryClient, QueryClientProvider, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { groupTurnBlocks, projectBrainDelta } from '../src/queries/activityProjection.js'
+import { createWorkspaceQueryClient } from '../src/queries/client.js'
 import { queryKeys, type StreamingDraft } from '../src/queries/keys.js'
 import { applyBrainDelta, applySseEvent } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
@@ -153,6 +154,83 @@ test('a failed reply read retains the draft until the invalidated timeline query
   }
 })
 
+test('an independent successful refetch clears only delivered drafts, after committing their replies', async (context) => {
+  for (const threadId of [null, ThreadId.make('trace-thread')]) {
+    await context.test(threadId ?? 'main', async (t) => {
+      const { window, restore } = mountDom()
+      const { act, createElement } = await import('react')
+      const { createRoot } = await import('react-dom/client')
+      const { useTimelineMessages, useThreadMessages } = await import('../src/queries/hooks.js')
+      const root = createRoot(window.document.getElementById('root')!)
+      const client = createWorkspaceQueryClient()
+      t.after(async () => {
+        await client.cancelQueries()
+        await act(() => new Promise<void>((resolve) => notifyManager.schedule(resolve)))
+        await act(() => root.unmount())
+        client.clear()
+        restore()
+      })
+
+      const key = threadId ? queryKeys.thread(threadId) : queryKeys.timeline
+      const sender = message('user', { threadId })
+      const reply = message('assistant', { threadId, refs: [{ kind: 'reply_to', messageId: source }] })
+      const thread = threadId ? { id: threadId, title: null, summary: null, status: 'open', version: 1, updatedAt } : null
+      const page = { messages: [sender], nextBefore: null, ...(thread ? { thread } : {}) }
+      let requests = 0
+      let response = () => new Response(null, { status: 503 })
+      const api = createApiClient({ getToken: () => 'fixture', fetchImpl: async () => {
+        requests += 1
+        return response()
+      } })
+      const drafts = () => client.getQueryData<Record<string, StreamingDraft>>(queryKeys.streaming)
+      const cachedReply = () => client.getQueryData<InfiniteData<MessagePage>>(key)?.pages.some(
+        ({ messages }) => messages.some(({ id }) => id === replyId),
+      )
+      const ongoing = MessageId.make('ongoing-source')
+      const undelivered = MessageId.make('undelivered-source')
+      client.setQueryData(queryKeys.streaming, {
+        [undelivered]: { id: undelivered, threadId, content: 'Keep until its reply arrives', updatedAt, settledBy: 'undelivered-reply' },
+      })
+      client.setQueryData(key, { pages: [page], pageParams: [undefined] })
+      applyBrainDelta(client, { ...base, threadId, text: 'Keep until refetch publishes a reply' })
+      applyBrainDelta(client, { messageId: ongoing, threadId, text: 'Still running' })
+      function Harness() {
+        useTimelineMessages(api, !threadId)
+        useThreadMessages(api, threadId)
+        return null
+      }
+      await act(() => root.render(createElement(QueryClientProvider, { client }, createElement(Harness))))
+      await act(async () => {
+        await applySseEvent(client, api, {
+          seq: reply.seq, type: 'message.created', entityId: replyId, createdAt: updatedAt, version: 1,
+          summary: { threadId, role: 'assistant', replyToMessageId: source },
+        }, threadId)
+      })
+      assert.equal(requests, 2, 'The direct SSE read and the invalidated query both failed')
+      assert.equal(drafts()?.[source]?.settledBy, replyId)
+
+      response = () => Response.json(page)
+      await act(() => client.refetchQueries({ queryKey: key }))
+      assert.equal(drafts()?.[source]?.settledBy, replyId, 'A successful page without the reply cannot clear the draft')
+
+      const handoff: boolean[] = []
+      const unsubscribe = client.getQueryCache().subscribe(({ type, query }) => {
+        if (type === 'updated' && query.queryKey[0] === queryKeys.streaming[0] && !drafts()?.[source]) {
+          handoff.push(cachedReply() === true)
+        }
+      })
+      try {
+        response = () => Response.json({ ...page, messages: [sender, reply] })
+        await act(() => client.refetchQueries({ queryKey: key }))
+        assert.deepEqual(handoff, [true])
+        assert.deepEqual(Object.keys(drafts() ?? {}).sort(), [ongoing, undelivered])
+      } finally {
+        unsubscribe()
+      }
+    })
+  }
+})
+
 test('live disclosures survive final text and the saved handoff; reload folds thought and copies only the answer', async (context) => {
   const { window, restore } = mountDom()
   const { act, createElement } = await import('react')
@@ -183,8 +261,8 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   const sender = message('user')
   const draft: StreamingDraft = { id: source, threadId: null, content: '', updatedAt, blocks }
   let stops = 0
-  const render = async (messages: Message[], streamingDrafts: StreamingDraft[]) => act(() => root.render(createElement(MainTimeline, {
-    messages, streamingDrafts, pendingDecisions: [], isLoading: false, isFetchingOlder: false, hasOlderMessages: false,
+  const render = async (messages: Message[], streamingDrafts: StreamingDraft[], isBrainRunning = false) => act(() => root.render(createElement(MainTimeline, {
+    messages, streamingDrafts, isBrainRunning, pendingDecisions: [], isLoading: false, isFetchingOlder: false, hasOlderMessages: false,
     onLoadOlder() {}, onOpenThreadById() {}, async onSendMessage() {}, async onAnswerDecision() {},
     onStopBrain() { stops += 1 },
   })))
@@ -222,6 +300,9 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   assert.ok(window.document.body.textContent?.includes(thought))
   assert.equal(query(`[data-testid="message-schedule-meta-${replyId}"]`)?.textContent, 'Fixture title')
 
+  await render([sender, reply], [{ ...draft, settledBy: replyId }], true)
+  assert.ok(query('[data-testid="streaming-draft-pending"]'), 'A delivered draft does not hide another turn starting')
+
   const old = message('assistant', { id: MessageId.make('legacy-reply'), refs: [] })
   await act(() => root.render(createElement('div', null, createElement(MessageItem, { message: reply }), createElement(MessageItem, { message: old }))))
   assert.equal(toggle('thinking-block').getAttribute('aria-expanded'), 'false')
@@ -232,4 +313,49 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   assert.deepEqual(written, [reply.content])
   assert.equal(query(`[data-testid="message-item-${old.id}"] .damiao-assistant-bubble`)?.textContent, 'Final answer')
   assert.equal(query(`[data-testid="message-item-${old.id}"] [data-testid="turn-trace"]`), null)
+})
+
+test('a settling side-chat draft stays visible without keeping the composer in running mode', async (context) => {
+  const { window, restore } = mountDom()
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { ThreadPanel } = await import('../src/components/ThreadPanel.js')
+  const root = createRoot(window.document.getElementById('root')!)
+  const client = new QueryClient()
+  context.after(async () => { await act(() => root.unmount()); client.clear(); restore() })
+
+  const threadId = ThreadId.make('trace-thread')
+  const thread: Thread = { id: threadId, title: null, summary: null, status: 'open', version: 1, updatedAt }
+  const sender = message('user', { threadId })
+  const reply = message('assistant', { threadId, refs: [{ kind: 'reply_to', messageId: source }] })
+  const next = message('user', { id: MessageId.make('next-source'), seq: EventSeq.make(3), threadId })
+  const cache = (messages: Message[]) =>
+    client.setQueryData(queryKeys.thread(threadId), { pages: [{ thread, messages, nextBefore: null }], pageParams: [undefined] })
+  const api = createApiClient({ getToken: () => 'fixture', fetchImpl: async () => { throw new Error('Unexpected fetch') } })
+  const draft: StreamingDraft = { id: source, threadId, content: 'Live reply', updatedAt }
+  const render = (streamingDraft: StreamingDraft, activeBrainMessages: readonly string[] = []) =>
+    root.render(createElement(QueryClientProvider, { client }, createElement(ThreadPanel, {
+      api, threadId, streamingDrafts: [streamingDraft], activeBrainMessages, pendingDecisions: [],
+      onOpenThread() {}, async onAnswerDecision() {}, onStopBrain() {},
+    })))
+  const query = (testId: string) => window.document.querySelector(`[data-testid="${testId}"]`)
+  cache([sender])
+  await act(() => render(draft))
+  assert.equal(query('thread-composer')?.getAttribute('data-running'), 'true')
+
+  const settling = { ...draft, settledBy: replyId }
+  await act(() => render(settling))
+  assert.equal(query('thread-composer')?.getAttribute('data-running'), 'false')
+  assert.equal(query('thread-composer-stop'), null)
+  assert.ok(query(`streaming-draft-${source}`))
+  assert.equal(query('streaming-draft-pending'), null)
+
+  await act(async () => {
+    cache([sender, reply, next])
+    render(settling, [next.id])
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve))
+  })
+  assert.equal(query(`streaming-draft-${source}`), null)
+  assert.equal(query('thread-composer')?.getAttribute('data-running'), 'true')
+  assert.ok(query('streaming-draft-pending'))
 })

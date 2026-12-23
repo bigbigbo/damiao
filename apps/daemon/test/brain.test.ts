@@ -629,6 +629,40 @@ test('trace durations use starts, close interrupted blocks, and keep the final s
   assert.ok(safe.ref?.truncated && Buffer.byteLength(JSON.stringify(safe.ref)) <= 64 * 1024)
 })
 
+test('trace truncation retains a contiguous suffix without joining tools across an oversized block', () => {
+  const trace = makeTurnTrace()
+  const tool = (id: string) => trace.record({ text: '', step: { id, kind: 'tool', label: 'Lookup', status: 'done' } }, 2)
+  // JSON escaping makes two of these blocks exceed the total storage budget.
+  const quotes = '"'.repeat(16 * 1024)
+  const thought = (id: string) => trace.record({
+    text: '', thinkingDelta: quotes, block: { id, kind: 'thinking', action: 'append', at: 2 },
+  }, 2)
+  trace.record({ text: 'Final answer', block: { id: 'final', kind: 'text', action: 'append', at: 1 } }, 1)
+  tool('old-tool')
+  thought('oversized-separator')
+  tool('new-tool')
+  thought('latest-thought')
+  const saved = trace.finish(3, '', 'reply')
+  assert.equal(saved.content, 'Final answer')
+  assert.equal(saved.ref?.finalTextId, 'final')
+  assert.ok(saved.ref?.truncated)
+  assert.deepEqual(saved.ref.blocks.map(({ id }) => id), ['final', 'new-tool', 'latest-thought'])
+})
+
+test('empty and whitespace-only thinking do not create a stored trace for a plain reply', () => {
+  const trace = makeTurnTrace()
+  trace.record({
+    text: '', block: { id: 'empty', kind: 'thinking', action: 'end', content: '', at: 1 },
+  }, 1)
+  trace.record({
+    text: '', thinkingDelta: ' \t\n', block: { id: 'spaces', kind: 'thinking', action: 'append', at: 2 },
+  }, 2)
+  trace.record({ text: 'Final answer', block: { id: 'final', kind: 'text', action: 'append', at: 3 } }, 3)
+  const saved = trace.finish(4, '', 'reply')
+  assert.equal(saved.content, 'Final answer')
+  assert.equal(saved.ref, undefined)
+})
+
 test('only the tool that committed the proposal is marked done before its SDK end event', () => {
   const trace = makeTurnTrace()
   trace.record({ text: '', step: { id: 'other', kind: 'tool', toolName: 'lookup', label: 'Lookup', status: 'running' } }, 100)

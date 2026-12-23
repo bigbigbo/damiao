@@ -128,6 +128,7 @@ export function ThreadPanel({
   const isArchived = currentThread?.status === 'closed'
   const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
   const showLiveActivity = !browsingHistory && !isArchived
+  const isRunning = visibleDrafts.some((draft) => !draft.settledBy) || replyMutation.isPending || Boolean(pendingSource)
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
   async function handleReply(payload: ComposerSubmission) {
     if (!currentThread || currentThread.status === 'closed') {
@@ -199,7 +200,7 @@ export function ThreadPanel({
                 streamingCard={{ assistantName, draft, isStopping: isStoppingBrain, onStop: onStopBrain, compact: true }} />
             )) : []),
           ]}
-          {showLiveActivity && !streamingDrafts.length && (replyMutation.isPending || pendingSource) ? (
+          {showLiveActivity && !visibleDrafts.length && isRunning ? (
             <BrainStreamingCard
               assistantName={assistantName}
               isStopping={isStoppingBrain}
@@ -244,11 +245,7 @@ export function ThreadPanel({
               key={threadId}
               placeholder="在当前话题中回复..."
               disabled={!thread}
-              isRunning={
-                streamingDrafts.length > 0
-                || replyMutation.isPending
-                || Boolean(pendingSource)
-              }
+              isRunning={isRunning}
               isStopping={isStoppingBrain}
               onStop={onStopBrain}
               testId="thread-composer"

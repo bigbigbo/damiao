@@ -20,33 +20,35 @@ function compactTrace(blocks: readonly TurnBlock[], finalTextId: string | undefi
   const kept: TurnBlock[] = []
   let truncated = finalBlock !== undefined && !keepFinal
   let slots = blockLimit - (keepFinal ? 1 : 0)
-  // Reserve the final reply's position even when many blocks followed it.
   let remaining = byteLimit - Buffer.byteLength(JSON.stringify({ ...ref, blocks: [], truncated: true }))
     - (keepFinal ? Buffer.byteLength(JSON.stringify(finalBlock)) + 1 : 0)
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index]!
     if (block === finalBlock) {
-      if (keepFinal) kept.push(block)
+      if (!keepFinal) break
+      kept.push(block)
       continue
     }
     if (!slots || remaining <= 0) {
       truncated = true
-      continue
+      break
     }
     const compact = block.kind === 'tool'
       ? { ...block, label: clip(block.label, labelLimit), ...(block.toolName === undefined ? {} : { toolName: clip(block.toolName, labelLimit) }) }
       : { ...block, text: clip(block.text, textLimit) }
     const bytes = Buffer.byteLength(JSON.stringify(compact)) + 1
-    if (bytes <= remaining) {
-      remaining -= bytes
-      slots -= 1
-      kept.push(compact)
-      if (block.kind === 'tool' && compact.kind === 'tool') truncated ||= block.label !== compact.label || block.toolName !== compact.toolName
-      else if (block.kind !== 'tool' && compact.kind !== 'tool') truncated ||= block.text !== compact.text
-    } else {
+    if (bytes > remaining) {
       truncated = true
+      break
     }
+    remaining -= bytes
+    slots -= 1
+    kept.push(compact)
+    if (block.kind === 'tool' && compact.kind === 'tool') truncated ||= block.label !== compact.label || block.toolName !== compact.toolName
+    else if (block.kind !== 'tool' && compact.kind !== 'tool') truncated ||= block.text !== compact.text
   }
+  // The final reply slot is metadata, not an older trace block pulled into the suffix.
+  if (keepFinal && !kept.includes(finalBlock)) kept.push(finalBlock)
   return { ...ref, blocks: kept.reverse(), ...(truncated ? { truncated: true } : {}) }
 }
 
@@ -95,7 +97,7 @@ export function makeTurnTrace() {
             }
             : block]
         }
-        if (block.kind === 'text' && !block.text.trim()) return []
+        if (!block.text.trim()) return []
         return [closeTurnPart(block === final ? { ...block, text: '' } : block, at)]
       })
       const nontrivial = settled.some((block) => block.kind !== 'text' || block.id !== final?.id)

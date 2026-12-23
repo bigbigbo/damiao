@@ -189,7 +189,7 @@ export function MainTimeline({
                 streamingCard={{ assistantName, draft, isStopping: isStoppingBrain, onStop: onStopBrain }} />
             )),
           ]}
-          {!streamingDrafts.length && isBrainRunning ? (
+          {!visibleDrafts.length && isBrainRunning ? (
             <BrainStreamingCard
               assistantName={assistantName}
               isStopping={isStoppingBrain}
