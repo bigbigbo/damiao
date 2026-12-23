@@ -117,19 +117,20 @@ test('read receipts, failures, and assistant replies each remove only the comple
 const delta = { messageId: MessageId.make('fixture-stream'), threadId: null, text: '' }
 const deltaAt = '2026-01-01T00:00:00.000Z'
 
-test('brain delta projection retains the most recent 1,600 thinking characters across chunks', () => {
+test('brain delta projection preserves full thinking across arbitrarily split legacy chunks', () => {
   const chunk = fc.string({ minLength: 900, maxLength: 1_050 })
   assertProperty(fc.property(chunk, chunk, (first, second) => {
     const initial = projectBrainDelta({}, { ...delta, thinkingDelta: first }, deltaAt)
     assert.equal(initial[delta.messageId]?.thinking, first)
     const projected = projectBrainDelta(initial, { ...delta, thinkingDelta: second }, deltaAt)
-    const thinking = projected[delta.messageId]?.thinking
-    assert.equal(thinking?.length, 1_600)
-    assert.equal(thinking, `${first}${second}`.slice(-1_600))
+    const block = projected[delta.messageId]?.blocks?.[0]
+    assert.ok(block?.kind === 'thinking')
+    assert.equal(block.text, `${first}${second}`)
+    assert.equal(projected[delta.messageId]?.thinking, block.text)
   }))
 })
 
-test('brain delta projection caps the step history at 40 and replaces a retained step in place', () => {
+test('brain delta projection keeps every tool block and upserts in place while bounding legacy steps', () => {
   const steps = fc.array(schemaArbitrary(BrainActivityStepFrame, { size: 4 }), { minLength: 41, maxLength: 48 })
   assertProperty(fc.property(steps, fc.integer({ min: 1, max: 38 }), (generated, index) => {
     const ordered = generated.map((step, i) => ({ ...step, id: `fixture-step-${i}` }))
@@ -141,6 +142,11 @@ test('brain delta projection caps the step history at 40 and replaces a retained
     const original = retained[index]!
     const replacement = { ...original, label: `${original.label} (updated)` }
     const updated = projectBrainDelta(projected, { ...delta, step: replacement }, deltaAt)
+    const blocks = updated[delta.messageId]?.blocks
+    assert.deepEqual(blocks?.map(({ id }) => id), ordered.map(({ id }) => id))
+    const updatedTool = blocks?.find((block) => block.id === replacement.id)
+    assert.ok(updatedTool?.kind === 'tool')
+    assert.equal(updatedTool.label, replacement.label)
     assert.deepEqual(updated[delta.messageId]?.steps, retained.map((step, i) => i === index ? replacement : step))
     assert.deepEqual(projected[delta.messageId]?.steps, retained)
   }))

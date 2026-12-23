@@ -203,6 +203,7 @@ export function applyBootstrapSnapshot(
   })
   queryClient.setQueryData<ReadonlyArray<Decision>>(queryKeys.decisions, snapshot.pendingDecisions)
   queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, {})
+  queryClient.setQueryData<readonly string[]>(queryKeys.settledBrainTurns, [])
 
   const fallbackReceipts = extractReplyReadReceipts(snapshot.messages)
   const initialReceipts = mergeReadReceiptRecords(
@@ -244,6 +245,7 @@ export function mergeLatestTimelinePage(queryClient: QueryClient, page: MessageP
     queryKeys.timeline,
     (prev) => projectLatestTimelinePage(prev, page),
   )
+  clearDeliveredDrafts(queryClient, page.messages)
 }
 
 export function appendThreadMessage(
@@ -286,6 +288,7 @@ export function mergeLatestThreadPage(
     queryKeys.thread(threadId),
     (prev) => projectLatestThreadPage(prev, page),
   )
+  clearDeliveredDrafts(queryClient, page.messages)
 }
 
 export function applyLastSeen(queryClient: QueryClient, lastSeen: LastSeen): void {
@@ -326,7 +329,9 @@ export async function refreshWorkspaceMeta(
     const activity = snapshot.activeBrainMessages
     if (activity && (!previous || previous.cursorSeq <= snapshot.cursorSeq)) {
       queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (drafts) =>
-        drafts && Object.fromEntries(Object.entries(drafts).filter(([id]) => activity.some((active) => active === id))),
+        drafts && Object.fromEntries(Object.entries(drafts).filter(([id, draft]) =>
+          draft.settledBy || activity.some((active) => active === id),
+        )),
       )
     }
     queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectRefreshedMeta(prev, snapshot))
@@ -354,10 +359,25 @@ export function applyBrainDelta(
   delta: BrainDeltaFrame,
 ): void {
   if (!hasDeltaPayload(delta)) return
+  // The live and durable streams are merged independently. Tail deltas may arrive after a reply.
+  if (queryClient.getQueryData<readonly string[]>(queryKeys.settledBrainTurns)?.includes(delta.messageId)
+    || queryClient.getQueryData<Record<string, MessageReadReceipt>>(queryKeys.readReceipts)?.[delta.messageId]
+    || queryClient.getQueryData<Record<string, string>>(queryKeys.brainFailures)?.[delta.messageId]) return
   const updatedAt = new Date(Effect.runSync(Clock.currentTimeMillis)).toISOString()
   queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev = {}) =>
     projectBrainDelta(prev, delta, updatedAt),
   )
+}
+
+export function clearDeliveredDrafts(queryClient: QueryClient, messages: readonly { readonly id: string }[]) {
+  const delivered = new Set(messages.map(({ id }) => id))
+  queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => {
+    let remaining = prev
+    for (const draft of Object.values(prev ?? {})) {
+      if (draft.settledBy && delivered.has(draft.settledBy)) remaining = removeStreamingDraft(remaining, draft.id)
+    }
+    return remaining
+  })
 }
 
 // Only daemon-emitted event prefixes invalidate live-activity immediately;
@@ -384,9 +404,14 @@ export async function applySseEvent(
   queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectEventMeta(prev, event, summary))
 
   if (completedMessageId) {
-    queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) =>
-      removeStreamingDraft(prev, completedMessageId),
+    queryClient.setQueryData<readonly string[]>(queryKeys.settledBrainTurns, (prev = []) =>
+      [...prev.filter((id) => id !== completedMessageId), completedMessageId].slice(-256),
     )
+    queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => {
+      if (event.type !== 'message.created') return removeStreamingDraft(prev, completedMessageId)
+      const draft = prev?.[completedMessageId]
+      return draft ? { ...prev, [completedMessageId]: { ...draft, settledBy: event.entityId } } : prev
+    })
   }
 
   if (event.type === 'brain.failed') {
@@ -450,8 +475,11 @@ export async function applySseEvent(
           const latestPage = await Effect.runPromise(api.getMessages({ limit: 50 }))
           mergeLatestTimelinePage(queryClient, latestPage)
         } catch {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.timeline })
+          await queryClient.invalidateQueries({ queryKey: queryKeys.timeline })
         }
+      }
+      if (completedMessageId && hasMessageInCache(queryClient.getQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(queryKeys.timeline), event.entityId)) {
+        clearDeliveredDrafts(queryClient, [{ id: event.entityId }])
       }
     } else {
       const threadId = summary.threadId
@@ -489,8 +517,13 @@ export async function applySseEvent(
           const latestThreadPage = await Effect.runPromise(api.getThread(threadId, { limit: 50 }))
           mergeLatestThreadPage(queryClient, threadId, latestThreadPage)
         } catch {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.thread(threadId) })
+          await queryClient.invalidateQueries({ queryKey: queryKeys.thread(threadId) })
         }
+      }
+      if (completedMessageId && (!shouldFetch || hasMessageInCache(
+        queryClient.getQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(queryKeys.thread(threadId)), event.entityId,
+      ))) {
+        clearDeliveredDrafts(queryClient, [{ id: event.entityId }])
       }
     }
     return

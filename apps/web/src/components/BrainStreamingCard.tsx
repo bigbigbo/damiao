@@ -1,9 +1,9 @@
-import { Activity, Check, ChevronDown, ChevronRight, CircleX, Square } from 'lucide-react'
-import { useState } from 'react'
+import { Square } from 'lucide-react'
+import type { TurnBlock } from '@damiao/contracts'
 import type { StreamingActivityStep, StreamingDraft } from '../queries/keys.js'
 import { MarkdownContent } from './MarkdownContent.js'
-import { cn } from './ui/cn.js'
 import { StatusDot } from './ui/status-dot.js'
+import { TurnTrace, type TraceDisclosure } from './TurnTrace.js'
 
 export interface BrainStreamingCardProps {
   readonly assistantName: string
@@ -11,12 +11,15 @@ export interface BrainStreamingCardProps {
   readonly isStopping?: boolean
   readonly onStop?: () => void
   readonly compact?: boolean
+  readonly disclosure?: TraceDisclosure | undefined
 }
 
-function formatDuration(durationMs?: number): string | null {
-  if (durationMs === undefined || !Number.isFinite(durationMs)) return null
-  if (durationMs < 1_000) return `${Math.max(1, Math.round(durationMs))}ms`
-  return `${(durationMs / 1_000).toFixed(1)}s`
+function legacyBlocks(draft: StreamingDraft): readonly TurnBlock[] {
+  return [
+    ...(draft.steps ?? []).map(({ kind: stepKind, ...step }) => ({ ...step, kind: 'tool' as const, stepKind })),
+    ...(draft.thinking ? [{ id: 'legacy-thinking', kind: 'thinking' as const, text: draft.thinking, status: 'done' as const, startedAt: Date.parse(draft.updatedAt) || 0 }] : []),
+    ...(draft.content ? [{ id: 'legacy-reply', kind: 'text' as const, text: draft.content, status: 'streaming' as const }] : []),
+  ]
 }
 
 function summarizeHeaderStatus(
@@ -38,23 +41,23 @@ export function BrainStreamingCard({
   isStopping = false,
   onStop,
   compact = false,
+  disclosure,
 }: BrainStreamingCardProps) {
   const steps = draft?.steps ?? []
-  const hasContent = Boolean(draft?.content && draft.content.length > 0)
-  const hasThinking = Boolean(draft?.thinking && draft.thinking.trim().length > 0)
-  const hasTrace = steps.length > 0 || hasThinking
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-
-  const isExpanded = manualOpen ?? (!hasContent && hasTrace)
-  const headerStatus = summarizeHeaderStatus(draft, steps)
-  const thinkingPreview = draft?.thinking?.trim().slice(-600) ?? ''
+  const blocks = draft ? draft.blocks ?? legacyBlocks(draft) : []
+  const confirmed = draft?.finalTextId ?? (draft?.settledBy ? blocks.findLast((block) => block.kind === 'text' && block.text.trim())?.id : undefined)
+  const tail = blocks.findLast((block) => block.kind !== 'text' || block.text.trim())
+  const plainReply = blocks.every((block) => block.kind === 'text') && blocks.filter((block) => block.kind === 'text' && block.text.trim()).length === 1
+  const final = confirmed !== undefined ? blocks.find((block) => block.kind === 'text' && block.id === confirmed)
+    : tail?.kind === 'text' && (plainReply || tail.id.startsWith('legacy-')) ? tail : undefined
+  const headerStatus = draft?.settledBy ? '正在同步回复...' : summarizeHeaderStatus(draft, steps)
 
   return (
     <article
       data-testid={draft ? `streaming-draft-${draft.id}` : 'streaming-draft-pending'}
-      className="flex w-full max-w-[88%] flex-col items-start"
+      className="flex w-full flex-col items-start"
     >
-      <div className="mb-1.5 flex w-full items-center justify-between gap-2 px-0.5">
+      <div className="mb-1 flex w-full max-w-[92%] items-center justify-between gap-2 px-0.5 sm:max-w-[88%]">
         <div className="flex min-w-0 items-center gap-2">
           <span className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-[var(--damiao-text-primary)]">
             <span className="size-5 shrink-0 overflow-hidden rounded-full">
@@ -68,7 +71,7 @@ export function BrainStreamingCard({
           </span>
         </div>
 
-        {onStop ? (
+        {onStop && !draft?.settledBy ? (
           <button
             type="button"
             data-testid="streaming-stop-button"
@@ -83,74 +86,14 @@ export function BrainStreamingCard({
         ) : null}
       </div>
 
-      {hasTrace ? (
-        <div className="damiao-msg-enter mb-1.5 w-full overflow-hidden rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-trace)] shadow-[var(--damiao-shadow-card)]">
-          <button
-            type="button"
-            data-testid="streaming-trace-toggle"
-            onClick={() => setManualOpen(!isExpanded)}
-            aria-expanded={isExpanded}
-            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] cursor-pointer"
-          >
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <Activity className="damiao-status-pulse size-3.5 shrink-0 text-[var(--damiao-warning-text)]" strokeWidth={1.75} />
-              <span className="truncate font-medium text-[var(--damiao-text-primary)] tabular-nums">
-                {steps.length > 0 ? `实时执行轨迹 · ${steps.length} 步` : '思考过程'}
-              </span>
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px]">
-              {isExpanded ? '收起' : '展开详情'}
-              {isExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-            </span>
-          </button>
-
-          {isExpanded ? (
-            <div className="max-h-48 space-y-2 overflow-y-auto border-t border-[var(--damiao-border-hairline)] px-3 py-2">
-              {steps.length > 0 ? (
-                <ol className="relative space-y-1.5 before:absolute before:inset-y-2 before:left-[13px] before:w-px before:bg-[var(--damiao-border-default)]">
-                  {steps.map((step) => {
-                    const duration = formatDuration(step.durationMs)
-                    return (
-                      <li
-                        key={step.id}
-                        className={cn(
-                          'relative flex items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-[11.5px] leading-4 text-[var(--damiao-text-secondary)]',
-                          step.status === 'running' && 'bg-linear-to-r from-amber-100/60 to-indigo-100/65 font-semibold text-[var(--damiao-text-primary)] dark:from-amber-400/12 dark:to-indigo-400/15',
-                        )}
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          {step.status === 'running' ? (
-                            <span role="img" aria-label="运行中" className="damiao-status-pulse size-4 shrink-0 rounded-full border-2 border-indigo-400 bg-[var(--damiao-surface-card)] shadow-[0_0_0_2px_#f5af3247]" />
-                          ) : step.status === 'error' ? (
-                            <CircleX role="img" aria-label="失败" className="size-4 shrink-0 rounded-full bg-[var(--damiao-danger-surface)] p-0.5 text-[var(--damiao-danger-text)]" strokeWidth={2} />
-                          ) : (
-                            <Check role="img" aria-label="已完成" className="size-4 shrink-0 rounded-full bg-[var(--damiao-success-surface)] p-0.5 text-[var(--damiao-success-text)]" strokeWidth={2} />
-                          )}
-                          <span className="truncate" title={step.label}>{step.label}</span>
-                        </span>
-                        {duration ? (
-                          <span className="shrink-0 rounded-full bg-[var(--damiao-surface-card)]/80 px-1.5 font-mono text-[10.5px] text-[var(--damiao-text-secondary)] tabular-nums">{duration}</span>
-                        ) : null}
-                      </li>
-                    )
-                  })}
-                </ol>
-              ) : null}
-
-              {hasThinking ? (
-                <div className="rounded-xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/75 px-3 py-2 text-[11.5px] leading-5 text-[var(--damiao-text-secondary)] italic whitespace-pre-wrap break-words">
-                  {thinkingPreview}
-                </div>
-              ) : null}
+      {blocks.length ? (
+        <TurnTrace blocks={blocks} compact={compact} live disclosure={disclosure} finalTextId={final?.id}
+          final={final?.kind === 'text' && final.text.trim() ? (
+            <div className="damiao-assistant-bubble min-w-0 max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-3.5 sm:max-w-[88%] sm:px-4.5">
+              <MarkdownContent content={final.text} compact={compact} streaming={final.status === 'streaming'} />
             </div>
           ) : null}
-        </div>
-      ) : null}
-
-      {hasContent ? (
-        <div className="damiao-assistant-bubble max-w-full rounded-2xl rounded-tl-sm px-4.5 py-3.5">
-          <MarkdownContent content={draft!.content} compact={compact} streaming />
-        </div>
+        />
       ) : null}
     </article>
   )

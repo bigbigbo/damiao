@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import {
-  ClientRequestId, defaultAssistantSoul,
+  ClientRequestId, defaultAssistantSoul, TurnTraceRef,
   type AgentEvent, type AssistantSoul, type Bootstrap, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Deferred, Effect, Layer, Option, Schema } from 'effect'
 import {
-  BrainInference, BrainService, InferenceError, type BrainDelta, type InferenceRequest,
+  BrainInference, BrainService, InferenceError, type BrainBlockSignal, type BrainDelta, type InferenceRequest,
 } from '../src/contexts/brain/domain.js'
+import { makeTurnTrace } from '../src/contexts/brain/turn-trace.js'
 import { startDaemon } from '../src/edge/server.js'
 import { offlineHerdr } from './fixtures/offline-herdr.js'
 import { DaemonConfig } from '../src/platform/config.js'
@@ -220,9 +221,12 @@ test('a turn streams activity and text deltas over SSE before the reply is saved
   const snapshot = await daemon.json<Bootstrap>('/bootstrap', 200)
   const saved = snapshot.messages.at(-1)
   assert.deepEqual(
-    [saved?.id, saved?.role, saved?.content, saved?.refs],
+    [saved?.id, saved?.role, saved?.content, saved?.refs.filter((ref) => !Schema.is(TurnTraceRef)(ref))],
     [final.entityId, 'assistant', 'The value is 42.', [{ kind: 'reply_to', messageId: posted.message.id }]],
   )
+  const trace = saved?.refs.find(Schema.is(TurnTraceRef))
+  assert.deepEqual(trace?.blocks.map((block) => [block.kind, block.status, block.kind === 'tool' ? block.label : block.text]),
+    [['thinking', 'done', '先确认文档里的数值'], ['text', 'done', '']])
   assert.deepEqual(snapshot.readReceipts?.map(({ messageId, mode }) => [messageId, mode]), [[posted.message.id, 'replied']])
 })
 
@@ -437,9 +441,14 @@ test('a running turn streams tool activity, takes a mid-run interjection as a st
       try {
         request.onActivity?.({ phase: 'thinking', thinkingDelta: '先检查 SettingsDialog 结构...' })
         request.onActivity?.({ phase: 'tool', step: { ...readStep, status: 'running' } })
-        if (request.context.message.content.includes('手动停止')) request.onDelta('已完成前半部分排查')
+        if (request.context.message.content.includes('手动停止')) {
+          request.onDelta('已完成前半部分排查', { kind: 'text', id: 'partial', action: 'append' })
+        }
         await new Promise<void>((resolve) => { releaseRun = resolve })
-        if (aborted) throw new InferenceError({ message: 'INFERENCE_ABORTED_BY_USER' })
+        if (aborted) {
+          request.onDelta('此内容在停止后到达', { kind: 'text', id: 'partial', action: 'append' })
+          throw new InferenceError({ message: 'INFERENCE_ABORTED_BY_USER' })
+        }
         if (steeredTexts.includes(createDuringRun)) {
           const create = request.tools.find(({ name }) => name === 'create_side_chat')
           assert.ok(create)
@@ -474,14 +483,14 @@ test('a running turn streams tool activity, takes a mid-run interjection as a st
     finished.set(delta.step!.id, delta)
   }
   stream.close()
-  assert.deepEqual(finished.get(`steer-${sideSource.message.id}`), {
-    ...scope,
-    step: { id: `steer-${sideSource.message.id}`, kind: 'steer', label: `收到插话: ${createDuringRun}`, status: 'done' },
-  })
-  assert.deepEqual(finished.get(`steer-${interjection.message.id}`), {
-    ...scope,
-    step: { id: `steer-${interjection.message.id}`, kind: 'steer', label: '收到插话: 顺便把 MCP 和 Skills 放到同一个新 Tab 里', status: 'done' },
-  })
+  for (const [source, text] of [[sideSource, createDuringRun], [interjection, '顺便把 MCP 和 Skills 放到同一个新 Tab 里']] as const) {
+    const id = `steer-${source.message.id}`
+    const delta = finished.get(id)
+    assert.ok(delta?.step?.durationMs !== undefined && delta.step.durationMs >= 0)
+    assert.deepEqual(delta, {
+      ...scope, step: { id, kind: 'steer', label: `收到插话: ${text}`, status: 'done', durationMs: delta.step.durationMs },
+    })
+  }
   assert.deepEqual(finished.get(readStep.id), {
     ...scope, phase: 'thinking', step: { ...readStep, status: 'done', durationMs: 42 },
   })
@@ -501,8 +510,165 @@ test('a running turn streams tool activity, takes a mid-run interjection as a st
   assert.equal(abortHookCalled, true)
 
   const afterAbort = await settled(({ messages }) => messages.filter(({ role }) => role === 'assistant').length >= 2)
-  assert.equal(afterAbort.messages.at(-1)?.content, '已完成前半部分排查\n\n*(已手动停止生成)*')
+  const stopped = afterAbort.messages.at(-1)
+  assert.equal(stopped?.content, '已完成前半部分排查\n\n*(已手动停止生成)*')
+  const stoppedTrace = stopped.refs.find(Schema.is(TurnTraceRef))
+  assert.equal(stoppedTrace?.finalTextId, 'partial')
+  assert.deepEqual(stoppedTrace?.blocks.map(({ kind, status }) => [kind, status]),
+    [['thinking', 'done'], ['tool', 'error'], ['text', 'done']])
   const events = await daemon.run(daemon.store.read((db) =>
     db.prepare("SELECT COUNT(*) FROM events WHERE type = 'brain.failed'").pluck().get()))
   assert.equal(events, 0)
+})
+
+test('foreground SSE and reloaded replies share the ordered turn trace, with only final text in content', async (context) => {
+  const { start } = await fixture(context)
+  const settle = deferred<void>()
+  const thought = `开头${'完整思考'.repeat(650)}结尾`
+  const daemon = await start((request) => Effect.promise(async () => {
+    if (request.context.message.content === 'short') {
+      request.onDelta('simple reply', { id: 'only', kind: 'text', action: 'append' })
+      return 'simple reply'
+    }
+    const block = (id: string, kind: BrainBlockSignal['kind'], action: BrainBlockSignal['action']) => ({ id, kind, action })
+    request.onActivity?.({ block: block('think-1', 'thinking', 'start') })
+    request.onActivity?.({ block: block('think-1', 'thinking', 'append'), thinkingDelta: thought })
+    request.onActivity?.({ block: { ...block('think-1', 'thinking', 'end'), content: thought } })
+    request.onDelta('**Progress**', block('progress', 'text', 'append'))
+    request.onActivity?.({ block: block('progress', 'text', 'end') })
+    const step = { id: 'lookup', kind: 'tool', label: 'Look up item', status: 'running' } as const
+    request.onActivity?.({ step })
+    request.onActivity?.({ step: { ...step, status: 'done', durationMs: 42 } })
+    request.onActivity?.({ block: block('think-2', 'thinking', 'append'), thinkingDelta: 'Verify result' })
+    request.onActivity?.({ block: block('think-2', 'thinking', 'end') })
+    request.onDelta('Final answer', block('answer', 'text', 'append'))
+    request.onActivity?.({ block: { ...block('answer', 'text', 'end'), content: 'Final answer.' } })
+    await settle.promise
+    return '**Progress**Final answer.'
+  }))
+
+  const live = await daemon.events()
+  const source = await daemon.chat('long')
+  const received: BrainDelta[] = []
+  while (received.at(-1)?.block?.id !== 'answer' || received.at(-1)?.block?.action !== 'end') {
+    received.push(await live.untilDelta(({ messageId }) => messageId === source.message.id))
+  }
+  assert.equal(received.find(({ thinkingDelta }) => thinkingDelta)?.thinkingDelta, thought)
+  assert.deepEqual(received.flatMap(({ block, step }) => block?.action === 'end' ? [block.id] : step?.status === 'done' ? [step.id] : []),
+    ['think-1', 'progress', 'lookup', 'think-2', 'answer'])
+  settle.resolve()
+  const saved = await live.until(repliesTo(source.message.id))
+  const short = await daemon.chat('short')
+  const savedShort = await live.until(repliesTo(short.message.id))
+  live.close()
+
+  const snapshot = await daemon.json<Bootstrap>('/bootstrap', 200)
+  const reply = snapshot.messages.find(({ id }) => id === saved.entityId)!
+  assert.equal(reply.content, 'Final answer.')
+  const trace = reply.refs.find(Schema.is(TurnTraceRef))
+  assert.ok(trace)
+  assert.equal(trace.finalTextId, 'answer')
+  assert.deepEqual(trace.blocks.map((block) => [block.kind, block.status, block.kind === 'tool' ? block.label : block.text]), [
+    ['thinking', 'done', thought], ['text', 'done', '**Progress**'], ['tool', 'done', 'Look up item'],
+    ['thinking', 'done', 'Verify result'], ['text', 'done', ''],
+  ])
+  assert.equal(trace.blocks[2]?.kind === 'tool' && trace.blocks[2].durationMs, 42)
+  const plain = snapshot.messages.find(({ id }) => id === savedShort.entityId)!
+  assert.equal(plain.content, 'simple reply')
+  assert.equal(plain.refs.find(Schema.is(TurnTraceRef)), undefined)
+})
+
+test('trace durations use starts, close interrupted blocks, and keep the final slot under the storage cap', () => {
+  const trace = makeTurnTrace()
+  const thinking = (id: string, action: BrainBlockSignal['action'], at: number) => ({ id, action, at, kind: 'thinking' as const })
+  trace.record({ text: '', block: thinking('one', 'start', 100) }, 100)
+  trace.record({ text: '', thinkingDelta: 'first', block: thinking('one', 'append', 250) }, 250)
+  trace.record({ text: '', block: thinking('one', 'end', 1_300) }, 1_300)
+  const step = { id: 'compact', kind: 'compaction', label: 'Compact', status: 'running' } as const
+  trace.record({ text: '', step }, 1_400)
+  trace.record({ text: '', step: { ...step, status: 'done' } }, 1_450)
+  trace.record({ text: '', thinkingDelta: 'second', block: thinking('two', 'append', 1_500) }, 1_500)
+  const aborted = trace.finish(2_100, '', 'abort')
+  assert.equal(aborted.content, '')
+  assert.deepEqual(aborted.ref?.blocks, [
+    { id: 'one', kind: 'thinking', text: 'first', startedAt: 100, endedAt: 1_300, durationMs: 1_200, status: 'done' },
+    { ...step, kind: 'tool', stepKind: 'compaction', status: 'done', durationMs: 50 },
+    { id: 'two', kind: 'thinking', text: 'second', startedAt: 1_500, endedAt: 2_100, durationMs: 600, status: 'done' },
+  ])
+
+  const long = '段落😀\\"'.repeat(20_000)
+  const bounded = makeTurnTrace()
+  bounded.record({ text: long, block: { id: 'final', kind: 'text', action: 'append', at: 1 } }, 1)
+  for (let index = 0; index < 85; index += 1) {
+    bounded.record({ text: '', step: { id: `${index}`, kind: 'tool', label: 'Lookup', status: 'done' } }, 2)
+  }
+  const many = bounded.finish(3, '', 'reply').ref
+  assert.ok(many?.truncated)
+  assert.equal(many.blocks.length, 80)
+  assert.equal(many.blocks[0]?.id, 'final')
+  assert.equal(many.blocks.at(-1)?.id, '84')
+  for (let index = 0; index < 8; index += 1) {
+    bounded.record({ text: '', thinkingDelta: long, block: thinking(`long-${index}`, 'append', 3) }, 3)
+  }
+  const result = bounded.finish(4, '', 'reply')
+  assert.equal(result.content, long)
+  assert.ok(result.ref?.truncated)
+  assert.ok(Buffer.byteLength(JSON.stringify(result.ref)) <= 64 * 1024)
+  assert.ok(result.ref.blocks.length <= 80)
+  assert.deepEqual(result.ref.blocks[0], { id: 'final', kind: 'text', status: 'done', text: '' })
+  const last = result.ref.blocks.at(-1)
+  assert.ok(last?.kind === 'thinking' && Buffer.byteLength(last.text) <= 16 * 1024)
+  assert.match(last.text, /已截断/)
+
+  const oversizedId = makeTurnTrace()
+  oversizedId.record({ text: '', step: { ...step, status: 'done' } }, 1)
+  oversizedId.record({ text: 'Still intact', block: { id: long, kind: 'text', action: 'append', at: 2 } }, 2)
+  const safe = oversizedId.finish(3, '', 'reply')
+  assert.equal(safe.content, 'Still intact')
+  assert.equal(safe.ref?.finalTextId, undefined)
+  assert.ok(safe.ref?.truncated && Buffer.byteLength(JSON.stringify(safe.ref)) <= 64 * 1024)
+})
+
+test('trace truncation retains a contiguous suffix without joining tools across an oversized block', () => {
+  const trace = makeTurnTrace()
+  const tool = (id: string) => trace.record({ text: '', step: { id, kind: 'tool', label: 'Lookup', status: 'done' } }, 2)
+  // JSON escaping makes two of these blocks exceed the total storage budget.
+  const quotes = '"'.repeat(16 * 1024)
+  const thought = (id: string) => trace.record({
+    text: '', thinkingDelta: quotes, block: { id, kind: 'thinking', action: 'append', at: 2 },
+  }, 2)
+  trace.record({ text: 'Final answer', block: { id: 'final', kind: 'text', action: 'append', at: 1 } }, 1)
+  tool('old-tool')
+  thought('oversized-separator')
+  tool('new-tool')
+  thought('latest-thought')
+  const saved = trace.finish(3, '', 'reply')
+  assert.equal(saved.content, 'Final answer')
+  assert.equal(saved.ref?.finalTextId, 'final')
+  assert.ok(saved.ref?.truncated)
+  assert.deepEqual(saved.ref.blocks.map(({ id }) => id), ['final', 'new-tool', 'latest-thought'])
+})
+
+test('empty and whitespace-only thinking do not create a stored trace for a plain reply', () => {
+  const trace = makeTurnTrace()
+  trace.record({
+    text: '', block: { id: 'empty', kind: 'thinking', action: 'end', content: '', at: 1 },
+  }, 1)
+  trace.record({
+    text: '', thinkingDelta: ' \t\n', block: { id: 'spaces', kind: 'thinking', action: 'append', at: 2 },
+  }, 2)
+  trace.record({ text: 'Final answer', block: { id: 'final', kind: 'text', action: 'append', at: 3 } }, 3)
+  const saved = trace.finish(4, '', 'reply')
+  assert.equal(saved.content, 'Final answer')
+  assert.equal(saved.ref, undefined)
+})
+
+test('only the tool that committed the proposal is marked done before its SDK end event', () => {
+  const trace = makeTurnTrace()
+  trace.record({ text: '', step: { id: 'other', kind: 'tool', toolName: 'lookup', label: 'Lookup', status: 'running' } }, 100)
+  trace.record({ text: '', step: { id: 'proposal', kind: 'tool', toolName: 'propose', label: 'Propose', status: 'running' } }, 200)
+  const committed = trace.finish(350, 'Approval', 'proposal', 'propose')
+  assert.deepEqual(committed.ref?.blocks.map(({ id, status }) => [id, status]), [['other', 'error'], ['proposal', 'done']])
+  const fallback = trace.finish(350, 'Side chat created', 'proposal')
+  assert.deepEqual(fallback.ref?.blocks.map(({ id, status }) => [id, status]), [['other', 'error'], ['proposal', 'error']])
 })

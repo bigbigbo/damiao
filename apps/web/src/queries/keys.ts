@@ -2,10 +2,12 @@ import type {
   AssetKind,
   AssetScope,
   Bootstrap,
+  BrainActivityStep,
   EffectiveBrainModel,
   EventSeq,
   LastSeen,
   ThreadId,
+  TurnBlock,
 } from '@damiao/contracts'
 
 export interface WorkspaceMetaSnapshot {
@@ -17,14 +19,7 @@ export interface WorkspaceMetaSnapshot {
   readonly activeBrainMessages?: readonly string[]
 }
 
-export interface StreamingActivityStep {
-  readonly id: string
-  readonly kind: 'tool' | 'steer' | 'compaction'
-  readonly toolName?: string
-  readonly label: string
-  readonly status: 'running' | 'done' | 'error'
-  readonly durationMs?: number
-}
+export type StreamingActivityStep = BrainActivityStep
 
 export interface StreamingDraft {
   readonly id: string
@@ -33,6 +28,9 @@ export interface StreamingDraft {
   readonly thinking?: string
   readonly phase?: 'thinking' | 'tool' | 'replying' | 'compacting'
   readonly steps?: ReadonlyArray<StreamingActivityStep>
+  readonly blocks?: readonly TurnBlock[]
+  readonly finalTextId?: string
+  readonly settledBy?: string
   readonly updatedAt: string
 }
 
@@ -61,6 +59,7 @@ export const queryKeys = {
   conversationSearch: ['conversationSearch'] as const,
   decisions: ['decisions'] as const,
   streaming: ['streaming'] as const,
+  settledBrainTurns: ['settledBrainTurns'] as const,
   miniAppUi: (appId: string) => ['miniAppUi', appId] as const,
   miniAppUpdates: ['miniAppUpdates'] as const,
   readReceipts: ['readReceipts'] as const,

@@ -69,7 +69,7 @@ import {
   upsertReadReceipts,
   upsertThread,
 } from './sync.js'
-import { removeStreamingDraft } from './activityProjection.js'
+import { reconcileStreamingDrafts } from './client.js'
 import { EMPTY_READ_RECEIPTS, flattenTimelinePages, projectBookmarks, projectThreadRefetch, selectConversationPages } from './conversationProjection.js'
 import { projectOpenThreadSnapshot } from './threadProjection.js'
 
@@ -436,6 +436,7 @@ export function useTimelineMessages(api: ApiClient, enabled: boolean) {
   const queryClient = useQueryClient()
   const query = useInfiniteQuery({
     queryKey: queryKeys.timeline,
+    meta: reconcileStreamingDrafts,
     initialPageParam: undefined as EventSeq | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const page = await Effect.runPromise(api.getMessages({ limit: 50, before: pageParam }, signal))
@@ -478,6 +479,7 @@ export function useThreadMessages(api: ApiClient, threadId: ThreadId | null) {
   const queryClient = useQueryClient()
   const query = useInfiniteQuery({
     queryKey: threadId ? queryKeys.thread(threadId) : ['thread', 'idle'],
+    meta: reconcileStreamingDrafts,
     initialPageParam: undefined as EventSeq | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const page = await Effect.runPromise(api.getThread(threadId!, { limit: 50, before: pageParam }, signal))
@@ -780,7 +782,6 @@ export function useAbortBrain(api: ApiClient) {
               }
             : prev,
         )
-        queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) => removeStreamingDraft(prev, messageId))
       }
     },
   })

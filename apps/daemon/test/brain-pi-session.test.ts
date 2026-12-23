@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
 import {
-  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, defaultAssistantName,
+  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, defaultAssistantName,
   type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Schema } from 'effect'
@@ -728,8 +728,12 @@ test('PiInference runs the configured model in the persistent session, streaming
   const stepLabel = '调用连接器工具: Gmail · work'
   let stalled: ServerResponse | undefined
   const { provider, requests } = await loopbackModel(context, root, [
-    toolCallReply(toolName, { query: 'documented value' }),
     (send, response) => {
+      send({ role: 'assistant', reasoning_content: '先做查询' })
+      toolCallReply(toolName, { query: 'documented value' }, '先查原始记录。')(send, response)
+    },
+    (send, response) => {
+      send({ role: 'assistant', reasoning_content: '核对查询结果' })
       send({ role: 'assistant', content: '查到了：' })
       send({ content: '42。' })
       send({}, 'stop')
@@ -750,6 +754,7 @@ test('PiInference runs the configured model in the persistent session, streaming
   const deltas: string[] = []
   const steps: BrainActivityStep[] = []
   const phases = new Set<string>()
+  const lifecycle: [kind: string, id: string, action: string, content: string | undefined][] = []
   let controls: ActiveBrainSessionControls | undefined
   let released = 0
   const lookups: unknown[] = []
@@ -762,10 +767,17 @@ test('PiInference runs the configured model in the persistent session, streaming
         return { value: 42 }
       },
     }],
-    onDelta: (text) => { deltas.push(text) },
-    onActivity({ phase, step }) {
+    onDelta: (text, block) => {
+      deltas.push(text)
+      if (block) lifecycle.push([block.kind, block.id, block.action, text])
+    },
+    onActivity({ phase, step, block, thinkingDelta }) {
       if (phase) phases.add(phase)
-      if (step) steps.push(step)
+      if (step) {
+        steps.push(step)
+        lifecycle.push(['tool', step.id, step.status, undefined])
+      }
+      if (block) lifecycle.push([block.kind, block.id, block.action, block.content ?? thinkingDelta])
     },
     onSessionReady(ready) {
       controls = ready
@@ -774,7 +786,17 @@ test('PiInference runs the configured model in the persistent session, streaming
   })
 
   assert.equal(await infer(request('文档里的数值是多少？', 1)), '查到了：42。')
-  assert.equal(deltas.join(''), '查到了：42。')
+  assert.equal(deltas.join(''), '先查原始记录。查到了：42。')
+  assert.deepEqual(lifecycle.filter(([, , action]) => action !== 'start' && action !== 'append').map(([kind, , action, content]) => [kind, action, content]), [
+    ['thinking', 'end', '先做查询'], ['text', 'end', '先查原始记录。'],
+    ['tool', 'running', undefined], ['tool', 'done', undefined],
+    ['thinking', 'end', '核对查询结果'], ['text', 'end', '查到了：42。'],
+  ])
+  for (const kind of ['thinking', 'text']) {
+    const starts = lifecycle.filter(([part, , action]) => part === kind && action === 'start').map(([, id]) => id)
+    assert.equal(new Set(starts).size, 2, 'The same contentIndex in different assistant messages must not merge')
+    assert.deepEqual(lifecycle.filter(([part, , action]) => part === kind && action === 'end').map(([, id]) => id), starts)
+  }
   assert.deepEqual(lookups, [{ query: 'documented value' }])
   assert.deepEqual(steps.map(({ kind, toolName, label, status }) => [kind, toolName, label, status]), [
     ['tool', toolName, stepLabel, 'running'], ['tool', toolName, stepLabel, 'done'],
@@ -1236,6 +1258,9 @@ test('a persisted Pi turn keeps a real Mini-App proposal and a created side chat
   const proposedSnapshot = await settled(({ messages }) => messages.at(-1)?.content === proposal || requests.length > 1)
   assert.equal(requests.length, 1, wireText(1, 'tool').join('\n'))
   assert.equal(proposedSnapshot.messages.at(-1)?.content, proposal)
+  const trace = proposedSnapshot.messages.at(-1)?.refs.find(Schema.is(TurnTraceRef))
+  const step = trace?.blocks.find((block) => block.kind === 'tool' && block.toolName === 'propose_mini_app')
+  assert.equal(step?.status, 'done', 'Committing an approval is a successful tool outcome, even before Pi sends tool_execution_end')
   const proposed = reopenMainSession(stateDir)
   assert.equal(proposed.getEntries().some((entry) => entry.type === 'custom' && entry.customType === 'damiao-turn-rollback'), false)
   assert.ok(proposed.buildSessionContext().messages.some((entry) => entry.role === 'assistant'

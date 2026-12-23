@@ -1,5 +1,5 @@
-import type { AgentEvent, Bootstrap, Message } from '@damiao/contracts'
-import type { parseEventSummary } from '../services/payloads.js'
+import { projectTurnBlocks, type AgentEvent, type Bootstrap, type Message, type TurnBlock } from '@damiao/contracts'
+import { extractMessageMeta, type parseEventSummary } from '../services/payloads.js'
 import type { BrainDeltaFrame } from '../services/sse.js'
 import type { StreamingDraft, WorkspaceMetaSnapshot } from './keys.js'
 
@@ -51,34 +51,68 @@ export function removeStreamingDraft(prev: Record<string, StreamingDraft> | unde
 }
 
 export function hasDeltaPayload(delta: BrainDeltaFrame) {
-  return Boolean(delta.text) || Boolean(delta.thinkingDelta) || delta.phase !== undefined || delta.step !== undefined
+  return Boolean(delta.text) || Boolean(delta.thinkingDelta) || delta.phase !== undefined || delta.step !== undefined || delta.block !== undefined
 }
 
 export function projectBrainDelta(prev: Record<string, StreamingDraft>, delta: BrainDeltaFrame, updatedAt: string) {
   if (!hasDeltaPayload(delta)) return prev
   const current = prev[delta.messageId]
+  if (current?.settledBy) return prev
   const content = `${current?.content ?? ''}${delta.text}`
   const thinking = (delta.thinkingDelta
     ? `${current?.thinking ?? ''}${delta.thinkingDelta}`
     : current?.thinking
-  )?.slice(-1_600)
+  )
   const phase = delta.phase ?? current?.phase
   let steps = current?.steps
   if (delta.step) {
     const step = delta.step
     const existing = [...(steps ?? [])]
-    const index = existing.findIndex(({ id }) => id === step.id)
+    const index = existing.findIndex(({ id, kind }) => id === step.id && kind === step.kind)
     if (index >= 0) existing[index] = step
     else existing.push(step)
     steps = existing.slice(-40)
   }
+  const blocks = projectTurnBlocks(current?.blocks ?? [], delta, Date.parse(updatedAt) || 0)
+  const finalTextId = delta.block?.kind === 'text' && delta.block.action === 'end' && delta.block.final
+    ? delta.block.id : current?.finalTextId
   return {
     ...prev,
     [delta.messageId]: {
-      id: delta.messageId, threadId: delta.threadId, content, updatedAt,
+      id: delta.messageId, threadId: delta.threadId, content, blocks, updatedAt,
       ...(thinking !== undefined ? { thinking } : {}),
       ...(phase !== undefined ? { phase } : {}),
       ...(steps !== undefined ? { steps } : {}),
+      ...(finalTextId !== undefined ? { finalTextId } : {}),
     },
   }
+}
+
+type ToolBlock = Extract<TurnBlock, { kind: 'tool' }>
+type TurnRow = Exclude<TurnBlock, ToolBlock> | { kind: 'tools'; id: string; tools: ToolBlock[] }
+
+export function groupTurnBlocks(blocks: readonly TurnBlock[]): TurnRow[] {
+  const rows: TurnRow[] = []
+  for (const block of blocks) {
+    if (block.kind === 'tool') {
+      const last = rows.at(-1)
+      if (last?.kind === 'tools') last.tools.push(block)
+      else rows.push({ kind: 'tools', id: `${block.stepKind}:${block.id}`, tools: [block] })
+    } else {
+      rows.push(block)
+    }
+  }
+  return rows
+}
+
+export function draftsWithoutReplies(drafts: readonly StreamingDraft[], messages: readonly Message[]) {
+  if (!drafts.length) return drafts
+  const delivered = new Set<string>()
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue
+    delivered.add(message.id)
+    const source = extractMessageMeta(message).replyToMessageId
+    if (source) delivered.add(source)
+  }
+  return drafts.filter((draft) => !delivered.has(draft.id) && (!draft.settledBy || !delivered.has(draft.settledBy)))
 }

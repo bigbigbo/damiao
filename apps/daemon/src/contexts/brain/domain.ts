@@ -1,6 +1,6 @@
 import {
   type AIConversationSearchResult, type ConversationSearchInput,
-  type AssistantSoul, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
+  type AssistantSoul, type BrainBlockUpdate, type BrainDelta, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
 import type { ProactiveAgentBridge } from '../proactive/agent.js'
@@ -29,25 +29,9 @@ export type BrainResult =
   | { status: 'answered'; messageId: MessageId }
   | { status: 'acknowledged'; messageId: MessageId }
 
-export type BrainActivityPhase = 'thinking' | 'tool' | 'replying' | 'compacting'
-
-export interface BrainActivityStep {
-  readonly id: string
-  readonly kind: 'tool' | 'steer' | 'compaction'
-  readonly toolName?: string
-  readonly label: string
-  readonly status: 'running' | 'done' | 'error'
-  readonly durationMs?: number
-}
-
-export interface BrainDelta {
-  readonly messageId: MessageId
-  readonly threadId: ThreadId | null
-  readonly text: string
-  readonly thinkingDelta?: string
-  readonly phase?: BrainActivityPhase
-  readonly step?: BrainActivityStep
-}
+export type { BrainActivityStep, BrainDelta } from '@damiao/contracts'
+export type BrainActivityPhase = NonNullable<BrainDelta['phase']>
+export type BrainBlockSignal = Omit<BrainBlockUpdate, 'at'>
 
 export interface ActiveBrainSessionControls {
   steer(text: string): Promise<boolean>
@@ -70,6 +54,7 @@ export interface BrainTool {
 export interface BrainMiniAppGate {
   proposeDecision(input: {
     readonly kind: 'external_write' | 'app_enable'
+    readonly toolName: string
     readonly content: string
     readonly details: { readonly [key: string]: JsonValue }
   }): Promise<PendingDecision>
@@ -107,12 +92,10 @@ export interface InferenceRequest {
   instructions: string
   context: TurnContext
   tools: readonly BrainTool[]
-  onDelta(text: string): void
+  onDelta(text: string, block?: BrainBlockSignal): void
   onActivity?(activity: {
-    readonly thinkingDelta?: string
-    readonly phase?: BrainActivityPhase
-    readonly step?: BrainActivityStep
-  }): void
+    readonly block?: BrainBlockSignal
+  } & Pick<BrainDelta, 'thinkingDelta' | 'phase' | 'step'>): void
   onSessionReady?(controls: ActiveBrainSessionControls): () => void
   /** A tool already committed an outcome the caller will surface even if inference fails. */
   hasCommittedToolOutcome?(): boolean

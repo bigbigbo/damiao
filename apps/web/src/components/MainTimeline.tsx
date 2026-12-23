@@ -14,14 +14,16 @@ import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
+import { draftsWithoutReplies } from '../queries/activityProjection.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta } from '../services/payloads.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls, type ConversationHistory } from './ConversationHistoryControls.js'
+import { ConversationTurn, turnDraftKey, turnMessageKey } from './ConversationTurn.js'
 import { DecisionCard } from './DecisionCard.js'
-import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import type { MessageItemProps } from './MessageItem.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
 import { Button } from './ui/button.js'
@@ -94,6 +96,7 @@ export function MainTimeline({
   const shareId = useRef(0)
   const [share, setShare] = useState<ShareCardSelection | null>(null)
   const session = useResolvedComposerSession(composerSession)
+  const visibleDrafts = draftsWithoutReplies(streamingDrafts, messages)
   const {
     scrollRef,
     contentRef,
@@ -105,7 +108,7 @@ export function MainTimeline({
   } = useTimelineScroll({
     laneKey: 'main',
     messages,
-    streamingCount: streamingDrafts.length,
+    streamingCount: visibleDrafts.length,
     browsingHistory: Boolean(history),
     anchorId: history?.anchorId,
     jumpVersion,
@@ -119,7 +122,7 @@ export function MainTimeline({
     const linkedDecision = meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined
     const linkedThreadId = meta.linkedThreadId ?? linkedDecision?.threadId ?? undefined
     if (linkedDecision) attachedDecisionIds.add(linkedDecision.id)
-    return { message, linkedThreadId, linkedDecision }
+    return { message, linkedThreadId, linkedDecision, key: turnMessageKey(message, meta.replyToMessageId) }
   })
 
   const standaloneMainDecisions = pendingDecisions.filter((decision) => !attachedDecisionIds.has(decision.id))
@@ -165,39 +168,28 @@ export function MainTimeline({
             </div>
           ) : null}
 
-          {renderedRows.map(({ message, linkedThreadId, linkedDecision }) => (
-            <MessageItem
-              key={message.id}
-              message={message}
-              assistantName={assistantName}
-              readReceipt={readReceipts[message.id]}
-              brainFailure={brainFailures[message.id]}
-              linkedThreadId={linkedThreadId}
-              linkedThreadTitle={linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined}
-              linkedDecision={linkedDecision}
-              assets={assetsByReply.get(message.id)}
-              assetApi={assetApi}
-              bookmarks={bookmarks}
-              onOpenAsset={onOpenAsset}
-              onOpenThreadById={onOpenThreadById}
-              onReply={history ? undefined : (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote })}
-              onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
-              onAnswerDecision={onAnswerDecision}
-              onLoadAppPreview={onLoadAppPreview}
-            />
-          ))}
-
-          {streamingDrafts.length > 0 ? (
-            streamingDrafts.map((draft) => (
-              <BrainStreamingCard
-                key={draft.id}
-                assistantName={assistantName}
-                draft={draft}
-                isStopping={isStoppingBrain}
-                onStop={onStopBrain}
-              />
-            ))
-          ) : isBrainRunning ? (
+          {[
+            ...renderedRows.map(({ message, linkedThreadId, linkedDecision, key }) => (
+              <ConversationTurn key={key} messageItem={{
+                message, assistantName,
+                readReceipt: readReceipts[message.id],
+                brainFailure: brainFailures[message.id],
+                linkedThreadId,
+                linkedThreadTitle: linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined,
+                linkedDecision,
+                assets: assetsByReply.get(message.id),
+                assetApi, bookmarks, onOpenAsset, onOpenThreadById,
+                onReply: history ? undefined : (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }),
+                onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) }),
+                onAnswerDecision, onLoadAppPreview,
+              }} />
+            )),
+            ...visibleDrafts.map((draft) => (
+              <ConversationTurn key={turnDraftKey(draft.id)}
+                streamingCard={{ assistantName, draft, isStopping: isStoppingBrain, onStop: onStopBrain }} />
+            )),
+          ]}
+          {!visibleDrafts.length && isBrainRunning ? (
             <BrainStreamingCard
               assistantName={assistantName}
               isStopping={isStoppingBrain}

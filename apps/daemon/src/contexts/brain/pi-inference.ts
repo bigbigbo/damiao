@@ -6,6 +6,7 @@ import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
 import { BrainModelConfigStore } from './model-config.js'
 import { describePiToolStep } from './pi-activity.js'
 import { outputCapEnforceable } from './pi-guards.js'
+import { trackPiMessageBlocks } from './pi-message-blocks.js'
 import { openPiSession } from './pi-session.js'
 import { watchSessionUsage } from './pi-usage.js'
 import { buildUserPrompt } from './standing-context.js'
@@ -87,7 +88,12 @@ export const PiInference = Layer.succeed(BrainInference, {
         let hasStreamedText = false
         let lastAssistant: Extract<(typeof session.messages)[number], { role: 'assistant' }> | undefined
         let text = ''
-        const toolLabels = new Map<string, string>()
+        let lastNonemptyText = ''
+        let compactionNumber = 0
+        let activeCompaction: string | undefined
+        let toolNumber = 0
+        const blocks = trackPiMessageBlocks(request)
+        const toolRuns = new Map<string, { id: string; label: string }>()
         const toolStepLabels = new Map(request.tools.map(({ name, stepLabel }) => [name, stepLabel]))
 
         const cleanupControls = request.onSessionReady?.({
@@ -104,9 +110,15 @@ export const PiInference = Layer.succeed(BrainInference, {
         })
 
         const unsubscribe = session.subscribe((event) => {
+          if (event.type === 'message_start' && event.message.role === 'assistant') {
+            blocks.startMessage()
+            return
+          }
           if (event.type === 'message_end' && event.message.role === 'assistant') {
             lastAssistant = event.message
             text = event.message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('').trim()
+            if (text) lastNonemptyText = text
+            blocks.endMessage(event.message)
             return
           }
           if (event.type === 'agent_start' || event.type === 'turn_start') {
@@ -115,12 +127,8 @@ export const PiInference = Layer.succeed(BrainInference, {
           }
           if (event.type === 'message_update') {
             const msgEvt = event.assistantMessageEvent
-            if (msgEvt.type === 'thinking_start') {
-              request.onActivity?.({ phase: 'thinking' })
-            } else if (msgEvt.type === 'thinking_delta') {
-              request.onActivity?.({ phase: 'thinking', thinkingDelta: msgEvt.delta })
-            } else if (msgEvt.type === 'text_delta') {
-              request.onDelta(msgEvt.delta)
+            blocks.update(msgEvt)
+            if (msgEvt.type === 'text_delta') {
               if (msgEvt.delta.trim()) hasStreamedText = true
               outputBytes += Buffer.byteLength(msgEvt.delta)
               if (request.maxOutputTokens !== undefined && outputBytes > request.maxOutputTokens && !outputCapped) {
@@ -132,20 +140,23 @@ export const PiInference = Layer.succeed(BrainInference, {
           }
           if (event.type === 'tool_execution_start') {
             const label = toolStepLabels.get(event.toolName) ?? describePiToolStep(event.toolName, event.args)
-            toolLabels.set(event.toolCallId, label)
+            const id = `pi-tool-${++toolNumber}`
+            toolRuns.set(event.toolCallId, { id, label })
             request.onActivity?.({
               phase: 'tool',
-              step: { id: event.toolCallId, kind: 'tool', toolName: event.toolName, label, status: 'running' },
+              step: { id, kind: 'tool', toolName: event.toolName, label, status: 'running' },
             })
             return
           }
           if (event.type === 'tool_execution_end') {
             completedToolCalls += 1
-            const label = toolLabels.get(event.toolCallId) ?? toolStepLabels.get(event.toolName) ?? describePiToolStep(event.toolName, undefined)
+            const run = toolRuns.get(event.toolCallId)
+            const label = run?.label ?? toolStepLabels.get(event.toolName) ?? describePiToolStep(event.toolName, undefined)
+            toolRuns.delete(event.toolCallId)
             request.onActivity?.({
               phase: 'thinking',
               step: {
-                id: event.toolCallId,
+                id: run?.id ?? `pi-tool-${++toolNumber}`,
                 kind: 'tool',
                 toolName: event.toolName,
                 label,
@@ -167,19 +178,22 @@ export const PiInference = Layer.succeed(BrainInference, {
             return
           }
           if (event.type === 'compaction_start') {
+            activeCompaction = `compaction-${++compactionNumber}`
             request.onActivity?.({
               phase: 'compacting',
-              step: { id: 'compaction', kind: 'compaction', label: '正在压缩长对话上下文...', status: 'running' },
+              step: { id: activeCompaction, kind: 'compaction', label: '正在压缩长对话上下文...', status: 'running' },
             })
             return
           }
           if (event.type === 'compaction_end') {
+            const id = activeCompaction ?? `compaction-${++compactionNumber}`
+            activeCompaction = undefined
             const noOp = event.reason === 'manual' && isCompactionNoop(event.errorMessage?.replace(/^Compaction failed: /, '') ?? '')
-            const failed = Boolean(event.errorMessage) && !noOp
+            const failed = event.aborted || (Boolean(event.errorMessage) && !noOp)
             request.onActivity?.({
               phase: 'thinking',
               step: {
-                id: 'compaction',
+                id,
                 kind: 'compaction',
                 label: noOp ? '已跳过上下文压缩' : failed ? '上下文压缩失败' : '上下文压缩完成',
                 status: failed ? 'error' : 'done',
@@ -234,8 +248,9 @@ export const PiInference = Layer.succeed(BrainInference, {
               message: lastAssistant.errorMessage ? `Model error: ${lastAssistant.errorMessage}` : 'Model inference failed.',
             })
           }
-          if (!text) throw new InferenceError({ message: 'Inference returned an empty response.' })
-          return text
+          const reply = text || (request.onActivity ? lastNonemptyText : '')
+          if (!reply) throw new InferenceError({ message: 'Inference returned an empty response.' })
+          return reply
         } catch (error) {
           const keptPartialReply = manualAbortRequested && hasStreamedText && !outputCapped && !usageWatch.exhausted()
           const keepBranch = signal.aborted || session.endedWithDecision() || keptPartialReply || request.hasCommittedToolOutcome?.()
