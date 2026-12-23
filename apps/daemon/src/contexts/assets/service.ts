@@ -125,7 +125,7 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
   const fence = agentHomeFence(agentHome)
   const commit = <A>(write: () => A) => fence ? fence.commit(write) : write()
   commit(() => ensureAssetDirs(rootDir))
-  const manifest = new AssetManifest(join(rootDir, MANIFEST_FILE))
+  const manifest = commit(() => new AssetManifest(join(rootDir, MANIFEST_FILE)))
   const index = commit(() => new AssetIndex(options.sqliteInMemory ? ':memory:' : join(agentHome, INDEX_DB_FILE)))
   const reveal = options.reveal ?? revealWithFinder
   let cleanupTimer: ReturnType<typeof setInterval> | undefined

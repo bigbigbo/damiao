@@ -16,6 +16,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx src/edge/main.ts",
+    "pair": "tsx src/edge/pair-cli.ts",
     "test": "node --import tsx --test",
     "typecheck": "tsc --noEmit",
     "verify": "node --import tsx --test --test-concurrency=3 test/*.test.ts",

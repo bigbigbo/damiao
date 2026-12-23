@@ -29,6 +29,7 @@ import { Conversation } from '../src/contexts/conversation/domain.js'
 import { atomicSymlink } from '../src/contexts/mini-app/app-storage.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { CommandError, CommandRunner, type CommandRequest } from '../src/platform/command-runner.js'
+import { AgentHomeLock } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { EventPubSub } from '../src/platform/event-pubsub.js'
 import { PluginHost } from '../src/platform/plugin-host.js'
@@ -1277,6 +1278,7 @@ test('R5.2: late github.read host_result after worker timeout returns 504 withou
 
     const gateLayer = makeMiniAppLayer({ requestTimeoutMs: 250 }).pipe(
       Layer.provide(Layer.mergeAll(
+        AgentHomeLock.forDirectory(Effect.succeed(gateDir)),
         Layer.succeed(DaemonConfig, { directory: gateDir, token: 'test-token' }),
         mockPlugins,
         mockConversation,

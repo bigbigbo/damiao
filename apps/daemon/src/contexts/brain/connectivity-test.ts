@@ -40,6 +40,7 @@ export function testModelConnectivity(
           if (!model) return 'not_found'
           if (!await runtime.checkAuth(provider, { signal })) return 'auth_missing'
           signal.throwIfAborted()
+          // Ignore the requested thinkingLevel; omit reasoning for the connectivity probe.
           const result = await runtime.completeSimple(model, {
             systemPrompt: modelConnectivityPrompt.render({}),
             messages: [{ role: 'user', content: 'ping', timestamp: start }],

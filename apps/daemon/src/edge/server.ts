@@ -31,9 +31,9 @@ import { SqliteStore } from '../platform/sqlite-store.js'
 import { createGateway } from './gateway.js'
 import { scaffoldAgentHomeLayout } from './agent-home.js'
 import { Pairing } from './pairing.js'
+import { defaultPort, hostname } from './local-address.js'
 
-export const hostname = '127.0.0.1'
-export const defaultPort = 17471
+export { defaultPort, hostname } from './local-address.js'
 
 export interface DaemonOptions {
   /** Without an inference layer the daemon serves storage and APIs only; user messages get no reply. */

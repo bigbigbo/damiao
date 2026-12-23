@@ -68,7 +68,7 @@ test('real preview injects a fresh no-store pair code into navigations, never in
     }).on('error', reject)
   })
   for (const path of ['/', '/focus']) {
-    const result = await open(path)
+    const result = await open(path, { Host: `localhost:${address.port}`, Origin: `http://LOCALHOST:${address.port}` })
     assert.equal(result.headers['cache-control'], 'no-store')
     assert.equal(result.headers['content-encoding'], 'gzip')
     assert.equal(result.headers['referrer-policy'], 'no-referrer')

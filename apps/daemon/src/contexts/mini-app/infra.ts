@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
 import { AgentHomeUnavailable, ConflictError, NotFoundError, ValidationError } from '@damiao/contracts'
 import { Effect, Layer, Option, Scope } from 'effect'
 import { CommandRunner } from '../../platform/command-runner.js'
@@ -6,7 +7,7 @@ import { DaemonConfig } from '../../platform/config.js'
 import { HerdrGateway } from '../../platform/herdr-gateway.js'
 import { PluginHost } from '../../platform/plugin-host.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
-import { withAgentHomeWriterScope } from '../../platform/agent-home-lock.js'
+import { AgentHomeLock, withAgentHomeWriterScope } from '../../platform/agent-home-lock.js'
 import { Conversation } from '../conversation/domain.js'
 import { makeAppCatalog } from './app-catalog.js'
 import { makeAppRefresh } from './app-refresh.js'
@@ -43,6 +44,7 @@ function wrapPromise<Value>(fn: () => Promise<Value>): Effect.Effect<Value, Mini
 export function makeMiniAppLayer(options: MiniAppHostOptions = {}) {
   return Layer.effect(MiniAppHost, withAgentHomeWriterScope(Effect.gen(function* () {
     const config = yield* DaemonConfig
+    const fence = yield* AgentHomeLock
     const plugins = yield* PluginHost
     const conversation = yield* Conversation
     const storeOpt = Option.getOrUndefined(yield* Effect.serviceOption(SqliteStore))
@@ -50,7 +52,8 @@ export function makeMiniAppLayer(options: MiniAppHostOptions = {}) {
 
     const appsRoot = join(config.directory, 'apps')
     const host = makeHostBridge(conversation, plugins)
-    const runtime = makeWorkerRuntime(plugins, host.proposeDecision, options)
+    const directory = yield* Effect.promise(() => realpath(config.directory))
+    const runtime = makeWorkerRuntime(plugins, host.proposeDecision, fence, directory, options)
     const dispatchEndpoint = makeEndpointDispatcher(config.directory, appsRoot, host, runtime, options.requestTimeoutMs)
     const refresh = makeAppRefresh(appsRoot, dispatchEndpoint, host.broadcastAppUpdated)
     const catalog = makeAppCatalog(appsRoot, host, runtime, refresh.refreshApp, options.publishVersionLink)

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { fork, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, readdir, rm, rmdir } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, rmdir, stat } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
+import { AgentHomeUnavailable } from '@damiao/contracts'
 import { Deferred, Effect, Layer } from 'effect'
 import { acquireAgentHomeLock, AgentHomeLock, withAgentHomeWriterScope } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
@@ -35,13 +37,70 @@ function message(child: ChildProcess, type: string): Promise<Record<string, unkn
   })
 }
 
-async function owner(directory: string) {
-  const child = fork(fileURLToPath(new URL('./fixtures/agent-home-owner.ts', import.meta.url)), [directory], {
+async function owner(directory: string, mode = 'sqlite') {
+  const child = fork(fileURLToPath(new URL('./fixtures/agent-home-owner.ts', import.meta.url)), [directory, mode], {
     execArgv: ['--import', 'tsx'],
   })
   try { await message(child, 'ready') } catch (error) { child.kill('SIGKILL'); throw error }
   return child
 }
+
+test('lock initialization rejects a busy sidecar and release is idempotent', async (context) => {
+  const directory = await home(context)
+  const lock = acquireAgentHomeLock(directory)
+  const blocker = new Database(join(directory, 'daemon-fence.db'))
+  try {
+    blocker.exec('BEGIN IMMEDIATE')
+    await assert.rejects(lock.initialize(async () => assert.fail('must not initialize')), AgentHomeUnavailable)
+  } finally {
+    blocker.close()
+    lock.release()
+    lock.release()
+  }
+  await assert.rejects(lock.initialize(async () => assert.fail('must remain closed')), AgentHomeUnavailable)
+})
+
+test('worker shutdown permanently closes spawn and request admission', { timeout: 10_000 }, async (context) => {
+  const directory = await home(context)
+  const child = await owner(directory, 'worker')
+  try {
+    const stopped = message(child, 'worker-shutdown')
+    child.send('worker-shutdown')
+    assert.deepEqual(await stopped, { type: 'worker-shutdown', spawned: false, sent: false, count: 0 })
+    await assert.rejects(stat(join(directory, 'apps', 'lease-fixture', 'data')), { code: 'ENOENT' })
+  } finally { await stopChild(child) }
+})
+
+test('a worker that outlives its paused daemon cannot publish data after takeover', { timeout: 20_000 }, async (context) => {
+  const directory = await home(context)
+  const child = await owner(directory, 'worker')
+  try {
+    const waiting = message(child, 'request_waiting')
+    child.send('worker-request')
+    assert.deepEqual(await waiting, { type: 'request_waiting', writable: false })
+    assert.ok(child.kill('SIGSTOP'))
+    await sleep(3200)
+    const successor = acquireAgentHomeLock(directory, { stale: 2000, update: 1000 })
+    try {
+      const data = join(directory, 'apps', 'lease-fixture', 'data')
+      const path = join(data, 'owned.json')
+      const attempted = message(child, 'storage_attempt')
+      const result = message(child, 'worker-result')
+      successor.commit(() => {
+        writeFileSync(path, '{"owner":"new"}')
+        writeFileSync(join(data, 'continue.json'), '{}')
+      })
+      // The worker is not suspended with its daemon; let it observe the gate and queue IPC.
+      await sleep(100)
+      assert.equal(await readFile(path, 'utf8'), '{"owner":"new"}')
+      assert.ok(child.kill('SIGCONT'))
+      await attempted
+      assert.deepEqual(await result, { type: 'worker-result', committed: false })
+      assert.equal(await readFile(path, 'utf8'), '{"owner":"new"}')
+      successor.assertOwner()
+    } finally { successor.release() }
+  } finally { await stopChild(child) }
+})
 
 async function stopChild(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return

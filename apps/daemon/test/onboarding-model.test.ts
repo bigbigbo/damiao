@@ -9,11 +9,11 @@ import { ValidationError } from '@damiao/contracts'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Deferred, Effect, Fiber, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
-import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from 'undici'
+import { EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { testModelConnectivity } from '../src/contexts/brain/connectivity-test.js'
 import { makeModelTransport } from '../src/contexts/brain/model-transport.js'
-import { makePiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
-import { validateAndEscapeLiteralSecret } from '../src/contexts/brain/secret-input-guard.js'
+import { makePiModelRuntime, PiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
+import { validateAndEscapeLiteralSecret, validatePromptText } from '../src/contexts/brain/secret-input-guard.js'
 import { acquireAgentHomeLock } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
@@ -88,8 +88,19 @@ test('literal secret guards reject commands and control characters and round tri
   } finally { await singleton.close(); lock.release(); await rm(directory, { recursive: true, force: true }) }
 })
 
-test('loopback transport and real Pi connectivity bypass the global proxy on IPv6', async (context) => {
+test('prompt text preserves literal text and permits empty input only when requested', () => {
+  assert.equal(validatePromptText('  ', true), '')
+  assert.equal(validatePromptText('', true), '')
+  assert.equal(validatePromptText('  示例 $VAR!  ', false), '示例 $VAR!')
+  for (const raw of [' !literal', '\ntext', 'text\r', 'text\t', 'text\x00', 'text\x7f', 'text\u2028']) {
+    assert.throws(() => validatePromptText(raw, true), ValidationError)
+  }
+  assert.throws(() => validatePromptText('  ', false), ValidationError)
+})
+
+test('all loopback hosts and real Pi connectivity bypass environment proxies', async (context) => {
   const requests: { body: unknown; auth?: string }[] = []
+  const backend4 = await localServer(context, (_req, res) => res.end('local-v4'))
   const backend = await localServer(context, async (req, res) => {
     if (req.url === '/probe') { res.end('local'); return }
     let raw = ''
@@ -102,20 +113,41 @@ test('loopback transport and real Pi connectivity bypass the global proxy on IPv
     res.end('data: [DONE]\n\n')
   }, '::1')
   let proxied = 0
-  const proxy = createServer()
-  proxy.on('connect', (_request, socket) => { proxied++; socket.destroy() })
+  const proxy = createServer((_request, response) => {
+    proxied++
+    response.writeHead(502).end()
+  })
   proxy.listen(0, '127.0.0.1')
   await once(proxy, 'listening')
   context.after(() => proxy.close())
   const address = proxy.address()
   assert.ok(address && typeof address !== 'string')
   const previous = getGlobalDispatcher()
-  const forcedProxy = new ProxyAgent(`http://127.0.0.1:${address.port}`)
+  const variables = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
+  const env = new Map(variables.map((key) => [key, process.env[key]]))
+  const proxyUrl = `http://127.0.0.1:${address.port}`
+  for (const key of variables) process.env[key] = proxyUrl
+  const forcedProxy = new EnvHttpProxyAgent({ noProxy: '' })
   setGlobalDispatcher(forcedProxy)
-  context.after(async () => { setGlobalDispatcher(previous); await forcedProxy.destroy() })
+  context.after(async () => {
+    setGlobalDispatcher(previous)
+    for (const [key, value] of env) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await forcedProxy.destroy()
+  })
+
+  // Verify the fixture would proxy an ordinary fetch, not just echo a local bypass.
+  const control = await fetch(`http://127.0.0.1:${backend4}/probe`, { signal: AbortSignal.timeout(2000) })
+  await control.text()
+  assert.equal(control.status, 502)
+  assert.equal(proxied, 1)
+  proxied = 0
 
   const transport = makeModelTransport(new AbortController().signal)
   try {
+    assert.equal(await (await transport.fetch(`http://127.0.0.1:${backend4}/probe`)).text(), 'local-v4')
     for (const host of ['[::1]', 'localhost']) {
       assert.equal(await (await transport.fetch(`http://${host}:${backend}/probe`)).text(), 'local')
     }
@@ -144,6 +176,19 @@ test('loopback transport and real Pi connectivity bypass the global proxy on IPv
   assert.equal(requests[0]?.auth, 'Bearer fixture-key')
   const body = requests[0]!.body as Record<string, unknown>
   assert.equal(body.max_tokens ?? body.max_completion_tokens, 16)
+
+  const singleton = await daemon.runtime.runPromise(PiModelRuntime)
+  const runtime = await singleton.getRuntime()
+  const physical = runtime.getPhysicalModel(provider, modelId)!
+  let guardCalls = 0
+  const result = await runtime.completeSimple(physical, {
+    messages: [{ role: 'user', content: 'ping', timestamp: 0 }],
+  }, {
+    maxTokens: 16, maxRetries: 0,
+    fetch: (url, init) => { guardCalls++; return singleton.fetch(url, init) },
+  })
+  assert.equal(result.stopReason, 'stop')
+  assert.equal(guardCalls, 1)
   assert.equal(proxied, 0)
 })
 

@@ -59,7 +59,7 @@ export function isLoopbackRequest(context: HttpContext): boolean {
   const site = context.req.header('sec-fetch-site')
   return Boolean(host && isLoopbackHostHeader(host) && isLoopbackPeer(env?.incoming?.socket.remoteAddress)
     && !Object.keys(context.req.header()).some(isForwardingHeader)
-    && (!origin || origin === `http://${host}`)
+    && (!origin || origin.toLowerCase() === `http://${host.toLowerCase()}`)
     && (!site || site === 'same-origin' || site === 'none'))
 }
 

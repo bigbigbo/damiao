@@ -498,6 +498,8 @@ export function createGateway(
   })
 
   const handleMiniAppProxy = async (context: Context) => {
+    const lock = options?.lock
+    lock?.assertOwner()
     const methodUpper = context.req.method.toUpperCase()
     const parsedMethod = await runtime.runPromiseExit(miniAppMethod(methodUpper))
     if (Exit.isFailure(parsedMethod)) {
@@ -538,7 +540,10 @@ export function createGateway(
         body,
         source: 'http',
       }))
-    }))
+    }), { signal: lock?.signal }).catch((error) => {
+      lock?.signal.throwIfAborted()
+      throw error
+    })
 
     if (outcome.kind === 'pending_decision') {
       return context.json({ status: 'pending_decision', decisionId: outcome.decisionId, kind: 'external_write' }, 202)

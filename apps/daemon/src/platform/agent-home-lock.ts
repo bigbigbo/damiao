@@ -130,7 +130,11 @@ export function acquireAgentHomeLock(directory: string, { stale = 15_000, update
     assertOwner,
     commit,
     async initialize(write) {
-      db.exec('BEGIN IMMEDIATE')
+      controller.signal.throwIfAborted()
+      try { db.exec('BEGIN IMMEDIATE') } catch (error) {
+        if ((error as { code?: string }).code === 'SQLITE_BUSY') throw unavailable()
+        throw error
+      }
       try {
         assertOwner()
         const result = await write()
@@ -141,9 +145,13 @@ export function acquireAgentHomeLock(directory: string, { stale = 15_000, update
       }
     },
     release() {
+      if (!db.open) return
       compromise()
       try { unlock?.() } catch { /* Never remove a successor's lock. */ }
-      if (descriptor !== undefined) fs.closeSync(descriptor)
+      if (descriptor !== undefined) {
+        fs.closeSync(descriptor)
+        descriptor = undefined
+      }
       db.close()
       for (const path of [home, resolve(directory)]) if (homes.get(path) === fence) homes.delete(path)
     },

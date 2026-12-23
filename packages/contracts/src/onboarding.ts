@@ -33,6 +33,7 @@ export type ProviderBaseUrl = typeof ProviderBaseUrl.Type
 export const BrainModelConnectivityInput = Schema.Struct({
   provider: NonBlank.check(Schema.isMaxLength(200)),
   modelId: NonBlank.check(Schema.isMaxLength(256)),
+  // Accepted from the model selection, but connectivity probes always omit reasoning.
   thinkingLevel: Schema.optionalKey(Schema.NullOr(ThinkingLevel)),
 })
 export type BrainModelConnectivityInput = typeof BrainModelConnectivityInput.Type

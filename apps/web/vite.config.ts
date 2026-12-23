@@ -111,7 +111,7 @@ function isLocalDocument({ method, headers, socket }: IncomingMessage, navigatio
     && !Object.keys(headers).some(isForwardingHeader)
     && (!site || site === "none" || site === "same-origin")
     && (!navigationOnly || ((!mode || mode === "navigate") && (!dest || dest === "document")))
-    && (!headers.origin || headers.origin === `http://${headers.host}`);
+    && (!headers.origin || headers.origin.toLowerCase() === `http://${headers.host?.toLowerCase()}`);
 }
 
 function readLocalHostToken(): string | undefined {

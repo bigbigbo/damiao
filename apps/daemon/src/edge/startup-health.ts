@@ -1,5 +1,7 @@
+import { join } from 'node:path'
 import { Effect } from 'effect'
 import { PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
+import { localPreview } from './local-address.js'
 import { Pairing } from './pairing.js'
 
 export function startupHealth(input: {
@@ -12,7 +14,6 @@ export function startupHealth(input: {
     const models = yield* PiModelRuntime
     const pairing = yield* Pairing
     const status = yield* Effect.tryPromise(() => models.resolveModel()).pipe(Effect.orElseSucceed(() => undefined))
-    const preview = 'http://127.0.0.1:5174'
     const lines = [
       `${input.name} listening on ${input.address} (Agent Home: ${input.directory})`,
       status
@@ -21,8 +22,12 @@ export function startupHealth(input: {
     ]
     if (input.terminal && status && !status.effectiveBrainModel.modelReady) {
       const code = yield* pairing.issue(true)
-      if (code) return [...lines, `Local preview (one-time, 5 minutes): ${preview}/#pair=${code.pairCode}`]
+      if (code) return [...lines, `Local preview (one-time, 5 minutes): ${localPreview}/#pair=${code.pairCode}`]
     }
-    return [...lines, `Local preview: ${preview} (automatic pairing on loopback)`]
+    lines.push(`Local preview: ${localPreview} (automatic pairing on loopback)`)
+    if (!input.terminal) {
+      lines.push(`Token file: ${join(input.directory, 'token')}`, 'Manual pairing (local terminal): pnpm --filter @damiao/daemon pair')
+    }
+    return lines
   })
 }

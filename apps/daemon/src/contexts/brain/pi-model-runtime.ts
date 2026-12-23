@@ -70,7 +70,7 @@ export async function makePiModelRuntime(
         const stream = runtime.streamSimple.bind(runtime)
         // Pi's AgentSession and completeSimple both enter this public method.
         runtime.streamSimple = (model, context, options) => stream(model, context, {
-          ...options, fetch: transport.fetch,
+          ...options, fetch: options?.fetch ?? transport.fetch,
           signal: options?.signal ? AbortSignal.any([options.signal, fence.signal]) : fence.signal,
         })
         return runtime
@@ -90,6 +90,8 @@ export async function makePiModelRuntime(
   }
   return {
     configStore, deviceId, getRuntime, agentDir, directory, signal: fence.signal,
+    // Request-specific guards can wrap the same direct transport instead of global fetch.
+    fetch: transport.fetch,
     async resolveModel(cwd = directory) {
       const runtime = await getRuntime()
       const [selection, available] = await Promise.all([configStore.getEffectiveModel(cwd), runtime.getAvailable(undefined, { signal: fence.signal })])
