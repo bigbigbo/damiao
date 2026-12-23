@@ -782,16 +782,20 @@ test('proactive settings save only edited preferences and normalize excluded sou
     return h.find<HTMLInputElement | HTMLSelectElement>('input,select', element)
   }
   const muted = input(/全局静音/) as HTMLInputElement
+  const engine = input(/粗筛引擎/) as HTMLSelectElement
   assert.equal(muted.checked, false)
+  assert.equal(engine.value, 'auto')
   assert.equal(h.button('保存主动偏好').disabled, true)
   await h.click(muted)
+  await h.type(engine, 'gemini')
   await h.type(input(/排除来源/), 'source-a, source-b，source-a, ')
   await h.click(h.button('保存主动偏好'))
   await h.settle()
   assert.deepEqual(b.calls.filter(({ method }) => method === 'PUT'), [
-    { path: '/v1/proactive/preferences', method: 'PUT', body: { muted: true, excludedSources: ['source-a', 'source-b'] } },
+    { path: '/v1/proactive/preferences', method: 'PUT', body: { muted: true, engine: 'gemini', excludedSources: ['source-a', 'source-b'] } },
   ])
   assert.equal(muted.checked, true)
+  assert.equal(engine.value, 'gemini')
   assert.equal(input(/排除来源/).value, 'source-a, source-b')
   assert.equal(h.button('保存主动偏好').disabled, true)
 })

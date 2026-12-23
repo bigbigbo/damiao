@@ -106,7 +106,8 @@ test('manual state is single-write, versioned and projected without a visible me
   await api(`/proactive/todos/${release.id}`, 200, 'PATCH', { version: faded.version, state: 'open' })
   await api(`/proactive/todos/${review.id}`, 200, 'PATCH', { version: review.version, state: 'done' })
   assert.equal((await state()).focus, null)
-  assert.match(await readFocus(), /## 已关闭[^\n]*\n\n- .*Review PR 2386：已完成/)
+  assert.doesNotMatch(await readFocus(), /## 已关闭|Review PR 2386/)
+  assert.equal((await state()).todos.find(({ id }) => id === review.id)?.state, 'done')
   const fact = await api<{ id: string; version: number; expiresAt: string }>('/proactive/facts', 200, 'POST', {
     factKey: 'release', summary: '发布时间提前', impact: 'global',
   })

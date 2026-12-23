@@ -11,6 +11,9 @@ import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { createMcpConnectorRegistration } from '../src/contexts/connectors/mcp-pool.js'
 import { readProgress } from '../src/contexts/proactive/checkpoint.js'
 import { buildWakeBriefing, noUserReply } from '../src/contexts/proactive/decision.js'
+import type { NativeProvider } from '../src/contexts/proactive/decision-credentials.js'
+import { NativeDecision, ROUTINE_BUDGET } from '../src/contexts/proactive/decision-native.js'
+import { buildStage1State } from '../src/contexts/proactive/decision-state.js'
 import { commitDelivery } from '../src/contexts/proactive/delivery.js'
 import { dailyUsage, gate, logicalDay } from '../src/contexts/proactive/gate.js'
 import { beginRun, finishRun, recordUsage } from '../src/contexts/proactive/ledger.js'
@@ -24,19 +27,49 @@ const day = 86_400_000
 const sensorId = SourceId.make('fixture-wire')
 const review = (request: InferenceRequest) => request.sessionMode === 'ephemeral' && !request.disableAllTools
 
-async function fixture(t: TestContext, opts: { patrolMs?: number; worker?: boolean } = {}) {
+type NativeRequest = { provider: NativeProvider; url: string; init: RequestInit }
+
+function answer(provider: NativeProvider, yes: number) {
+  return Response.json(provider === 'gemini'
+    ? { answers: { wake_agent: { type: 'noul', noul: yes, confidence: 0.8 } },
+      usage: { total_input_tokens: 101, total_output_tokens: 0, total_tokens: 101 } }
+    : { model: 'jev-1.16.0', answers: { wake_agent: { type: 'noul', noul: yes } },
+      usage: { input_tokens: 101, output_tokens: 7 } })
+}
+
+async function fixture(t: TestContext, opts: {
+  patrolMs?: number; worker?: boolean; defaultDebounce?: boolean; credentials?: readonly NativeProvider[]
+} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'damiao-proactive-worker-'))
   const previous = process.env.DAMIAO_DIR
   process.env.DAMIAO_DIR = directory
   let ms = Date.now()
   const now = () => new Date(ms)
   const requests: InferenceRequest[] = []
+  const nativeRequests: NativeRequest[] = []
+  const credentialProbes: NativeProvider[] = []
+  const sleeps: { at: number; duration: number }[] = []
   const reviews = () => requests.filter(review)
   let run = async (request: InferenceRequest): Promise<string> => review(request) ? noUserReply : 'Foreground reply.'
+  let decide = async ({ provider }: NativeRequest) => answer(provider, 0.2)
   const app = await startTestDaemon({
     port: 0, proactiveClock: now, connectors: { autoPoll: false },
-    ...(opts.worker !== false && { proactiveWorker: { now, debounceMs: 20, patrolMs: opts.patrolMs ?? day,
-      sleep: (duration) => Effect.sleep(Math.max(1, Math.min(12, duration))) } }),
+    ...(opts.worker !== false && { proactiveWorker: {
+      now, ...(opts.defaultDebounce ? {} : { debounceMs: 20 }), patrolMs: opts.patrolMs ?? day,
+      sleep: (duration) => {
+        sleeps.push({ at: ms, duration })
+        return Effect.sleep(Math.max(1, Math.min(12, duration)))
+      },
+    } }),
+    proactiveDecision: NativeDecision.layer(async (url, init) => {
+      const request = { provider: new Headers(init?.headers).has('x-goog-api-key') ? 'gemini' : 'jev',
+        url: String(url), init: init! } as const
+      nativeRequests.push(request)
+      return decide(request)
+    }, async (provider) => {
+      credentialProbes.push(provider)
+      return opts.credentials?.includes(provider) ? 'fixture-key' : undefined
+    }),
     inference: Layer.succeed(BrainInference, { infer: (request) => {
       if (request.disableAllTools) return Effect.succeed('{"promotions":[],"archives":[]}')
       requests.push(request)
@@ -77,19 +110,20 @@ async function fixture(t: TestContext, opts: { patrolMs?: number; worker?: boole
     tx.db.prepare('UPDATE proactive_checkpoint SET feed_seq = ? WHERE id = 1').run(lastInsertRowid)
     tx.appendEvent({ type: 'connectors.synced', entityId: sensorId, version: 1, summary: { feedDelta: !baseline } })
   }
-  async function until(predicate: () => unknown | Promise<unknown>) {
+  async function until(predicate: () => unknown | Promise<unknown>, tick = 25) {
     for (let i = 0; i < 250; i++) {
       if (await predicate()) return
-      ms += 25
+      ms += tick
       await pause(10)
     }
     assert.fail('Timed out waiting for proactive state')
   }
   return {
-    directory, now, ambient, proactive, operate, read, write, insertFeed, until, api, reviews, requests,
+    directory, now, ambient, proactive, operate, read, write, insertFeed, until, api, reviews, requests, nativeRequests, credentialProbes, sleeps,
     advance: (duration: number) => { ms += duration },
     addFeed: (id: string, content: string) => write((tx) => insertFeed(tx, id, content)),
     setRun: (fn: typeof run) => { run = fn },
+    setDecision: (fn: typeof decide) => { decide = fn },
     progress: () => read(readProgress),
     runs: () => read((db) => db.prepare<[], { status: string; reason: string }>(
       'SELECT status, reason FROM decision_runs ORDER BY rowid').all()),
@@ -99,7 +133,7 @@ async function fixture(t: TestContext, opts: { patrolMs?: number; worker?: boole
   }
 }
 
-test('Stage 1 fences all source fields, scans ordered feed batches and carries all open todos and the last note', async (t) => {
+test('Wake briefing fences all source fields, scans ordered feed batches and carries all open todos and the last note', async (t) => {
   const f = await fixture(t, { worker: false })
   const explicit = await f.operate(f.proactive.createTodo({ title: 'Explicit item', completionCondition: 'Confirm receipt.' }))
   const inferred = await f.operate(f.proactive.createTodo({ title: 'Inferred item' }))
@@ -136,6 +170,209 @@ test('Stage 1 fences all source fields, scans ordered feed batches and carries a
   assert.deepEqual(briefing.feedIds, Array.from({ length: 24 }, (_, i) => `fresh-${i}`))
   assert.ok(briefing.watermarks.feedSeq < briefing.seen.feedSeq)
   assert.doesNotMatch(briefing.prompt, /historical baseline|private content|expired content|Already closed/)
+})
+
+test('feed engine selection screens only with the intended credentials and consumes low-score batches', async (t) => {
+  const cases = [
+    { engine: 'gemini', keys: ['gemini'], selected: 'gemini', probes: ['gemini'] },
+    { engine: 'jev', keys: ['gemini', 'jev'], selected: 'jev', probes: ['jev'] },
+    { engine: 'auto', keys: ['gemini', 'jev'], selected: 'gemini', probes: ['gemini'] },
+    { engine: 'auto', keys: ['jev'], selected: 'jev', probes: ['gemini', 'jev'] },
+    { engine: 'auto', keys: [], selected: null, probes: ['gemini', 'jev'] },
+    { engine: 'gemini', keys: ['jev'], selected: null, probes: ['gemini'], reason: 'decision_credentials_missing' },
+    { engine: 'main', keys: ['gemini', 'jev'], selected: null, probes: [] },
+  ] as const
+  for (const { engine, keys, selected, probes, ...expected } of cases) {
+    await t.test(`${engine} with ${keys.join(', ') || 'no keys'}`, async (t) => {
+      const f = await fixture(t, { credentials: keys })
+      assert.equal((await f.operate(f.proactive.state())).preferences.engine, 'auto')
+      if (engine !== 'auto') await f.operate(f.proactive.updatePreferences({ engine }))
+      await f.addFeed('new-feed', 'Routine acknowledgement')
+      await f.until(async () => (await f.progress()).consumed.feedSeq === 1)
+      assert.deepEqual(f.credentialProbes, [...probes])
+      assert.deepEqual(f.nativeRequests.map(({ provider }) => provider), selected ? [selected] : [])
+      assert.equal(f.reviews().length, selected ? 0 : 1)
+      const data = Schema.decodeUnknownSync(ProactiveRunsPayload)((await f.api('/proactive/runs')).data)
+      assert.equal(data.engine, selected ?? 'main')
+      assert.deepEqual(data.runs.map(({ engine, status, reason }) => [engine, status, reason]),
+        [[selected ?? 'main', 'quiet', selected ? 'filtered_by_decision' : 'reason' in expected ? expected.reason : null]])
+      if (selected) {
+        assert.deepEqual([data.inputTokens, data.outputTokens, data.costMicroUsd], selected === 'gemini' ? [101, 0, 11] : [101, 7, 5])
+        const { url, init } = f.nativeRequests[0]!
+        const headers = new Headers(init.headers)
+        assert.equal(init.redirect, 'error')
+        assert.equal(url, selected === 'gemini'
+          ? 'https://generativelanguage.googleapis.com/v1beta/decisions' : 'https://api.typesafe.ai/v1/systemone')
+        assert.equal(headers.get(selected === 'gemini' ? 'x-goog-api-key' : 'Authorization'),
+          selected === 'gemini' ? 'fixture-key' : 'Bearer fixture-key')
+      }
+    })
+  }
+})
+
+test('a score of 0.35 passes; Stage 2 sees the remaining shared budget and alone consumes the feed', async (t) => {
+  const f = await fixture(t, { credentials: ['jev'] })
+  f.setDecision(async ({ provider }) => answer(provider, 0.35))
+  f.setRun(async (request) => {
+    assert.equal((await f.progress()).consumed.feedSeq, 0)
+    assert.equal(request.tokenBudget, 2_000_000 - 108)
+    assert.equal(request.costBudgetMicroUsd, 10_000_000 - 5)
+    request.onUsage?.({ input: 20, output: 5, cacheRead: 0, cacheWrite: 0, total: 25, effective: 25, costMicroUsd: 99 })
+    return noUserReply
+  })
+  await f.addFeed('material-update', 'A change may need verification')
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 1)
+  assert.equal(f.reviews().length, 1)
+  const data = Schema.decodeUnknownSync(ProactiveRunsPayload)((await f.api('/proactive/runs')).data)
+  assert.deepEqual([data.engine, data.inputTokens, data.outputTokens, data.costMicroUsd], ['main', 121, 12, 104])
+  const [main, stage1] = data.runs
+  assert.deepEqual([main!.engine, main!.status, stage1!.engine, stage1!.status, stage1!.reason],
+    ['main', 'quiet', 'jev', 'quiet', 'decision_passed'])
+  const results = await f.read((db) => db.prepare<[], string>('SELECT result_json FROM decision_runs ORDER BY rowid').pluck().all())
+  assert.deepEqual(results.map((result) => JSON.parse(result)), [{ yes: 0.35 }, { screeningRunId: stage1!.id }])
+})
+
+test('a failed native call leaves the feed pending for Stage 2', async (t) => {
+  const f = await fixture(t, { credentials: ['gemini'] })
+  f.setDecision(async () => new Response(null, { status: 503 }))
+  f.setRun(async () => {
+    assert.equal((await f.progress()).consumed.feedSeq, 0)
+    assert.deepEqual((await f.runs())[0], { status: 'failed', reason: 'provider_failed' })
+    return noUserReply
+  })
+  await f.addFeed('potentially-important', 'Inspect the latest status')
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 1)
+  assert.equal(f.reviews().length, 1)
+  const data = Schema.decodeUnknownSync(ProactiveRunsPayload)((await f.api('/proactive/runs')).data)
+  assert.deepEqual([data.inputTokens, data.outputTokens, data.costMicroUsd], [0, 0, 0])
+})
+
+test('Patrol bypasses Stage 1 even with new feeds and native credentials', async (t) => {
+  const f = await fixture(t, { credentials: ['gemini'], patrolMs: 10_000, defaultDebounce: true })
+  await f.addFeed('patrol-lead', 'A new observation')
+  f.advance(10_001)
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 1)
+  assert.deepEqual(f.credentialProbes, [])
+  assert.deepEqual(f.nativeRequests, [])
+  assert.equal(f.reviews().length, 1)
+  assert.match(f.reviews()[0]!.context.message.content, /"trigger": "patrol"/)
+})
+
+test('serialized Stage 1 request fits 32 KB with 24 oversized feeds and a large history', async (t) => {
+  const f = await fixture(t, { credentials: ['gemini'] })
+  const large = '\u0001"\\🟢'.repeat(1_200)
+  for (let i = 0; i < 36; i++) await f.operate(f.proactive.createTodo({ title: `${i} ${large.slice(0, 155)}` }))
+  await f.operate(f.proactive.setFocus({ label: 'Current plan' }))
+  await f.setMarkdown(large)
+  await f.write((tx) => {
+    const at = new Date(f.now().getTime() - 180_000).toISOString()
+    const insert = tx.db.prepare(`INSERT INTO messages (id, seq, role, content, refs_json, created_at) VALUES (?, ?, 'assistant', ?, '[]', ?)`)
+    for (let i = 0; i < 12; i++) {
+      const id = `prior-${i}`
+      const { seq } = tx.appendEvent({ type: 'message.created', entityId: id, version: 1, summary: {} })
+      insert.run(id, seq, large, at)
+    }
+    tx.db.prepare('UPDATE proactive_checkpoint SET briefing_notes = ? WHERE id = 1').run(large)
+    for (let i = 0; i < 24; i++) f.insertFeed(tx, `large-${i}`, `${i}: ${large}`)
+    tx.db.prepare('UPDATE ambient_fragments SET sender = ?').run(large)
+  })
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 24)
+  assert.equal(f.reviews().length, 0)
+  assert.equal(f.nativeRequests.length, 1)
+  const body = String(f.nativeRequests[0]!.init.body)
+  assert.ok(Buffer.byteLength(body) <= ROUTINE_BUDGET)
+  const wire = JSON.parse(body)
+  assert.equal(wire.model, 'gemini-decision-2')
+  assert.deepEqual(Object.keys(wire.questions), ['wake_agent'])
+  assert.equal(wire.questions.wake_agent.type, 'noul')
+  const state = JSON.parse(wire.input)
+  assert.deepEqual(state.feeds.map(({ content }: { content: string }) => content.split(':')[0]), Array.from({ length: 24 }, (_, i) => String(i)))
+  assert.ok(state.feeds.every(({ content }: { content: string }) => content.length < 600))
+  assert.deepEqual([state.focus, state.recent.length, state.briefingNotes, state.preferences], ['Current plan', 0, '', ''])
+})
+
+test('a preference edit invalidates an in-flight low score without consuming its feed', async (t) => {
+  const f = await fixture(t, { credentials: ['gemini'] })
+  let respond!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => { respond = resolve })
+  f.setDecision(async () => pending)
+  await f.addFeed('first', 'A review might be warranted')
+  try {
+    await f.until(() => f.nativeRequests.length === 1)
+    await f.addFeed('second', 'Arrived while screening')
+    await f.setMarkdown('Check new status before dismissing an observation.')
+  } finally { respond(answer('gemini', 0.1)) }
+  await f.until(async () => (await f.runs())[0]?.status === 'obsolete', 0)
+  assert.deepEqual((await f.runs())[0], { status: 'obsolete', reason: 'preferences_changed' })
+  assert.equal((await f.progress()).consumed.feedSeq, 0)
+  assert.equal(f.reviews().length, 0)
+  f.advance(1_001)
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 2)
+  assert.equal(f.nativeRequests.length, 2)
+})
+
+test('a quiet native result advances only through the batch sent to the provider', async (t) => {
+  const f = await fixture(t, { credentials: ['gemini'] })
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  f.setDecision(async ({ provider }) => {
+    if (f.nativeRequests.length === 2) await pending
+    return answer(provider, 0.1)
+  })
+  try {
+    await f.write((tx) => {
+      for (let i = 0; i < 25; i++) f.insertFeed(tx, `pending-${i}`, `Observation ${i}`)
+    })
+    await f.until(() => f.nativeRequests.length === 2)
+    assert.equal((await f.progress()).consumed.feedSeq, 24)
+    const body = JSON.parse(String(f.nativeRequests[1]!.init.body))
+    assert.deepEqual(JSON.parse(body.input).feeds.map(({ content }: { content: string }) => content), ['Observation 24'])
+  } finally { release() }
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 25)
+  assert.equal(f.reviews().length, 0)
+})
+
+test('standing proactive context retains only three compact closed-item references for reopening', async (t) => {
+  const f = await fixture(t, { worker: false })
+  const open = await f.operate(f.proactive.createTodo({ title: 'Active item' }))
+  const archived = []
+  for (let i = 0; i < 8; i++) {
+    f.advance(1)
+    const todo = await f.operate(f.proactive.createTodo({ title: `Archived observation ${i}` }))
+    archived.push(await f.operate(f.proactive.updateTodo(todo.id, {
+      version: todo.version, state: 'done', reviewNote: `History to omit ${i}`,
+    })))
+  }
+  const prompt = await f.operate(f.proactive.prompt())
+  const { todos } = JSON.parse(prompt)
+  assert.equal(todos[0].id, open.id)
+  assert.deepEqual(todos.slice(1), archived.slice(-3).reverse().map(({ id, title, state, version }) => ({ id, title, state, version })))
+  assert.doesNotMatch(prompt, /History to omit|Archived observation 4/)
+  const saved = await f.operate(f.proactive.state())
+  assert.equal(saved.todos.filter(({ state }) => state === 'done').length, 8)
+  const { id, version } = todos[1]
+  assert.equal((await f.operate(f.proactive.updateTodo(id, { version, state: 'open' }))).state, 'open')
+})
+
+test('default feed batching waits one minute and caps continuous arrivals at three minutes', async (t) => {
+  const f = await fixture(t, { defaultDebounce: true })
+  const at = f.now().getTime()
+  const waits = (offset: number, duration: number) => f.until(
+    () => f.sleeps.some((sleep) => sleep.at === at + offset && sleep.duration === duration), 0)
+  await f.addFeed('first', 'First observation')
+  await waits(0, 60_000)
+  for (const [offset, remaining] of [[55_000, 60_000], [110_000, 60_000], [165_000, 15_000]] as const) {
+    f.advance(55_000)
+    await f.addFeed(`feed-${offset}`, 'Another observation')
+    await waits(offset, remaining)
+    assert.equal(f.reviews().length, 0)
+  }
+  f.advance(14_999)
+  await waits(179_999, 1)
+  assert.equal(f.reviews().length, 0)
+  f.advance(1)
+  await f.until(async () => (await f.progress()).consumed.feedSeq === 4, 0)
+  assert.equal(f.reviews().length, 1)
 })
 
 test('Stage 2 patrol settles silently, preserves reviewed todos and notes, and reopens with optimistic versions', async (t) => {
@@ -175,14 +412,13 @@ test('Stage 2 patrol settles silently, preserves reviewed todos and notes, and r
   assert.deepEqual([faded.state, faded.origin, faded.completion, done.state, done.reviewNote],
     ['faded', 'explicit', 'manual', 'done', 'Verified delivery receipt.'])
   const path = join(f.directory, 'memory', 'FOCUS.md')
-  assert.match(await readFile(path, 'utf8'), /Outdated item：已淡出.*Removed from the current plan/)
-  assert.match(await readFile(path, 'utf8'), /Finished item：已完成.*Verified delivery receipt/)
+  assert.doesNotMatch(await readFile(path, 'utf8'), /已关闭|Outdated item|Finished item/)
   for (const todo of [faded, done]) {
     await f.operate(f.proactive.updateTodo(todo.id, { version: todo.version, state: 'open', reviewNote: 'Rechecked; needed again.' }))
   }
   const projected = await readFile(path, 'utf8')
-  assert.match(projected.split('## 已关闭')[0]!, /Outdated item.*Rechecked; needed again/)
-  assert.match(projected.split('## 已关闭')[0]!, /Finished item.*Rechecked; needed again/)
+  assert.match(projected, /Outdated item.*Rechecked; needed again/)
+  assert.match(projected, /Finished item.*Rechecked; needed again/)
   f.setRun(async (next) => {
     assert.match(next.context.message.content, /Checked delivery receipt at revision 43/)
     return noUserReply
@@ -366,4 +602,37 @@ test('registered verification still maps only allowlisted args, invalidates revo
   }
   assert.deepEqual(await f.ambient.verify(await makeTarget(), signal), { status: 'unknown', reason: 'timeout' })
   assert.equal(transported?.aborted, true)
+})
+
+test('Stage 1 state builder trims dense CJK feed previews before dropping preferences and briefing notes', async (t) => {
+  const f = await fixture(t)
+  const now = new Date('2026-12-23T06:00:00.000Z')
+  const feeds = Array.from({ length: 20 }, (_, i) => ({
+    id: `feed-${i}`,
+    seq: i + 1,
+    source: 'notifications',
+    sensorId: null,
+    connectorId: null,
+    channelId: null,
+    sender: `发送人${i}`,
+    occurredAt: now.toISOString(),
+    content: `中文动态内容片段${i}。`.repeat(60),
+    expiresAt: now.toISOString(),
+    baseline: false,
+  }))
+  const prepared = await f.read((db) => buildStage1State(
+    'gemini', db, now, feeds, '上次已核查关键条目', '## Pause and volume\n- Max: 6 per day',
+  ))
+  assert.ok(prepared)
+  assert.ok(Buffer.byteLength(prepared.body) <= ROUTINE_BUDGET)
+  const payload = JSON.parse(prepared.body) as { input: string }
+  const state = JSON.parse(payload.input) as {
+    feeds: { content: string }[]
+    briefingNotes: string
+    preferences: string
+  }
+  assert.equal(state.feeds.length, 20)
+  assert.ok(state.feeds.every((item) => item.content.length <= 400))
+  assert.match(state.preferences, /Max: 6 per day/)
+  assert.match(state.briefingNotes, /上次已核查关键条目/)
 })

@@ -129,7 +129,7 @@ test('proactive settings fetch authenticated diagnostics and recover without blo
   assert.match(section.querySelector('[role="alert"]')!.textContent, /暂时读不到/)
   await act(() => section.querySelector('button')!.click())
   await act(async () => { await delay(30) })
-  assert.match(section.textContent, /当前引擎：Jev.*统计日：2026-12-17/u)
+  assert.match(section.textContent, /最近运行引擎：Jev.*统计日：2026-12-17/u)
   assert.match(section.textContent, /200 \/ 39.*0\.000075.*已发送：1/u)
   assert.match(section.textContent, /jev · skipped · composing/u)
   assert.equal(section.querySelector('time')?.dateTime, startedAt)

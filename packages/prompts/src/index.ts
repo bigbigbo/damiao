@@ -8,7 +8,7 @@ import {
 } from './brain-herdr.js'
 import { memoryMetabolismSystemPrompt, memoryMetabolismUserPrompt } from './brain-memory.js'
 import { agentPatrolSystemPrompt, agentPatrolUserPrompt } from './connectors.js'
-import { proactiveBriefingPrompt, proactiveReviewPrompt } from './proactive.js'
+import { proactiveBriefingPrompt, proactiveReviewPrompt, proactiveScreenPrompt } from './proactive.js'
 import { scheduledQueryPrompt, scheduleTimeContextPrompt } from './schedules.js'
 import { searchRerankSystemPrompt, searchRerankUserPrompt, searchRewriteSystemPrompt, searchRewriteUserPrompt } from './search.js'
 
@@ -28,7 +28,7 @@ export const PROMPT_REGISTRY = [
   herdrCoordinatorSystemPrompt, herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, herdrFileEvidencePrompt,
   parkedHerdrContextPrompt, herdrWorkerFilePrompt, orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt,
   memoryMetabolismSystemPrompt, memoryMetabolismUserPrompt,
-  proactiveBriefingPrompt, proactiveReviewPrompt,
+  proactiveScreenPrompt, proactiveBriefingPrompt, proactiveReviewPrompt,
   scheduledQueryPrompt, scheduleTimeContextPrompt,
   searchRewriteSystemPrompt, searchRewriteUserPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
   agentPatrolSystemPrompt, agentPatrolUserPrompt,

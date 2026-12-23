@@ -13,6 +13,13 @@ const engineLabels = {
   jev: 'Jev',
 } satisfies Record<ProactivePreferences['engine'], string>
 
+const engineOptions = [
+  { value: 'auto', label: '自动（有凭据时先粗筛）' },
+  { value: 'gemini', label: 'Gemini Decision' },
+  { value: 'jev', label: 'Jev' },
+  { value: 'main', label: '主模型（跳过粗筛）' },
+] as const satisfies readonly { value: ProactivePreferences['engine']; label: string }[]
+
 const fieldClass = 'damiao-field w-full rounded-md border px-2 py-1.5 text-sm'
 const limits = [
   { key: 'windowHours', label: '来源保留时间（小时）', min: 24, max: 72, step: 1 },
@@ -24,10 +31,11 @@ const usd = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'USD',
 function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: ProactivePreferences }) {
   const [enabled, setEnabled] = useState<boolean>()
   const [muted, setMuted] = useState<boolean>()
+  const [engine, setEngine] = useState<ProactivePreferences['engine']>()
   const [sources, setSources] = useState<string>()
   const [numbers, setNumbers] = useState<Partial<Record<(typeof limits)[number]['key'], string>>>({})
   const update = useUpdateProactivePreferences(api)
-  const dirty = enabled !== undefined || muted !== undefined || sources !== undefined || Object.keys(numbers).length > 0
+  const dirty = enabled !== undefined || muted !== undefined || engine !== undefined || sources !== undefined || Object.keys(numbers).length > 0
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -36,11 +44,13 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
       await update.mutateAsync({
         ...(enabled === undefined ? {} : { enabled }),
         ...(muted === undefined ? {} : { muted }),
+        ...(engine === undefined ? {} : { engine }),
         ...(excludedSources === undefined ? {} : { excludedSources }),
         ...Object.fromEntries(Object.entries(numbers).map(([key, value]) => [key, Number(value)])),
       })
       setEnabled(undefined)
       setMuted(undefined)
+      setEngine(undefined)
       setSources(undefined)
       setNumbers({})
     } catch {
@@ -56,6 +66,21 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
           <label className="flex items-center gap-2"><input type="checkbox" checked={muted ?? preferences.muted} onChange={(event) => setMuted(event.target.checked)} />全局静音</label>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
+          <label className="space-y-1 text-sm">
+            <span>粗筛引擎</span>
+            <select
+              className={fieldClass}
+              value={engine ?? preferences.engine}
+              onChange={(event) => {
+                const next = event.target.value as ProactivePreferences['engine']
+                setEngine(next === preferences.engine ? undefined : next)
+              }}
+            >
+              {engineOptions.map(({ value, label }) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </label>
           {limits.map(({ key, label, min, max, step }) => (
             <label key={key} className="space-y-1 text-sm">
               <span>{label}</span>
@@ -86,7 +111,7 @@ function RunDiagnostics({ api }: { api: ApiClient }) {
       {data && (
         <>
           <dl className="grid gap-1 text-[var(--damiao-text-secondary)] sm:grid-cols-2">
-            <div><dt className="inline">当前引擎：</dt><dd className="inline">{data.engine ? engineLabels[data.engine] : '未选择'}</dd></div>
+            <div><dt className="inline">最近运行引擎：</dt><dd className="inline">{data.engine ? engineLabels[data.engine] : '暂无'}</dd></div>
             <div><dt className="inline">统计日：</dt><dd className="inline">{data.dayKey}</dd></div>
             <div><dt className="inline">输入 / 输出 Token：</dt><dd className="inline">{data.inputTokens.toLocaleString()} / {data.outputTokens.toLocaleString()}</dd></div>
             <div><dt className="inline">已用预算：</dt><dd className="inline">{usd.format(data.costMicroUsd / 1_000_000)}</dd></div>
@@ -116,7 +141,7 @@ export function ProactiveSettings({ api }: { api: ApiClient }) {
     <Card>
       <CardHeader>
         <CardTitle>主动偏好</CardTitle>
-        <CardDescription>主动核查与主对话使用同一模型。全局静音不会影响明确设置的定时任务。</CardDescription>
+        <CardDescription>新动态可先经轻量 Decision 模型粗筛，命中后再唤醒主模型核查；定时巡检直通主模型。全局静音不会影响明确设置的定时任务。</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {state.data ? <PreferencesForm api={api} preferences={state.data.preferences} /> : state.isError ? (

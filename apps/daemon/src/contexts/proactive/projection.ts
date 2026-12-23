@@ -16,14 +16,11 @@ const review = (todo: ProactiveState['todos'][number]) => todo.reviewNote ? `，
 
 export function renderFocus({ todos, focus }: ProactiveState) {
   const open = todos.filter(({ state }) => state === 'open')
-  const closed = todos.filter(({ state }) => state !== 'open')
-  const states = { open: '打开', done: '已完成', dismissed: '已放弃', faded: '已淡出' }
   return [
     projectionHeader, '', '# 待办与正在办', '', '## 正在办', '', focus ? oneLine(focus.label) : '（当前没有正在办的事。）',
     '', '## 待办', '',
     ...open.map((todo) => `- ${todoLabel(todo)}${todo.origin === 'inferred' ? '（推断）' : ''}${todo.needsReconfirmation ? '（旧续跑待重新确认）' : ''}${todo.dueAt ? `，截止 ${todo.dueAt}` : ''}${todo.snoozedUntil ? `，暂缓至 ${todo.snoozedUntil}` : ''}${review(todo)}`),
-    '', '## 已关闭（近 30 天）', '',
-    ...closed.map((todo) => `- ${todoLabel(todo)}：${states[todo.state]} ${todo.closedAt?.slice(0, 10) ?? ''}${review(todo)}`), '',
+    '',
   ].join('\n')
 }
 

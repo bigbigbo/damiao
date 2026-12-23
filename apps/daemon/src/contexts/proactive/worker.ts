@@ -1,4 +1,4 @@
-import { Cause, Effect, Queue, Stream } from 'effect'
+import { Cause, Effect, Queue, Result, Stream, type Context } from 'effect'
 import type { Connection, SqliteStore, WriteTransaction } from '../../platform/sqlite-store.js'
 import { withConnectorsConfigLock } from '../connectors/config.js'
 import type { AmbientContextService } from '../connectors/domain.js'
@@ -6,7 +6,9 @@ import { TOKEN_BUDGET_EXHAUSTED_MESSAGE } from '../brain/domain.js'
 import type { ProactiveAgentBridge } from './agent.js'
 import { dirtyVector, readProgress, setWake } from './checkpoint.js'
 import { mainStatus } from './context.js'
-import { buildWakeBriefing, interpretProactiveReply } from './decision.js'
+import { interpretProactiveReply, readWakeBatch, renderWakeBriefing } from './decision.js'
+import { WAKE_THRESHOLD, type NativeDecision } from './decision-native.js'
+import { buildStage1State } from './decision-state.js'
 import { commitDelivery, notifyDelivery, syncPendingDeliveries } from './delivery.js'
 import { dailyUsage, gate, logicalDay, ringAvailable, type GatePorts } from './gate.js'
 import { beginRun, diagnostics, finishRun, recordUsage } from './ledger.js'
@@ -34,17 +36,19 @@ interface WorkerPorts extends GatePorts {
   readonly store: SqliteStore['Service']
   readonly ambient: AmbientContextService['Service']
   readonly agent: ProactiveAgentBridge
+  readonly decision: NativeDecision['Service']
   readonly directory: string
+  readonly piAgentDir?: string
   readonly project: ProactiveService['Service']['project']
   readonly hasStreams: () => boolean
 }
 
-export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorkerOptions) {
-  const { store, ambient, agent, directory } = ports
-  const now = options.now ?? (() => new Date())
+export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorkerOptions & { readonly now: () => Date }) {
+  const { store, ambient, agent, decision, directory, piAgentDir } = ports
+  const { now } = options
   const sleep = options.sleep ?? ((ms) => Effect.sleep(Math.max(1, ms)))
-  const delay = options.debounceMs ?? 15_000
-  const maxDelay = options.maxDebounceMs ?? 60_000
+  const delay = options.debounceMs ?? 60_000
+  const maxDelay = options.maxDebounceMs ?? 180_000
   const patrolMs = options.patrolMs ?? PATROL
   const retries = options.retryMs ?? RETRY
   const read = <A>(f: (db: Connection) => A) => Effect.runPromise(store.read(f))
@@ -63,30 +67,112 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
     }
   }
 
-  async function evaluate(patrol: boolean, attempts: number, signal: AbortSignal): Promise<number | undefined> {
+  const remaining = (db: Connection, time: Date) => {
+    const used = dailyUsage(db, logicalDay(time).dayKey)
+    return {
+      tokenBudget: options.tokenCap - used.effective,
+      costBudgetMicroUsd: Math.floor(readPreferences(db, time).dailyUsdCap * 1_000_000) - used.microUsd,
+    }
+  }
+  const startMain = (db: Connection, time: Date, snapshot: ReturnType<typeof readWakeBatch>, markdown: string,
+    link?: Parameters<typeof beginRun>[4]) => ({
+    prompt: !snapshot.patrol && !snapshot.feedIds.length ? null : renderWakeBriefing(db, time, snapshot, markdown),
+    run: beginRun(db, time, snapshot, 'main', link), ...remaining(db, time),
+  })
+
+  async function evaluate(patrol: boolean, attempts: number, context: Context.Context<never>, signal: AbortSignal): Promise<number | undefined> {
+    const runEffect = Effect.runPromiseWith(context)
     const firstMarkdown = await preferences()
-    const guard = await write(({ db }) => {
-      const hold = gate(db, now(), ports, firstMarkdown, options.tokenCap)
-      if (hold) setWake(db, hold.wakeAt)
-      return hold
+    const initial = await write(({ db }) => {
+      const time = now()
+      const hold = gate(db, time, ports, firstMarkdown, options.tokenCap)
+      if (hold) {
+        setWake(db, hold.wakeAt)
+        return { hold }
+      }
+      return { engine: readPreferences(db, time).engine }
     })
-    if (guard) return guard.wakeAt
-    const auth = await authorization(signal)
-    const markdown = await preferences()
-    const prepared = await write(({ db }) => {
+    if (initial.hold) return initial.hold.wakeAt
+    const selected = patrol || initial.engine === 'main' ? undefined
+      : await runEffect(decision.select(initial.engine, directory, piAgentDir), { signal })
+    const withCurrentAuth = <A>(use: (tx: WriteTransaction, auth: Awaited<ReturnType<typeof authorization>>, text: string) => A) =>
+      withConnectorsConfigLock(directory, async () => {
+        const auth = await authorization(signal)
+        const text = await preferences()
+        return write((tx) => {
+          signal.throwIfAborted()
+          return use(tx, auth, text)
+        })
+      })
+    const prepared = await withCurrentAuth(({ db }, auth, markdown) => {
       const time = now()
       const hold = gate(db, time, ports, markdown, options.tokenCap)
       if (hold) {
         setWake(db, hold.wakeAt)
         return { hold }
       }
-      const snapshot = buildWakeBriefing(db, time, auth.sources, patrol, markdown)
-      const used = dailyUsage(db, logicalDay(time).dayKey)
-      const costBudgetMicroUsd = Math.floor(readPreferences(db, time).dailyUsdCap * 1_000_000) - used.microUsd
-      return { snapshot, run: beginRun(db, time, snapshot), tokenBudget: options.tokenCap - used.effective, costBudgetMicroUsd }
+      if (!patrol && initial.engine !== readPreferences(db, time).engine) return { hold: { wakeAt: time.getTime() } }
+      const snapshot = readWakeBatch(db, time, auth.sources, patrol)
+      let decisionFallback: string | undefined
+      if (!patrol && snapshot.feedIds.length && initial.engine !== 'main') {
+        if (selected) {
+          const input = buildStage1State(selected.provider, db, time, snapshot.feeds, snapshot.briefingNotes, markdown)
+          const budget = remaining(db, time)
+          if (input && input.upper.microUsd <= budget.costBudgetMicroUsd
+            && input.upper.input + input.upper.output <= budget.tokenBudget) {
+            return { snapshot, identity: auth.identity, markdown,
+              screen: { input, ask: selected.ask, run: beginRun(db, time, snapshot, selected.provider) } }
+          }
+          decisionFallback = input ? 'decision_budget_reserve' : 'input_too_large'
+        } else if (initial.engine !== 'auto') {
+          decisionFallback = 'decision_credentials_missing'
+        }
+      }
+      return { snapshot, identity: auth.identity, markdown, main: startMain(db, time, snapshot, markdown,
+        decisionFallback ? { decisionFallback } : undefined) }
     })
     if (prepared.hold) return prepared.hold.wakeAt
-    const { snapshot, run, tokenBudget, costBudgetMicroUsd } = prepared
+    const { snapshot, identity, markdown } = prepared
+    const preferencesChanged = (currentIdentity: string, currentMarkdown: string, preferenceRev: number) =>
+      currentIdentity !== identity || currentMarkdown !== markdown || preferenceRev !== snapshot.seen.preferenceRev
+    let main = prepared.main
+    if (prepared.screen) {
+      const { input, ask, run } = prepared.screen
+      const screened = await runEffect(Effect.result(ask(input, ({ input, output, microUsd }) => {
+        if (!signal.aborted) Effect.runSync(store.write(({ db }) => recordUsage(db, run, {
+          input, output, cacheRead: 0, cacheWrite: 0, total: input + output, effective: input + output, costMicroUsd: microUsd,
+        })))
+      })), { signal })
+      const outcome = await withCurrentAuth(({ db }, currentAuth, latest) => {
+        const time = now()
+        const vector = dirtyVector(db)
+        const yes = Result.isSuccess(screened) ? screened.success : undefined
+        const stale = preferencesChanged(currentAuth.identity, latest, vector.preferenceRev) ? 'preferences_changed'
+          : mainStatus(db).seq !== snapshot.mainSeq || vector.focusRev !== snapshot.seen.focusRev
+            || vector.todoRev !== snapshot.seen.todoRev || vector.factsRev !== snapshot.seen.factsRev ? 'stale_screen_context' : null
+        if (stale) {
+          finishRun(db, run, time, 'obsolete', stale, { yes })
+          const wakeAt = time.getTime() + Math.max(delay, 1000)
+          setWake(db, wakeAt)
+          return { wakeAt }
+        }
+        if (yes !== undefined && yes < WAKE_THRESHOLD) {
+          finishRun(db, run, time, 'quiet', 'filtered_by_decision', { yes })
+          return {}
+        }
+        const failure = Result.isFailure(screened) ? screened.failure.reason : undefined
+        finishRun(db, run, time, failure ? 'failed' : 'quiet', failure ?? 'decision_passed', { consume: false, yes })
+        const hold = gate(db, time, ports, latest, options.tokenCap)
+        if (hold) {
+          setWake(db, hold.wakeAt)
+          return { wakeAt: hold.wakeAt }
+        }
+        return { main: startMain(db, time, snapshot, latest, { screeningRunId: run.id }) }
+      })
+      if (!outcome.main) return outcome.wakeAt
+      main = outcome.main
+    }
+    const { run, prompt, tokenBudget, costBudgetMicroUsd } = main!
     let notes: string | undefined
     const finish = (db: Connection, time: Date, status: 'quiet' | 'applied' | 'sent', reason: string | null) => {
       if (notes !== undefined) db.prepare('UPDATE proactive_checkpoint SET briefing_notes = ? WHERE id = 1').run(notes)
@@ -94,12 +180,13 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       finishRun(db, run, time, status, reason)
     }
     try {
-      if (!patrol && !snapshot.feedIds.length) {
+      signal.throwIfAborted()
+      if (prompt === null) {
         await write(({ db }) => finish(db, now(), 'quiet', 'no_new_feed'))
         return
       }
       const result = await agent.run({
-        runId: run.id, prompt: snapshot.prompt, tokenBudget, costBudgetMicroUsd,
+        runId: run.id, prompt, tokenBudget, costBudgetMicroUsd,
         onUsage: (value) => {
           // Commit completed responses before an abort can settle the outer turn or close the store.
           if (!signal.aborted) Effect.runSync(store.write(({ db }) => recordUsage(db, run, value)))
@@ -110,8 +197,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       const reply = interpretProactiveReply(result.text)
       const commit = (tx: WriteTransaction, currentAuth: string, currentMarkdown: string) => {
         const currentTime = now()
-        const reason = currentAuth !== auth.identity || dirtyVector(tx.db).preferenceRev !== snapshot.seen.preferenceRev
-          || currentMarkdown !== markdown ? 'preferences_changed'
+        const reason = preferencesChanged(currentAuth, currentMarkdown, dirtyVector(tx.db).preferenceRev) ? 'preferences_changed'
           : reply && mainStatus(tx.db).seq !== snapshot.mainSeq ? 'stale_main' : null
         const hold = reply ? gate(tx.db, currentTime, ports, currentMarkdown) : undefined
         if (reason || hold) {
@@ -125,12 +211,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         finish(tx.db, currentTime, delivery ? 'sent' : notes ? 'applied' : 'quiet', reply && !delivery ? 'duplicate' : null)
         return { delivery }
       }
-      const settle = () => withConnectorsConfigLock(directory, async () => {
-        const { identity } = await authorization(signal)
-        const latest = await preferences()
-        signal.throwIfAborted()
-        return write((tx) => commit(tx, identity, latest))
-      })
+      const settle = () => withCurrentAuth((tx, auth, latest) => commit(tx, auth.identity, latest))
       const outcome = reply
         ? await agent.withMainSession(async (sync) => {
           const settled = await settle()
@@ -148,7 +229,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       const wakeAt = reason === 'over_budget' ? logicalDay(now()).end : retry === undefined ? undefined : now().getTime() + retry
       await write(({ db }) => {
         if (patrol && wakeAt === undefined) markPatrol(db, now())
-        finishRun(db, run, now(), 'failed', reason, attempts + 1)
+        finishRun(db, run, now(), 'failed', reason, { attempts: attempts + 1 })
         setWake(db, wakeAt)
       })
       return wakeAt
@@ -158,6 +239,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
   return {
     runs: () => read((db) => diagnostics(db, now())),
     start: () => Effect.gen(function* () {
+      const context = yield* Effect.context<never>()
       const wakes = yield* Queue.sliding<void>(1)
       const bounds = yield* store.eventBounds
       yield* store.write(({ db }) => {
@@ -216,7 +298,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         firstDirty = undefined
         debounceUntil = 0
         holdUntil = (yield* Effect.promise((signal) =>
-          evaluate(ms >= nextPatrol, progress.attempts > retries.length ? 0 : progress.attempts, signal))) ?? 0
+          evaluate(ms >= nextPatrol, progress.attempts > retries.length ? 0 : progress.attempts, context, signal))) ?? 0
       }).pipe(Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause) : sleep(1000)))).pipe(Effect.forkScoped)
     }),

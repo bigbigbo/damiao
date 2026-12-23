@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import { createAdaptorServer } from '@hono/node-server'
-import { Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
+import { Clock, Effect, Layer, ManagedRuntime, Option, Scope } from 'effect'
 import { AssetsService } from '../contexts/assets/index.js'
 import { readBackgroundTokenCap } from '../contexts/brain/background.js'
 import { CapabilitySettings } from '../contexts/brain/capabilities.js'
@@ -16,6 +16,7 @@ import { ConversationSqlite } from '../contexts/conversation/infra.js'
 import {
   collectMiniAppBriefing, GithubReadPluginLayer, HerdrReadPluginLayer, makeMiniAppLayer, MiniAppHost, type MiniAppHostOptions,
 } from '../contexts/mini-app/index.js'
+import { NativeDecision } from '../contexts/proactive/decision-native.js'
 import { ProactiveService } from '../contexts/proactive/service.js'
 import { createProactivePresence } from '../contexts/proactive/presence.js'
 import { makeProactiveWorker, type ProactiveWorkerOptions } from '../contexts/proactive/worker.js'
@@ -45,12 +46,13 @@ export interface DaemonOptions {
   scheduleClock?: Parameters<typeof makeSchedules>[1]
   memoryClock?: { intervalMs?: number; now?: () => Date }
   proactiveClock?: () => Date
+  proactiveDecision?: Layer.Layer<NativeDecision>
   proactiveWorker?: Omit<ProactiveWorkerOptions, 'tokenCap'> & { tokenCap?: number }
 }
 
 export async function createDaemon({
   inference, config = DaemonConfig.layer, clock, herdrPollIntervalMs, herdrGateway, commandRunner,
-  miniApp, connectors, scheduleClock, memoryClock, proactiveClock, proactiveWorker,
+  miniApp, connectors, scheduleClock, memoryClock, proactiveClock, proactiveDecision, proactiveWorker,
 }: DaemonOptions = {}) {
   const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(config, EventPubSub.layer)))
   const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
@@ -66,7 +68,8 @@ export async function createDaemon({
     AssetsService.layer,
     HerdrOrchestrationService.layer,
   ).pipe(Layer.provideMerge(base))
-  const withProactive = ProactiveService.layer(proactiveClock).pipe(Layer.provideMerge(core))
+  const withProactive = Layer.merge(ProactiveService.layer(proactiveClock), proactiveDecision ?? NativeDecision.layer())
+    .pipe(Layer.provideMerge(core))
   const daemonLayer = inference
     ? brainLayer({ herdrPollIntervalMs, memoryIntervalMs: memoryClock?.intervalMs, now: memoryClock?.now })
       .pipe(Layer.provide(inference), Layer.provideMerge(withProactive))
@@ -97,11 +100,13 @@ export async function createDaemon({
       yield* Effect.try(() => assets.start()).pipe(Effect.catch((error) => Effect.logWarning('Asset index sync failed', error)))
       const brain = Option.getOrUndefined(yield* Effect.serviceOption(BrainService))
       const presence = createProactivePresence()
+      const workerClock = yield* Clock.Clock
       const worker = proactiveWorker && brain ? makeProactiveWorker({
-        directory, store: yield* SqliteStore, ambient: yield* AmbientContextService, project: proactive.project, presence,
-        activeTurns: brain.activeTurns, hasStreams: presence.hasStreams, agent: brain.proactiveAgent,
+        directory, piAgentDir, store: yield* SqliteStore, ambient: yield* AmbientContextService, project: proactive.project, presence,
+        activeTurns: brain.activeTurns, hasStreams: presence.hasStreams, agent: brain.proactiveAgent, decision: yield* NativeDecision,
       }, {
-        ...proactiveWorker, tokenCap: proactiveWorker.tokenCap ?? (yield* Effect.promise(() => readBackgroundTokenCap(directory))),
+        ...proactiveWorker, now: proactiveWorker.now ?? (() => new Date(workerClock.currentTimeMillisUnsafe())),
+        tokenCap: proactiveWorker.tokenCap ?? (yield* Effect.promise(() => readBackgroundTokenCap(directory))),
       }) : null
       if (worker) yield* worker.start()
       return createGateway(runtime, token, brain, {

@@ -41,6 +41,7 @@ const fixtures = {
   'brain.memory-metabolism.system': {},
   'brain.memory-metabolism.user': { journal: { 'journal/2026-01-01.md': '> Example' }, longTerm: { 'USER.md': '# Example' } },
   'proactive.stage-1.briefing': { briefing: '{"title":"Example"}', observations: '[{"metadata":{"kind":"example"}}]' },
+  'proactive.stage-1.screen': {},
   'proactive.stage-2.review': {},
   'schedules.readonly-query': { reportMode: 'on_change', assistantName: 'Fixture Assistant', sideChat: true, standingMarkdown: '# Example' },
   'schedules.time-context': { utc: '2026-01-01T00:00:00Z', timeZone: 'Etc/UTC' },

@@ -128,10 +128,14 @@ const make = (clock: () => Date) => Effect.gen(function* () {
     prompt: (factsOnly = false, review = false) => state().pipe(Effect.map(({ todos, focus, facts, preferences }) => JSON.stringify({
       ...(factsOnly ? {} : {
         focus: focus?.label ?? null,
-        todos: todos.filter(({ state }) => state === 'open').slice(0, 25)
-          .concat(todos.filter(({ state }) => state !== 'open').slice(0, 8))
-          .map(({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, reviewNote, version }) =>
-            ({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, reviewNote, version })),
+        todos: [
+          ...todos.filter(({ state }) => state === 'open').slice(0, 25)
+            .map(({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, reviewNote, version }) =>
+              ({ id, legacyRef, title, owner, state, dueAt, snoozedUntil, needsReconfirmation, reviewNote, version })),
+          // Reopen needs an id and optimistic version, not the previous review notes.
+          ...todos.filter(({ state }) => state !== 'open').slice(0, 3)
+            .map(({ id, title, state, version }) => ({ id, title: title.slice(0, 140), state, version })),
+        ],
         preferences: { muted: preferences.muted, rules: preferences.rules },
       }),
       facts: facts.filter(({ sourceRef }) => !review || !sourceRef?.startsWith('feed:'))

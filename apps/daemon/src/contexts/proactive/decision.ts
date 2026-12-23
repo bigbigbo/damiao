@@ -10,9 +10,17 @@ import { readState } from './service.js'
 
 export { noUserReply, proactiveTurnInstructions } from '@damiao/prompts'
 
-export function buildWakeBriefing(db: Connection, now: Date, sources: readonly FeedSource[], patrol: boolean, markdown = '') {
+export function readWakeBatch(db: Connection, now: Date, sources: readonly FeedSource[], patrol: boolean) {
   const { vector, consumed, briefingNotes } = readProgress(db)
   const { feeds, through } = readFeedDelta(db, now, sources, consumed.feedSeq, vector.feedSeq, 24)
+  return {
+    mainSeq: mainStatus(db).seq, watermarks: { ...vector, feedSeq: through }, seen: vector,
+    feedIds: feeds.map(({ id }) => id), feeds, briefingNotes, patrol,
+  }
+}
+
+export function renderWakeBriefing(db: Connection, now: Date, batch: ReturnType<typeof readWakeBatch>, markdown: string) {
+  const { feeds, briefingNotes, patrol } = batch
   const { todos, focus, facts, preferences } = readState(db, now)
   const recentMain = db.prepare(`SELECT role, substr(content, 1, 1800) AS content, created_at AS at
     FROM messages WHERE thread_id IS NULL ORDER BY seq DESC LIMIT 12`).all().reverse()
@@ -36,18 +44,19 @@ export function buildWakeBriefing(db: Connection, now: Date, sources: readonly F
     preferences: { rules: preferences.rules, excludedSources: preferences.excludedSources },
     recentMain, recentProactiveMessages: sent,
   }
-  return {
-    mainSeq: mainStatus(db).seq, watermarks: { ...vector, feedSeq: through }, seen: vector,
-    feedIds: feeds.map(({ id }) => id),
-    prompt: proactiveBriefingPrompt.render({
-      briefing: JSON.stringify(briefing),
-      observations: JSON.stringify(feeds.map((feed) => ({
-        ...feed,
-        content: feed.content.length > 2400 ? `${feed.content.slice(0, 2400)} [truncated]` : feed.content,
-        observation: readEvidence(feed.id).observation,
-      }))),
-    }),
-  }
+  return proactiveBriefingPrompt.render({
+    briefing: JSON.stringify(briefing),
+    observations: JSON.stringify(feeds.map((feed) => ({
+      ...feed,
+      content: feed.content.length > 2400 ? `${feed.content.slice(0, 2400)} [truncated]` : feed.content,
+      observation: readEvidence(feed.id).observation,
+    }))),
+  })
+}
+
+export function buildWakeBriefing(db: Connection, now: Date, sources: readonly FeedSource[], patrol: boolean, markdown = '') {
+  const batch = readWakeBatch(db, now, sources, patrol)
+  return { ...batch, prompt: renderWakeBriefing(db, now, batch, markdown) }
 }
 
 export function interpretProactiveReply(value: string) {

@@ -6,7 +6,7 @@ import type { Connection } from '../../platform/sqlite-store.js'
 
 export const defaultProactiveUsdCap = 10
 export const defaultPreferences: ProactivePreferences = {
-  enabled: true, muted: false, engine: 'main', dailyUsdCap: defaultProactiveUsdCap, windowHours: 48, dailyMessages: 3,
+  enabled: true, muted: false, engine: 'auto', dailyUsdCap: defaultProactiveUsdCap, windowHours: 48, dailyMessages: 3,
   excludedSources: [], rules: [],
 }
 const decode = Schema.decodeUnknownSync(ProactivePreferences)
