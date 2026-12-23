@@ -15,6 +15,7 @@ import {
   Check,
   CheckCheck,
   CircleX,
+  Clock,
   Copy,
   CornerDownRight,
   Layers,
@@ -144,6 +145,11 @@ export function MessageItem({
   const threadTitle = linkedThreadTitle?.trim() || message.refs.flatMap((ref) => ref && typeof ref === 'object' && 'kind' in ref
     && ref.kind === 'thread' && 'threadId' in ref && ref.threadId === resolvedThreadId
     && 'title' in ref && typeof ref.title === 'string' ? [ref.title] : [])[0]
+  const scheduleRef = message.refs.flatMap((ref) => {
+    if (!ref || typeof ref !== 'object' || !('kind' in ref) || ref.kind !== 'schedule') return []
+    const title = 'title' in ref && typeof ref.title === 'string' ? ref.title.trim() : ''
+    return title ? [{ title }] : []
+  })[0]
   const quote = message.refs.find(Schema.is(QuoteRef))
   const quoteBlock = quote ? (
     <button type="button" data-testid={`message-quote-${message.id}`}
@@ -388,6 +394,16 @@ export function MessageItem({
           <span className="text-[11px] text-[var(--damiao-text-muted)] tabular-nums">
             {formatShortTime(message.createdAt)}
           </span>
+          {scheduleRef ? (
+            <span
+              data-testid={`message-schedule-meta-${message.id}`}
+              title={scheduleRef.title}
+              className="inline-flex min-w-0 max-w-[16rem] items-center gap-1 truncate text-[11px] text-[var(--damiao-text-muted)]"
+            >
+              <Clock className="h-3 w-3 shrink-0 opacity-75" strokeWidth={1.5} />
+              <span className="truncate">{scheduleRef.title}</span>
+            </span>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1">
           {threadTitle ? null : threadTrigger}

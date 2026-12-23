@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  ConflictError, NotFoundError, ValidationError, quoteExcerpt, type CreateSchedule, type Schedule, type ScheduleAction,
+  ConflictError, NotFoundError, ValidationError, type CreateSchedule, type Schedule, type ScheduleAction,
   type ScheduleCommandInput, type ScheduleDefinition, ScheduleList as ScheduleListSchema, type ScheduleRule, type ScheduleRun, type UpdateSchedule,
 } from '@damiao/contracts'
 import { Cause, Clock, Context, Deferred, Effect, Exit, Layer, Scope } from 'effect'
@@ -97,16 +97,13 @@ function checkVersion(row: Row, expected: number) {
 }
 
 function deliver(tx: WriteTransaction, row: Row, run: ScheduleRun, stamp: string, text: string) {
-  const label = row.kind === 'reminder' ? '提醒' : `定时任务「${row.title}」`
   const clock = run.missedCount ? scheduleLocalTime(run.scheduledAt, row.timezone, stamp) : ''
   const timing = run.missedCount === 0 ? '' : JSON.parse(row.ruleJson).kind === 'once'
-    ? `（原定 ${clock}，已错过）`
-    : `（已错过 ${run.missedCount} 次，仅补最近一次，原定 ${clock}）`
-  const origin = tx.db.prepare<[string], { content: string }>('SELECT content FROM messages WHERE id = ?').get(row.originMessageId)!
-  const excerpt = quoteExcerpt(origin.content)
-  return postOriginReply(tx, { id: row.originMessageId, threadId: row.threadId }, `${label}${timing}：${text}`, [
-    { kind: 'schedule', scheduleId: row.id, scheduledAt: run.scheduledAt },
-    ...(excerpt ? [{ kind: 'quote', role: 'user', messageId: row.originMessageId, excerpt }] : []),
+    ? `原定 ${clock}，已错过`
+    : `已错过 ${run.missedCount} 次，仅补最近一次，原定 ${clock}`
+  const content = timing ? `> ${timing}\n\n${text}` : text
+  return postOriginReply(tx, { id: row.originMessageId, threadId: row.threadId }, content, [
+    { kind: 'schedule', scheduleId: row.id, scheduledAt: run.scheduledAt, title: row.title, scheduleKind: row.kind },
   ])
 }
 

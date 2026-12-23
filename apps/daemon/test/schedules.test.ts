@@ -246,7 +246,8 @@ test('reminders ignore proactive controls, route to open or closed origins, catc
   const fallback = messages.find(({ id }) => id === once.runs[0]?.deliveredMessageId)!
   assert.match(fallback.content, /原定 11-25 10:00，已错过/)
   assert.ok(fallback.refs.some((ref) => ref && typeof ref === 'object' && 'messageId' in ref && ref.messageId === origin.message.id))
-  assert.ok(fallback.refs.some((ref) => ref && typeof ref === 'object' && 'excerpt' in ref && ref.excerpt === origin.message.content))
+  assert.ok(!fallback.refs.some((ref) => ref && typeof ref === 'object' && 'kind' in ref && ref.kind === 'quote'))
+  assert.ok(fallback.refs.some((ref) => ref && typeof ref === 'object' && 'kind' in ref && ref.kind === 'schedule' && 'title' in ref && ref.title === once.title))
   assert.ok(fallback.refs.some((ref) => ref && typeof ref === 'object' && 'threadId' in ref && ref.threadId === thread.id))
   assert.equal(cycle.runs.length, 2)
   assert.equal(cycle.nextFireAt, '2027-02-26T01:00:00.000Z')
@@ -522,7 +523,9 @@ test('foreground clarifications create a biweekly agent task without source synt
   assert.equal(first.nextFireAt, '2026-12-10T02:00:00.000Z')
   assert.equal(first.runs[0]?.tokensUsed, 100)
   const delivered = (await reopened.messages()).find(({ id }) => id === first.runs[0]?.deliveredMessageId)!
-  assert.match(delivered.content, /定时任务「隔周 Handoff」：本次 Handoff/)
+  assert.equal(delivered.content, '本次 Handoff：请 PM 确认验收范围。')
+  assert.ok(!delivered.refs.some((ref) => ref && typeof ref === 'object' && 'kind' in ref && ref.kind === 'quote'))
+  assert.ok(delivered.refs.some((ref) => ref && typeof ref === 'object' && 'kind' in ref && ref.kind === 'schedule' && 'title' in ref && ref.title === '隔周 Handoff'))
   assert.ok(delivered.refs.some((ref) => ref && typeof ref === 'object' && 'messageId' in ref && ref.messageId === origin.id))
   await reopened.schedules.tick()
   const entries = () => SessionManager.open(session.getSessionFile()!, sessionDir, directory).getEntries()
@@ -593,7 +596,7 @@ test('run-now delivers reminders once per request and never consumes the automat
   assert.equal(run.actualStartedAt, run.scheduledAt)
   assert.equal(run.finishedAt, run.scheduledAt)
   assert.equal(run.missedCount, 0)
-  assert.equal((await app.messages()).find(({ id }) => id === run.deliveredMessageId)?.content, '提醒：提交本周周报')
+  assert.equal((await app.messages()).find(({ id }) => id === run.deliveredMessageId)?.content, '提交本周周报')
   assert.ok((await Effect.runPromise(app.store.eventsAfter(maxSeq))).some((event) =>
     event.type === 'schedule.updated' && event.entityId === item.id && event.version === first.version))
   assert.deepEqual(await app.api<Schedule>(route, 200, input), first)
