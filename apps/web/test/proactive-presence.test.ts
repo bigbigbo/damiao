@@ -5,6 +5,47 @@ import type { ProactivePresenceInput, ProactiveRunsPayload } from '@damiao/contr
 import { createApiClient } from '../src/services/api.js'
 import { mountDom } from './workspace-dom.js'
 
+test('a running composer keeps keyboard focus and clears each submitted draft without waiting for inference', async (context) => {
+  const { window, restore } = mountDom()
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { Composer } = await import('../src/components/Composer.js')
+  const root = createRoot(window.document.getElementById('root')!)
+  context.after(async () => { await act(() => root.unmount()); restore() })
+
+  const firstPost = Promise.withResolvers<void>()
+  const sent: string[] = []
+  await act(() => root.render(createElement(Composer, {
+    placeholder: 'Message', testId: 'running-composer', isRunning: true,
+    async onSubmit({ content }) {
+      sent.push(content)
+      if (sent.length === 1) await firstPost.promise
+      if (sent.length === 3) throw new Error('Offline')
+    },
+  })))
+  const input = window.document.querySelector<HTMLTextAreaElement>('#running-composer-input')!
+  assert.match(window.document.querySelector('[data-testid="running-composer"]')?.textContent ?? '', /Enter 发送并排队/)
+  const send = async (value: string) => {
+    await act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    await act(async () => { input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+  }
+  await act(() => input.focus())
+  await send('B')
+  assert.equal(input.value, '')
+  assert.equal(input.disabled, false)
+  assert.equal(window.document.activeElement, input)
+  await act(async () => firstPost.resolve())
+  await send('C')
+  assert.deepEqual(sent, ['B', 'C'])
+  assert.equal(input.value, '')
+  assert.equal(window.document.activeElement, input)
+  await send('D')
+  assert.equal(input.value, 'D', 'A failed HTTP write restores the unsent draft')
+})
+
 test('main composer reports anonymous typing, renews IME without activity, and never replays after reconnect', async (context) => {
   const dom = mountDom()
   const { window } = dom

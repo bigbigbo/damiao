@@ -1,5 +1,5 @@
 import { brainPacingNudgePrompt } from '@damiao/prompts'
-import { Effect, Layer, Option } from 'effect'
+import { Clock, Effect, Layer, Option } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import { BrainInference, InferenceError, TOKEN_BUDGET_EXHAUSTED_MESSAGE } from './domain.js'
 import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
@@ -72,14 +72,19 @@ export const PiInference = Layer.succeed(BrainInference, {
     catch: inferenceError,
   }),
   infer: (request) => Effect.acquireUseRelease(
-    Effect.serviceOption(DaemonConfig).pipe(Effect.flatMap((config) => Effect.tryPromise({
-      try: () => openPiSession(request, {
-        configStore: Option.isSome(config) ? new BrainModelConfigStore(config.value.directory) : undefined,
-        stateDir: Option.isSome(config) ? config.value.directory : undefined,
-      }),
-      catch: inferenceError,
-    }))),
-    (session) => settleOnInterrupt(Boolean(request.scheduledQuery) || request.sessionMode === 'ephemeral', async (signal) => {
+    Effect.gen(function* () {
+      const config = yield* Effect.serviceOption(DaemonConfig)
+      const clock = yield* Clock.Clock
+      const session = yield* Effect.tryPromise({
+        try: () => openPiSession(request, {
+          configStore: Option.isSome(config) ? new BrainModelConfigStore(config.value.directory) : undefined,
+          stateDir: Option.isSome(config) ? config.value.directory : undefined,
+        }),
+        catch: inferenceError,
+      })
+      return { session, clock }
+    }),
+    ({ session, clock }) => settleOnInterrupt(Boolean(request.scheduledQuery) || request.sessionMode === 'ephemeral', async (signal) => {
         let manualAbortRequested = false
         let completedToolCalls = 0
         let pacingNudgeSent = false
@@ -96,13 +101,27 @@ export const PiInference = Layer.succeed(BrainInference, {
         const toolRuns = new Map<string, { id: string; label: string }>()
         const toolStepLabels = new Map(request.tools.map(({ name, stepLabel }) => [name, stepLabel]))
 
+        type SteerDelivery = {
+          message: Parameters<typeof session.agent.steer>[0]
+          resolve(accepted: boolean): void
+        }
+        const pendingSteers: SteerDelivery[] = []
+        let injectedSteer: SteerDelivery | undefined
+        const declineUndelivered = () => {
+          for (const delivery of pendingSteers.splice(0)) delivery.resolve(false)
+        }
         const cleanupControls = request.onSessionReady?.({
           async steer(text: string) {
             const trimmed = text.trim()
-            if (!trimmed || !session.isStreaming) return false
-            await session.steer(trimmed)
-            return true
+            if (!trimmed || !session.isStreaming || session.agent.signal?.aborted || manualAbortRequested) return false
+            // Track the exact queued object: identical text can be submitted by two different messages.
+            const message = {
+              role: 'user' as const, content: [{ type: 'text' as const, text: trimmed }],
+              timestamp: clock.currentTimeMillisUnsafe(),
+            }
+            return new Promise<boolean>((resolve) => pendingSteers.push({ message, resolve }))
           },
+          stopUndeliveredSteers: declineUndelivered,
           async abort() {
             manualAbortRequested = true
             await session.abort()
@@ -110,6 +129,18 @@ export const PiInference = Layer.succeed(BrainInference, {
         })
 
         const unsubscribe = session.subscribe((event) => {
+          if (event.type === 'turn_end' && event.message.role === 'assistant'
+            && !injectedSteer && !manualAbortRequested && !session.agent.signal?.aborted
+            && event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted'
+            && !session.agent.hasQueuedMessages()) {
+            // Inject at most one at a tool-safe boundary, without displacing Pi's internal queue.
+            injectedSteer = pendingSteers.shift()
+            if (injectedSteer) session.agent.steer(injectedSteer.message)
+          }
+          if (event.type === 'message_start' && injectedSteer && event.message === injectedSteer.message) {
+            injectedSteer.resolve(true)
+            injectedSteer = undefined
+          }
           if (event.type === 'message_start' && event.message.role === 'assistant') {
             blocks.startMessage()
             return
@@ -266,9 +297,11 @@ export const PiInference = Layer.succeed(BrainInference, {
           request.onUsage?.(usageWatch.usage())
           usageWatch.dispose()
           cleanupControls?.()
+          declineUndelivered()
+          injectedSteer?.resolve(false)
           unsubscribe()
         }
       }),
-    (session) => Effect.promise(async () => { await session.dispose() }),
+    ({ session }) => Effect.promise(async () => { await session.dispose() }),
   ),
 })

@@ -451,6 +451,8 @@ function brainContext(db: Connection, id: MessageId): TurnContext {
     ...(quote ? { quotedMessage: { role: quote.role, content: original?.content ?? quote.excerpt } } : {}),
     threadSummary: thread?.summary ?? null,
     history: conversationHistoryBefore(db, message.threadId, message.seq),
+    ...(db.prepare("SELECT 1 FROM events WHERE seq > ? AND entity_id = ? AND type = 'message.read' LIMIT 1").get(message.seq, id)
+      ? { acknowledged: true } : {}),
   }
 }
 

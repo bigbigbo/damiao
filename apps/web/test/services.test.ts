@@ -276,8 +276,9 @@ test('createApiClient encodes auto clientRequestId, decodes contracts schemas, a
   )
 })
 
-test('streamEvents routes ephemeral brain.delta frames to onDelta without disrupting AgentEvent stream', async () => {
+test('streamEvents routes ephemeral brain delta and queue frames without advancing the durable event cursor', async () => {
   const deltas: Array<{ messageId: string; threadId: string | null; text: string }> = []
+  const queueFrames: unknown[] = []
   const received: AgentEvent[] = []
   const controller = new AbortController()
 
@@ -286,6 +287,7 @@ test('streamEvents routes ephemeral brain.delta frames to onDelta without disrup
     threadId: null,
     text: 'Streaming chunk ',
   })
+  const queue = { queuedMessageIds: ['msg-user-2'], running: { messageId: 'msg-user-1', threadId: null, canSteer: true } }
   const eventJson = JSON.stringify({
     seq: 12,
     type: 'message.created',
@@ -301,11 +303,16 @@ test('streamEvents routes ephemeral brain.delta frames to onDelta without disrup
       token: TOKEN,
       after: EventSeq.make(11),
       signal: controller.signal,
-      fetchImpl: async () => sseResponse([
-        ': connected\n\n',
-        `event: brain.delta\ndata: ${deltaJson}\n\n`,
-        `id: 12\ndata: ${eventJson}\n\n`,
-      ]),
+      fetchImpl: async (input) => {
+        assert.equal(new URL(String(input)).search, '?after=11&brainQueue=1')
+        return sseResponse([
+          ': connected\n\n',
+          `event: brain.queue\ndata: ${JSON.stringify(queue)}\n\n`,
+          `event: brain.delta\ndata: ${deltaJson}\n\n`,
+          `id: 12\ndata: ${eventJson}\n\n`,
+        ])
+      },
+      onBrainQueue: (snapshot) => queueFrames.push(snapshot),
       onDelta: (delta) => {
         deltas.push(delta)
       },
@@ -317,6 +324,7 @@ test('streamEvents routes ephemeral brain.delta frames to onDelta without disrup
   )
 
   assert.deepEqual(deltas, [{ messageId: 'msg-user-1', threadId: null, text: 'Streaming chunk ' }])
+  assert.deepEqual(queueFrames, [queue])
   assert.equal(received.length, 1)
   assert.equal(received[0]?.seq, 12)
 })

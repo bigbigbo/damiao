@@ -4,6 +4,7 @@ import {
   QuoteRef,
   TurnTraceRef,
   type AssetRecord,
+  type BrainQueueSnapshot,
   type Decision,
   type JsonValue,
   type Message,
@@ -27,7 +28,8 @@ import {
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { Schema } from 'effect'
 import { isWorldFactStatus } from '../lib/share-card.js'
-import type { MessageBookmarks } from '../queries/hooks.js'
+import { canSteerMessage } from '../queries/activityProjection.js'
+import { useSteerBrain, type MessageBookmarks } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { copyTextToClipboard } from '../services/clipboard.js'
 import { splitTextWithLinks } from '../services/linkify.js'
@@ -64,11 +66,34 @@ function renderUserPlainTextWithLinks(content: string) {
   ))
 }
 
+function QueuedMessageActions({ message, steerBrain }: { message: Message; steerBrain: ApiClient['steerBrain'] }) {
+  const { pending, accepted, notice, steer } = useSteerBrain(steerBrain)
+  if (accepted) return null
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--damiao-text-secondary)]">
+      <span>排队中</span>
+      <Button
+        variant="outline"
+        size="xs"
+        className="h-6 rounded-full px-2 text-[11px]"
+        data-testid={`message-steer-${message.id}`}
+        disabled={pending}
+        onClick={() => steer({ messageId: message.id, threadId: message.threadId })}
+      >
+        {pending ? '插队中...' : '插队'}
+      </Button>
+      {notice ? <span role="status">{notice}</span> : null}
+    </span>
+  )
+}
+
 export interface MessageItemProps {
   readonly assistantName?: string
   readonly disclosure?: TraceDisclosure | undefined
   readonly message: Message
   readonly readReceipt?: MessageReadReceipt
+  readonly brainQueue?: BrainQueueSnapshot
+  readonly steerBrain?: ApiClient['steerBrain']
   readonly brainFailure?: string
   readonly linkedThreadId?: ThreadId
   /** Live title of `linkedThreadId` from the threads cache, overriding the historical snapshot in `message.refs`. */
@@ -96,6 +121,8 @@ export function MessageItem({
   disclosure,
   message,
   readReceipt,
+  brainQueue,
+  steerBrain,
   brainFailure,
   linkedThreadId,
   linkedThreadTitle,
@@ -333,6 +360,8 @@ export function MessageItem({
               <CircleX className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span className="truncate">回复失败 · {brainFailure}</span>
             </span>
+          ) : steerBrain && canSteerMessage(brainQueue, message) ? (
+            <QueuedMessageActions message={message} steerBrain={steerBrain} />
           ) : (
             <span
               data-testid={`message-sent-status-${message.id}`}

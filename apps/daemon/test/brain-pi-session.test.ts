@@ -722,11 +722,13 @@ test('a real Pi turn sends the persona, standing instructions, quoted message an
   assert.deepEqual([...nativeTools, 'propose_mini_app'].filter((name) => !toolNames.includes(name)), [])
 })
 
-test('PiInference runs the configured model in the persistent session, streaming deltas and tool steps, and reports a user abort', { timeout: 15_000 }, async (context) => {
+test('PiInference streams the persistent session and confirms only steers taken by the agent', { timeout: 15_000 }, async (context) => {
   const { root, home, stateDir } = await fixture(context)
   const toolName = 'composio_gmail_work__gmail_fetch_emails'
   const stepLabel = '调用连接器工具: Gmail · work'
   let stalled: ServerResponse | undefined
+  let releaseBoundaryWhenReady!: (release: () => void) => void
+  const steeringBoundary = new Promise<() => void>((resolve) => { releaseBoundaryWhenReady = resolve })
   const { provider, requests } = await loopbackModel(context, root, [
     (send, response) => {
       send({ role: 'assistant', reasoning_content: '先做查询' })
@@ -743,6 +745,8 @@ test('PiInference runs the configured model in the persistent session, streaming
       send({ role: 'assistant', content: '已完成前半部分' })
       stalled = response
     },
+    (send, response) => releaseBoundaryWhenReady(() => textReply('Before the interjection')(send, response)),
+    textReply('After the interjection'),
   ])
   await mkdir(join(home, '.pi', 'agent'), { recursive: true })
   await writeFile(join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { loopback: provider } }))
@@ -812,11 +816,26 @@ test('PiInference runs the configured model in the persistent session, streaming
   const failure = assert.rejects(aborted, { _tag: 'InferenceError', message: 'INFERENCE_ABORTED_BY_USER' })
   for (let attempt = 0; attempt < 200 && deltas.length === 0; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(deltas, ['已完成前半部分'])
+  const undelivered = controls?.steer('Do not lose this queued message')
   await controls?.abort()
   await failure
+  assert.equal(await undelivered, false)
   stalled?.end()
   assert.equal(released, 2)
   assert.ok(JSON.stringify(requests[2]?.messages).includes('查到了：42。'), 'The second turn continues the same persistent session')
+
+  const steeredTurn = infer(request('Original prompt', 3))
+  const releaseBoundary = await steeringBoundary
+  let delivered = false
+  const steering = controls?.steer('Explicit interjection').then((accepted) => { delivered = accepted; return accepted })
+  await Promise.resolve()
+  assert.equal(delivered, false)
+  releaseBoundary()
+  assert.equal(await steering, true)
+  assert.equal(await steeredTurn, 'After the interjection')
+  const wireMessages = JSON.stringify(requests[4]?.messages)
+  assert.match(wireMessages, /Explicit interjection/)
+  assert.doesNotMatch(wireMessages, /Do not lose this queued message/)
 })
 
 test('foreground Pi preserves legacy MCP tools and spawns a V2-owned server only once; schedules omit native MCP', { timeout: 15_000 }, async (context) => {

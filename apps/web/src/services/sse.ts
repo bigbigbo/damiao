@@ -1,4 +1,4 @@
-import { AgentEvent, BrainDelta as BrainDeltaFrame, type EventSeq } from '@damiao/contracts'
+import { AgentEvent, BrainDelta as BrainDeltaFrame, BrainQueueSnapshot, type EventSeq } from '@damiao/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
 import {
   CursorExpiredError,
@@ -122,6 +122,7 @@ export interface StreamEventsOptions {
   readonly onOpen?: () => void
   readonly onEvent: (event: AgentEvent) => void
   readonly onDelta?: (delta: BrainDeltaFrame) => void
+  readonly onBrainQueue?: (snapshot: BrainQueueSnapshot) => void
 }
 
 export type StreamEventsError =
@@ -140,8 +141,10 @@ export function streamEvents(
 ): Effect.Effect<void, StreamEventsError> {
   const fetchFn = options.fetchImpl ?? browserFetch
   const baseUrl = (options.baseUrl ?? '').replace(/\/$/, '')
-  const query = options.after !== undefined ? `?after=${encodeURIComponent(String(options.after))}` : ''
-  const url = `${baseUrl}/v1/events/stream${query}`
+  const query = new URLSearchParams()
+  if (options.after !== undefined) query.set('after', String(options.after))
+  if (options.onBrainQueue) query.set('brainQueue', '1')
+  const url = `${baseUrl}/v1/events/stream${query.size ? `?${query}` : ''}`
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${options.token}`,
@@ -198,6 +201,13 @@ export function streamEvents(
         buffer = parsed.remainder
 
         for (const frame of parsed.frames) {
+          if (frame.event === 'brain.queue') {
+            const snapshot = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(BrainQueueSnapshot))(frame.data).pipe(
+              Effect.mapError((error) => new DecodeError({ message: error.message })),
+            )
+            options.onBrainQueue?.(snapshot)
+            continue
+          }
           if (frame.event === 'brain.delta') {
             const delta = yield* decodeBrainDeltaFrame(frame)
             options.onDelta?.(delta)

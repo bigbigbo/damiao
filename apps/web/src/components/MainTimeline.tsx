@@ -32,6 +32,8 @@ export interface MainTimelineProps {
   readonly assistantName?: string
   readonly messages: ReadonlyArray<Message>
   readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
+  readonly brainQueue?: MessageItemProps['brainQueue']
+  readonly steerBrain?: MessageItemProps['steerBrain']
   readonly brainFailures?: Readonly<Record<string, string>>
   readonly threads?: ReadonlyArray<Thread>
   readonly pendingDecisions: ReadonlyArray<Decision>
@@ -67,6 +69,8 @@ export function MainTimeline({
   assistantName = defaultAssistantName,
   messages,
   readReceipts = {},
+  brainQueue,
+  steerBrain,
   brainFailures = {},
   threads = [],
   pendingDecisions,
@@ -173,6 +177,8 @@ export function MainTimeline({
               <ConversationTurn key={key} messageItem={{
                 message, assistantName,
                 readReceipt: readReceipts[message.id],
+                brainQueue: history ? undefined : brainQueue,
+                steerBrain,
                 brainFailure: brainFailures[message.id],
                 linkedThreadId,
                 linkedThreadTitle: linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined,

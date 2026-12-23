@@ -62,7 +62,7 @@ export function Composer({
   const quote = externalQuote === undefined ? snapshot.context.quote : externalQuote
   const isSubmitting = snapshot.matches('submitting')
   const effectivePlaceholder = isRunning
-    ? `${assistantName} 正在推进中，随时输入可插话补充或纠偏...`
+    ? `${assistantName} 正在推进中，新消息将按顺序处理...`
     : placeholder
 
   const previousQuote = useRef(quote)
@@ -166,8 +166,9 @@ export function Composer({
           name={testId ?? 'composer-input'}
           aria-label={ariaLabel}
           rows={2}
-          disabled={disabled || isSubmitting}
-          value={draft}
+          disabled={disabled}
+          readOnly={isSubmitting}
+          value={isSubmitting ? '' : draft}
           onChange={(event) => {
             send({ type: 'CHANGE_DRAFT', value: event.target.value })
             presence?.input()
@@ -236,7 +237,7 @@ export function Composer({
               </>
             ) : null}
             <span className="hidden pl-1 text-[11px] text-[var(--damiao-text-muted)] sm:inline">
-              {isRunning ? 'Enter 实时插话 / Shift+Enter 换行' : 'Enter 发送 / Shift+Enter 换行'}
+              {isRunning ? 'Enter 发送并排队 / Shift+Enter 换行' : 'Enter 发送 / Shift+Enter 换行'}
             </span>
           </div>
 
@@ -261,8 +262,8 @@ export function Composer({
               variant="default"
               size="icon"
               disabled={disabled || isSubmitting || uploading > 0 || (!draft.trim() && !attachments.length)}
-              aria-label={isRunning ? '插话发送' : '发送消息'}
-              title={isRunning ? '实时插话并入当前推理回合' : '发送消息'}
+              aria-label="发送消息"
+              title={isRunning ? '发送并排队' : '发送消息'}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void triggerSubmit()}
               className="size-10 rounded-full disabled:border-transparent disabled:bg-[var(--damiao-surface-disabled)] disabled:bg-none disabled:text-[var(--damiao-text-muted)] disabled:opacity-70 disabled:shadow-none md:size-8"

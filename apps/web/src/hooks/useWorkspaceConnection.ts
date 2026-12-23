@@ -6,7 +6,7 @@ import { Effect } from 'effect'
 import { useCallback, useMemo, useRef } from 'react'
 import { connectionMachine, type ConnectionMachineInput } from '../machines/connectionMachine.js'
 import { queryKeys } from '../queries/keys.js'
-import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, getCachedThread, refreshWorkspaceMeta } from '../queries/sync.js'
+import { applyBootstrapSnapshot, applyBrainDelta, applyBrainQueue, applySseEvent, getCachedThread, refreshWorkspaceMeta } from '../queries/sync.js'
 import { getWorkspaceCanvas } from '../router.js'
 import { createApiClient } from '../services/api.js'
 import { isConversationForeground, type ConversationNotifications } from '../services/conversationNotifications.js'
@@ -64,6 +64,9 @@ export function useWorkspaceConnection(
       const attempt = (streamAttemptRef.current += 1)
       return Effect.runPromise(api.streamEvents({
         after, signal, onEvent, onDelta,
+        onBrainQueue: (snapshot) => {
+          if (!signal.aborted) applyBrainQueue(queryClient, snapshot)
+        },
         onOpen: () => {
           onOpen()
           if (attempt > 1) {

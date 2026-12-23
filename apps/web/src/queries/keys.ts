@@ -17,6 +17,7 @@ export interface WorkspaceMetaSnapshot {
   readonly enabledMiniApps: Bootstrap['enabledMiniApps']
   readonly effectiveBrainModel: EffectiveBrainModel | null
   readonly activeBrainMessages?: readonly string[]
+  readonly brainQueue?: Bootstrap['brainQueue']
 }
 
 export type StreamingActivityStep = BrainActivityStep

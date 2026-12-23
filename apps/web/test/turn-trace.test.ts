@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type BrainDelta, type Message, type MessagePage, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
+import { EventSeq, MessageId, ThreadId, type BrainDelta, type BrainQueueSnapshot, type Message, type MessagePage, type MessageReadReceipt, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
 import { notifyManager, QueryClient, QueryClientProvider, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { groupTurnBlocks, projectBrainDelta } from '../src/queries/activityProjection.js'
@@ -361,4 +361,96 @@ test('a settling side-chat draft stays visible without keeping the composer in r
   assert.equal(query(`streaming-draft-${source}`), null)
   assert.equal(query('thread-composer')?.getAttribute('data-running'), 'true')
   assert.ok(query('streaming-draft-pending'))
+})
+
+test('both conversations render explicit steering only for eligible queued messages, including before the first delta', async (context) => {
+  for (const threadId of [null, ThreadId.make('queue-thread')]) {
+    await context.test(threadId ?? 'main', async (t) => {
+      const { window, restore } = mountDom()
+      const { act, createElement } = await import('react')
+      const { createRoot } = await import('react-dom/client')
+      const { MainTimeline } = await import('../src/components/MainTimeline.js')
+      const { ThreadPanel } = await import('../src/components/ThreadPanel.js')
+      const root = createRoot(window.document.getElementById('root')!)
+      const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+      t.after(async () => { await act(() => root.unmount()); client.clear(); restore() })
+
+      const running = message('user', { threadId })
+      const row = (id: string, seq: number) => message('user', { id: MessageId.make(id), seq: EventSeq.make(seq), threadId })
+      const queued = row('queued-one', 3)
+      const next = row('queued-two', 4)
+      const old = row('already-read', 1)
+      const messages = [old, { ...running, seq: EventSeq.make(2) }, queued, next]
+      const snapshot: BrainQueueSnapshot = {
+        queuedMessageIds: [queued.id, next.id],
+        running: { messageId: running.id, threadId, canSteer: true },
+      }
+      if (threadId) {
+        const thread: Thread = { id: threadId, title: null, summary: null, status: 'open', version: 1, updatedAt }
+        client.setQueryData(queryKeys.thread(threadId), { pages: [{ thread, messages, nextBefore: null }], pageParams: [undefined] })
+      }
+      const requests: unknown[] = []
+      const response = Promise.withResolvers<Response>()
+      const api = createApiClient({ getToken: () => 'fixture', fetchImpl: async (input, init) => {
+        assert.ok(String(input).endsWith('/v1/brain/steer'))
+        assert.equal(init?.method, 'POST')
+        requests.push(JSON.parse(String(init?.body)))
+        return requests.length === 1 ? response.promise
+          : requests.length === 2 ? Response.json({ error: 'Unavailable' }, { status: 503 })
+            : Response.json({ steered: true, messageId: queued.id, targetMessageId: running.id })
+      } })
+      const receiptFor = (id: MessageId): MessageReadReceipt =>
+        ({ messageId: id, threadId, mode: 'acknowledged', note: null, readAt: updatedAt })
+      let streamingDrafts: StreamingDraft[] = []
+      const render = (brainQueue: BrainQueueSnapshot, readReceipts = { [old.id]: receiptFor(old.id) }) =>
+        act(() => root.render(createElement(QueryClientProvider, { client }, threadId
+          ? createElement(ThreadPanel, { api, threadId, brainQueue, readReceipts, pendingDecisions: [], streamingDrafts,
+              onOpenThread() {}, async onAnswerDecision() {} })
+          : createElement(MainTimeline, { messages, brainQueue, readReceipts, steerBrain: api.steerBrain,
+              pendingDecisions: [], streamingDrafts, isLoading: false, isFetchingOlder: false, hasOlderMessages: false,
+              onLoadOlder() {}, onOpenThreadById() {}, async onSendMessage() {}, async onAnswerDecision() {} }))))
+      const button = (id: string) => window.document.querySelector<HTMLButtonElement>(`[data-testid="message-steer-${id}"]`)
+      const flush = async (when: () => boolean) => {
+        for (let i = 0; i < 10 && !when(); i += 1) {
+          await act(() => new Promise<void>((resolve) => notifyManager.schedule(resolve)))
+        }
+        assert.ok(when())
+      }
+
+      await render({ ...snapshot, running: { ...snapshot.running!, threadId: threadId ? null : ThreadId.make('other') } })
+      assert.equal(button(queued.id), null)
+      await render(snapshot)
+      assert.equal(button(running.id), null)
+      assert.equal(button(old.id), null)
+      assert.equal(button(queued.id)?.parentElement?.textContent, '排队中插队')
+      assert.equal(button(next.id)?.textContent, '插队')
+      await act(() => {
+        button(queued.id)?.click()
+        button(queued.id)?.click()
+      })
+      await flush(() => button(queued.id)?.disabled === true)
+      streamingDrafts = [{ id: running.id, threadId, content: 'First chunk', updatedAt }]
+      await render(snapshot)
+      assert.equal(button(queued.id)?.textContent, '插队中...')
+      assert.equal(button(queued.id)?.disabled, true)
+      assert.equal(button(next.id)?.disabled, false)
+      await act(() => { button(queued.id)?.click() })
+      assert.deepEqual(requests, [{ messageId: queued.id, threadId }])
+      response.resolve(Response.json({ steered: false, messageId: queued.id, targetMessageId: null }))
+      await flush(() => button(queued.id)?.parentElement?.textContent?.includes('未能插队') === true)
+      streamingDrafts = [{ id: running.id, threadId, content: 'First chunk, more text', updatedAt }]
+      await render(snapshot)
+      assert.match(button(queued.id)?.parentElement?.textContent ?? '', /未能插队/)
+      assert.equal(button(queued.id)?.disabled, false)
+      await act(() => button(queued.id)?.click())
+      await flush(() => button(queued.id)?.parentElement?.textContent?.includes('插队请求失败') === true)
+      await act(() => button(queued.id)?.click())
+      await flush(() => button(queued.id) === null)
+      await render({ ...snapshot, queuedMessageIds: [next.id] }, { [old.id]: receiptFor(old.id), [queued.id]: receiptFor(queued.id) })
+      assert.equal(button(queued.id), null)
+      assert.ok(window.document.querySelector(`[data-testid="message-read-receipt-${queued.id}"]`))
+      await render({ ...snapshot, running: null })
+      assert.equal(button(next.id), null)
+    })
+  }
 })

@@ -1,4 +1,4 @@
-import { projectTurnBlocks, type AgentEvent, type Bootstrap, type Message, type TurnBlock } from '@damiao/contracts'
+import { projectTurnBlocks, type AgentEvent, type Bootstrap, type BrainQueueSnapshot, type Message, type TurnBlock } from '@damiao/contracts'
 import { extractMessageMeta, type parseEventSummary } from '../services/payloads.js'
 import type { BrainDeltaFrame } from '../services/sse.js'
 import type { StreamingDraft, WorkspaceMetaSnapshot } from './keys.js'
@@ -12,7 +12,14 @@ export function projectRefreshedMeta(prev: WorkspaceMetaSnapshot | undefined, sn
     enabledMiniApps: snapshot.enabledMiniApps,
     effectiveBrainModel: snapshot.effectiveBrainModel ?? prev?.effectiveBrainModel ?? null,
     activeBrainMessages: newer ? prev.activeBrainMessages : snapshot.activeBrainMessages,
+    brainQueue: prev?.brainQueue ?? snapshot.brainQueue,
   }
+}
+
+export function canSteerMessage(queue: BrainQueueSnapshot | undefined, message: Message) {
+  const running = queue?.running
+  return message.role === 'user' && running?.canSteer === true && running.threadId === message.threadId
+    && running.messageId !== message.id && queue?.queuedMessageIds.includes(message.id) === true
 }
 
 export function projectPendingMessage(

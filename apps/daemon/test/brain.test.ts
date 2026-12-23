@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import {
-  ClientRequestId, defaultAssistantSoul, TurnTraceRef,
-  type AgentEvent, type AssistantSoul, type Bootstrap, type MessageResult, type Thread, type ThreadPage,
+  ClientRequestId, defaultAssistantSoul, MessageId, TurnTraceRef,
+  type AgentEvent, type AssistantSoul, type Bootstrap, type BrainQueueSnapshot, type MessageResult, type SteerBrainResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Deferred, Effect, Layer, Option, Schema } from 'effect'
 import {
@@ -81,10 +81,10 @@ async function fixture(context: TestContext) {
     return {
       ...daemon, json, run, store,
       chat: (content: string, request = command()) => json<MessageResult>('/messages', 201, { ...request, content }),
-      events: async (after = 0) => {
+      events: async (after = 0, brainQueue = false) => {
         const controller = new AbortController()
         context.after(() => controller.abort())
-        const response = await fetch(`${url}/events/stream?after=${after}`, {
+        const response = await fetch(`${url}/events/stream?after=${after}${brainQueue ? '&brainQueue=1' : ''}`, {
           headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
         })
         assert.equal(response.status, 200)
@@ -123,6 +123,12 @@ async function fixture(context: TestContext) {
             while (true) {
               const frame = await next()
               if (frame.event === 'brain.delta' && predicate(frame.data)) return frame.data as BrainDelta
+            }
+          },
+          async untilQueue(predicate: (snapshot: BrainQueueSnapshot) => boolean) {
+            while (true) {
+              const frame = await next()
+              if (frame.event === 'brain.queue' && predicate(frame.data)) return frame.data as BrainQueueSnapshot
             }
           },
         }
@@ -415,7 +421,7 @@ test('keeps create_side_chat mounted in main chat (never in side chats) and link
   assert.deepEqual(mounted.map(({ context }) => context.message.content), [...otherMainMessages, requestText])
 })
 
-test('a running turn streams tool activity, takes a mid-run interjection as a steer (including side-chat creation) and settles cleanly on /v1/brain/abort', async (context) => {
+test('a running turn accepts explicit steers, persists their trace (including side-chat creation) and settles cleanly on abort', async (context) => {
   const { start } = await fixture(context)
   const steeredTexts: string[] = []
   const createDuringRun = '给 DEMO-103 开个旁聊'
@@ -477,6 +483,13 @@ test('a running turn streams tool activity, takes a mid-run interjection as a st
   })
   const sideSource = await daemon.chat(createDuringRun)
   const interjection = await daemon.chat('顺便把 MCP 和 Skills 放到同一个新 Tab 里')
+  await waitFor(() => daemon.json<Bootstrap>('/bootstrap', 200), ({ brainQueue }) => brainQueue?.queuedMessageIds.length === 2)
+  assert.deepEqual(steeredTexts, [])
+  for (const { message } of [sideSource, interjection]) {
+    assert.deepEqual(await daemon.json<SteerBrainResult>('/brain/steer', 200, { messageId: message.id, threadId: null }), {
+      steered: true, messageId: message.id, targetMessageId: first.message.id,
+    })
+  }
   const finished = new Map<string, BrainDelta>()
   while (finished.size < 3) {
     const delta = await stream.untilDelta(({ step }) => step?.status === 'done')
@@ -499,7 +512,10 @@ test('a running turn streams tool activity, takes a mid-run interjection as a st
   assert.deepEqual(steeredTexts, [createDuringRun, '顺便把 MCP 和 Skills 放到同一个新 Tab 里'])
   const receipt = (id: string) => afterSteer.readReceipts?.find(({ messageId }) => messageId === id)
   assert.deepEqual([receipt(sideSource.message.id)?.mode, receipt(interjection.message.id)?.mode], ['acknowledged', 'acknowledged'])
-  assert.match(receipt(interjection.message.id)?.note ?? '', /实时插话/)
+  assert.equal(receipt(interjection.message.id)?.note, '已手动插队并入当前推理回合')
+  const savedTrace = afterSteer.messages.find(({ role }) => role === 'assistant')?.refs.find(Schema.is(TurnTraceRef))
+  assert.deepEqual(savedTrace?.blocks.filter((block) => block.kind === 'tool' && block.stepKind === 'steer').map(({ id }) => id),
+    [sideSource, interjection].map(({ message }) => `steer-${message.id}`))
   assert.deepEqual(afterSteer.threads?.map(({ title }) => title), ['DEMO-103'])
   assert.equal(afterSteer.messages.filter(({ role }) => role === 'assistant').length, 1)
 
@@ -519,6 +535,157 @@ test('a running turn streams tool activity, takes a mid-run interjection as a st
   const events = await daemon.run(daemon.store.read((db) =>
     db.prepare("SELECT COUNT(*) FROM events WHERE type = 'brain.failed'").pluck().get()))
   assert.equal(events, 0)
+})
+
+test('foreground messages queue FIFO before any delta, including after abort; cross-scope and non-waiting IDs cannot steer', async (context) => {
+  const { start } = await fixture(context)
+  const started = deferred<void>()
+  const finishA = deferred<void>()
+  const startedB = deferred<void>()
+  const finishB = deferred<void>()
+  const startedAgain = deferred<void>()
+  const finishNormally = deferred<void>()
+  const runs: string[] = []
+  const steers: string[] = []
+  const daemon = await start(({ context: { message }, onSessionReady }) => Effect.promise(async () => {
+    runs.push(message.content)
+    if (message.content === 'A') {
+      const cleanup = onSessionReady?.({
+        async steer(text) { steers.push(text); return true },
+        async abort() { finishA.resolve() },
+      })
+      started.resolve()
+      try { await finishA.promise } finally { cleanup?.() }
+    } else if (message.content === 'B') {
+      startedB.resolve()
+      await finishB.promise
+    } else if (message.content === 'A again') {
+      startedAgain.resolve()
+      await finishNormally.promise
+    }
+    return `reply ${message.content}`
+  }))
+  const stream = await daemon.events(0, true)
+  const { message: a } = await daemon.chat('A')
+  await started.promise
+  const { message: b } = await daemon.chat('B')
+  const { message: c } = await daemon.chat('C')
+  const thread = await daemon.json<Thread>('/threads', 201, command())
+  const { message: side } = await daemon.json<MessageResult>(`/threads/${thread.id}/messages`, 201, {
+    ...command(thread.version), content: 'side',
+  })
+  const queued = await stream.untilQueue(({ queuedMessageIds }) => queuedMessageIds.length === 3)
+  assert.deepEqual(queued, {
+    queuedMessageIds: [b.id, c.id, side.id],
+    running: { messageId: a.id, threadId: null, canSteer: true },
+  })
+  assert.deepEqual((await daemon.json<Bootstrap>('/bootstrap', 200)).brainQueue, queued)
+  await daemon.json('/brain/steer', 400, {})
+  for (const [messageId, threadId, reason] of [
+    [a.id, null, 'not_waiting'],
+    [MessageId.make('unknown'), null, 'not_waiting'],
+    [b.id, thread.id, 'scope_mismatch'],
+    [side.id, thread.id, 'scope_mismatch'],
+  ] as const) {
+    assert.deepEqual(await daemon.json('/brain/steer', 200, { messageId, threadId }),
+      { steered: false, messageId, targetMessageId: null, reason })
+  }
+  assert.deepEqual(runs, ['A'])
+  assert.deepEqual(steers, [])
+  assert.deepEqual(await daemon.json('/brain/abort', 200, { threadId: null }), { aborted: true, messageId: a.id })
+  await startedB.promise
+  assert.deepEqual(runs, ['A', 'B'])
+  assert.equal((await daemon.json<SteerBrainResult>('/brain/steer', 200, { messageId: b.id })).reason, 'not_waiting')
+  finishB.resolve()
+  await stream.until(repliesTo(b.id))
+  await stream.until(repliesTo(c.id))
+  await stream.until(repliesTo(side.id))
+  stream.close()
+  assert.deepEqual(runs, ['A', 'B', 'C', 'side'])
+  assert.deepEqual((await daemon.json<Bootstrap>('/bootstrap', 200)).messages.filter(({ role }) => role === 'assistant')
+    .map(({ content }) => content), ['reply B', 'reply C'])
+
+  const { message: next } = await daemon.chat('A again')
+  await startedAgain.promise
+  const { message: nextB } = await daemon.chat('B')
+  const { message: nextC } = await daemon.chat('C')
+  await waitFor(() => daemon.json<Bootstrap>('/bootstrap', 200), ({ brainQueue }) =>
+    brainQueue?.queuedMessageIds.includes(nextC.id) === true)
+  assert.deepEqual(runs.slice(4), ['A again'])
+  finishNormally.resolve()
+  const snapshot = await waitFor(() => daemon.json<Bootstrap>('/bootstrap', 200), ({ activeBrainMessages, messages }) =>
+    activeBrainMessages?.length === 0 && messages.filter(({ role }) => role === 'assistant').length === 5)
+  assert.deepEqual(runs.slice(4), ['A again', 'B', 'C'])
+  for (const id of [next.id, nextB.id, nextC.id]) {
+    assert.equal(snapshot.readReceipts?.find(({ messageId }) => messageId === id)?.mode, 'replied')
+  }
+})
+
+test('a steer racing the target finish is exclusive; rejection or throw restores the original FIFO position', async (context) => {
+  for (const outcome of ['accept', 'reject', 'throw'] as const) {
+    await context.test(outcome, async (t) => {
+      const { start } = await fixture(t)
+      const ready = deferred<void>()
+      const finish = deferred<void>()
+      const closed = deferred<void>()
+      const claimed = deferred<void>()
+      const decide = deferred<void>()
+      const runs: string[] = []
+      const steerCalls: string[] = []
+      const daemon = await start(({ context: { message }, onSessionReady }) => Effect.promise(async () => {
+        runs.push(message.content)
+        if (message.content === 'A') {
+          const cleanup = onSessionReady?.({
+            async steer(text) {
+              steerCalls.push(text)
+              claimed.resolve()
+              await decide.promise
+              if (outcome === 'throw') throw new Error('SDK rejected delivery')
+              return outcome === 'accept'
+            },
+            async abort() {},
+          })
+          ready.resolve()
+          await finish.promise
+          cleanup?.()
+          closed.resolve()
+        }
+        return `reply ${message.content}`
+      }))
+      const { message: a } = await daemon.chat('A')
+      await ready.promise
+      const { message: b } = await daemon.chat('B')
+      const { message: c } = await daemon.chat('C')
+      await waitFor(() => daemon.json<Bootstrap>('/bootstrap', 200), ({ brainQueue }) => brainQueue?.queuedMessageIds.length === 2)
+      const input = { messageId: b.id }
+      const steering = daemon.json<SteerBrainResult>('/brain/steer', 200, input)
+      await claimed.promise
+      assert.equal((await daemon.json<SteerBrainResult>('/brain/steer', 200, input)).reason, 'not_waiting')
+      finish.resolve()
+      await closed.promise
+      assert.equal((await daemon.json<SteerBrainResult>('/brain/steer', 200, { messageId: c.id })).reason, 'no_active_turn')
+      assert.deepEqual(runs, ['A'], 'the finishing target holds the permit while delivery is unresolved')
+      decide.resolve()
+      assert.deepEqual(await steering, {
+        steered: outcome === 'accept', messageId: b.id, targetMessageId: a.id,
+        ...(outcome === 'accept' ? {} : { reason: 'not_accepted' }),
+      })
+      const snapshot = await waitFor(() => daemon.json<Bootstrap>('/bootstrap', 200), ({ activeBrainMessages, messages }) =>
+        activeBrainMessages?.length === 0 && messages.some(({ content }) => content === 'reply C'))
+      assert.deepEqual(steerCalls, ['B'])
+      assert.deepEqual(runs, outcome === 'accept' ? ['A', 'C'] : ['A', 'B', 'C'])
+      const step = snapshot.messages.find(({ content }) => content === 'reply A')?.refs.find(Schema.is(TurnTraceRef))
+        ?.blocks.find(({ id }) => id === `steer-${b.id}`)
+      assert.equal(Boolean(step), outcome === 'accept')
+      assert.equal(snapshot.readReceipts?.find(({ messageId }) => messageId === b.id)?.mode,
+        outcome === 'accept' ? 'acknowledged' : 'replied')
+      if (outcome === 'accept') {
+        const brain = Option.getOrThrow(await daemon.run(Effect.serviceOption(BrainService)))
+        assert.deepEqual(await daemon.run(brain.run(b.id)), { status: 'acknowledged', messageId: b.id })
+        assert.deepEqual(runs, ['A', 'C'])
+      }
+    })
+  }
 })
 
 test('foreground SSE and reloaded replies share the ordered turn trace, with only final text in content', async (context) => {
