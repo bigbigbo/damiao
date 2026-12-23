@@ -59,7 +59,7 @@ export function gate(db: Connection, now: Date, ports: GatePorts, markdown: stri
   const main = mainStatus(db)
   const { lastInteractionAt, composingUntil } = ports.presence.snapshot(ms)
   const guard = Math.max(lastInteractionAt ? lastInteractionAt + 15_000 : 0, composingUntil,
-    main.replyAt ? Date.parse(main.replyAt) + 120_000 : 0)
+    main.replyAt ? Date.parse(main.replyAt) + 15_000 : 0)
   if (ports.activeTurns() || main.unanswered || guard > ms) return { reason: 'busy', wakeAt: Math.max(guard, ms + 1000) }
   const day = logicalDay(now)
   if (tokenCap !== undefined) {
