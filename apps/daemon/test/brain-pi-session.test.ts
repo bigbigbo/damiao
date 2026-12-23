@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
 import {
-  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, defaultAssistantName,
+  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, defaultAssistantName,
   type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Schema } from 'effect'
@@ -1258,6 +1258,9 @@ test('a persisted Pi turn keeps a real Mini-App proposal and a created side chat
   const proposedSnapshot = await settled(({ messages }) => messages.at(-1)?.content === proposal || requests.length > 1)
   assert.equal(requests.length, 1, wireText(1, 'tool').join('\n'))
   assert.equal(proposedSnapshot.messages.at(-1)?.content, proposal)
+  const trace = proposedSnapshot.messages.at(-1)?.refs.find(Schema.is(TurnTraceRef))
+  const step = trace?.blocks.find((block) => block.kind === 'tool' && block.toolName === 'propose_mini_app')
+  assert.equal(step?.status, 'done', 'Committing an approval is a successful tool outcome, even before Pi sends tool_execution_end')
   const proposed = reopenMainSession(stateDir)
   assert.equal(proposed.getEntries().some((entry) => entry.type === 'custom' && entry.customType === 'damiao-turn-rollback'), false)
   assert.ok(proposed.buildSessionContext().messages.some((entry) => entry.role === 'assistant'

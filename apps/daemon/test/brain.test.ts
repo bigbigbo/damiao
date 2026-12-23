@@ -628,3 +628,13 @@ test('trace durations use starts, close interrupted blocks, and keep the final s
   assert.equal(safe.ref?.finalTextId, undefined)
   assert.ok(safe.ref?.truncated && Buffer.byteLength(JSON.stringify(safe.ref)) <= 64 * 1024)
 })
+
+test('only the tool that committed the proposal is marked done before its SDK end event', () => {
+  const trace = makeTurnTrace()
+  trace.record({ text: '', step: { id: 'other', kind: 'tool', toolName: 'lookup', label: 'Lookup', status: 'running' } }, 100)
+  trace.record({ text: '', step: { id: 'proposal', kind: 'tool', toolName: 'propose', label: 'Propose', status: 'running' } }, 200)
+  const committed = trace.finish(350, 'Approval', 'proposal', 'propose')
+  assert.deepEqual(committed.ref?.blocks.map(({ id, status }) => [id, status]), [['other', 'error'], ['proposal', 'done']])
+  const fallback = trace.finish(350, 'Side chat created', 'proposal')
+  assert.deepEqual(fallback.ref?.blocks.map(({ id, status }) => [id, status]), [['other', 'error'], ['proposal', 'error']])
+})

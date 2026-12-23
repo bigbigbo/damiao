@@ -54,6 +54,7 @@ export interface BrainTool {
 export interface BrainMiniAppGate {
   proposeDecision(input: {
     readonly kind: 'external_write' | 'app_enable'
+    readonly toolName: string
     readonly content: string
     readonly details: { readonly [key: string]: JsonValue }
   }): Promise<PendingDecision>

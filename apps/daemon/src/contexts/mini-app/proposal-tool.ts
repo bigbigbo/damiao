@@ -22,8 +22,9 @@ const ProposeMiniApp = Schema.Struct({
 })
 
 export function proposeMiniAppTool(host: MiniAppHost['Service'], gate: BrainMiniAppGate): BrainTool {
+  const toolName = 'propose_mini_app'
   return {
-    name: 'propose_mini_app',
+    name: toolName,
     description: 'Build a global Mini-App and end the turn with an enable approval card. '
       + 'Use a new version, inline scripts calling window.damiao.request(method, path, body, query) or '
       + 'window.damiao.request({ method, path, body, query }) and window.damiao.onUpdate(fn) '
@@ -57,7 +58,7 @@ export function proposeMiniAppTool(host: MiniAppHost['Service'], gate: BrainMini
         ...validated, proposeEnable: false, requireNewVersion: true,
       }))
       signal?.throwIfAborted()
-      return gate.proposeDecision({ kind: 'app_enable', content, details: appEnableDetails(installed) })
+      return gate.proposeDecision({ kind: 'app_enable', toolName, content, details: appEnableDetails(installed) })
     },
   }
 }

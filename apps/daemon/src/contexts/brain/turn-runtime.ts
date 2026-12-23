@@ -113,10 +113,10 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         isAccepting, refs, sideChatRefs,
         miniAppGate: {
           recordRef: (ref) => { refs.push(ref) },
-          async proposeDecision({ kind, content, details }) {
+          async proposeDecision({ kind, toolName, content, details }) {
             if (completed?.status === 'pending_decision') return completed
             if (!isAccepting()) throw inferenceError()
-            const { ref } = trace.finish(clock.currentTimeMillisUnsafe(), content, 'proposal')
+            const { ref } = trace.finish(clock.currentTimeMillisUnsafe(), content, 'proposal', toolName)
             return finish(Effect.runSync(conversation.saveBrainProposal(message, {
               content, refs: ref ? [...refs, ref] : [...refs],
             }, {

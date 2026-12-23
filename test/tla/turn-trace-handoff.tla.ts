@@ -2,6 +2,8 @@
 // and one possible failed reply read. No database replacement or resync.
 let turn: 'streaming' | 'stopping' | 'saved' = 'streaming'
 let stoppedPrefix = 0
+let proposalTool: 'notStarted' | 'running' | 'committed' | 'sdkEnded' = 'notStarted'
+let savedProposalTool: 'none' | 'done' | 'error' = 'none'
 let durableFrame = false
 let draft = true
 let draftText = 1
@@ -24,11 +26,30 @@ export function abortTurn() {
   stoppedPrefix = tailPublished ? 2 : 1
 }
 
+export function startProposalTool() {
+  if (turn === 'streaming' && proposalTool === 'notStarted') proposalTool = 'running'
+}
+
+// mini-app/proposal-tool.ts: execute commits through turn-runtime.ts's
+// proposeDecision before the SDK emits tool_execution_end.
+export function commitProposal() {
+  if (turn !== 'streaming' || proposalTool !== 'running') return
+  proposalTool = 'committed'
+  savedProposalTool = 'done'
+  savedText = tailPublished ? 2 : 1
+  turn = 'saved'
+}
+
+export function deliverProposalToolEnd() {
+  if (proposalTool === 'committed') proposalTool = 'sdkEnded'
+}
+
 // turn-trace.ts: finish closes and saves the observed prefix.
 /** @fair */
 export function commitReply() {
   if (turn === 'saved') return
   savedText = tailPublished ? 2 : 1
+  if (proposalTool === 'running') savedProposalTool = 'error'
   turn = 'saved'
 }
 
@@ -78,6 +99,8 @@ const visibleDraft = () => draft && fetch !== 'cached'
 const visibleReply = () => fetch === 'cached'
 export const alwaysOneVisibleRow = () => visibleDraft() !== visibleReply()
 export const abortKeepsOnlyPublishedPrefix = () => !stoppedPrefix || turn !== 'saved' || savedText === stoppedPrefix
+export const committedProposalIsNotFailure = () =>
+  (proposalTool !== 'committed' && proposalTool !== 'sdkEnded') || savedProposalTool === 'done'
 
 /** @always */
 export const noLateDeltaAfterReplyEvent = (before: { durableFrame: boolean; draftText: number }) =>

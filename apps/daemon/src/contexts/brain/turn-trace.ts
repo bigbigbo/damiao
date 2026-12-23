@@ -74,17 +74,25 @@ export function makeTurnTrace() {
       blocks = projectTurnBlocks(blocks, delta, at)
       return delta
     },
-    finish(at: number, fallback: string, mode: 'reply' | 'abort' | 'proposal') {
+    finish(at: number, fallback: string, mode: 'reply' | 'abort' | 'proposal', committedToolName?: string) {
       const partial = blocks.findLast((block): block is Extract<TurnBlock, { kind: 'text' }> =>
         block.kind === 'text' && block.text.trim().length > 0)
       const captured = partial?.text.trim() ?? ''
       const final = mode === 'proposal' ? undefined : partial
       const content = mode === 'abort' ? captured : final && !final.id.startsWith('legacy-') ? captured : fallback
+      // Pi runs custom tools sequentially. The proposal commits inside execute, before tool_execution_end.
+      const committedTool = mode === 'proposal' && committedToolName !== undefined
+        ? blocks.findLast((block) => block.kind === 'tool' && block.stepKind === 'tool'
+          && block.status === 'running' && block.toolName === committedToolName)
+        : undefined
       const settled = blocks.flatMap((block): TurnBlock[] => {
         if (block.kind === 'tool') {
           const start = toolStarts.get(`${block.stepKind}:${block.id}`)
           return [block.status === 'running'
-            ? { ...block, status: 'error', ...(start === undefined ? {} : { durationMs: Math.max(0, at - start) }) }
+            ? {
+              ...block, status: block === committedTool ? 'done' : 'error',
+              ...(start === undefined ? {} : { durationMs: Math.max(0, at - start) }),
+            }
             : block]
         }
         if (block.kind === 'text' && !block.text.trim()) return []
