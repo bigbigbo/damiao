@@ -172,7 +172,16 @@ test('SchedulesView discloses instructions and runs, updates via SSE, and can pa
   assert.equal(byId('focus-schedule-s-2').querySelector('[data-tone="warning"]')?.textContent?.trim(), '待处理')
   assert.ok(byId('focus-schedule-s-1').querySelector('[class*="--damiao-success-text"]'))
   assert.match(byId('focus-schedule-s-3').textContent ?? '', /上次：失败 11\/26 09:00 · 连接超时/)
-  for (const item of history) assert.doesNotMatch(byId(`focus-schedule-${item.id}`).textContent ?? '', /下次触发/)
+  const openList = byId('open-schedules')
+  const closedDetails = byId('closed-schedules') as HTMLDetailsElement
+  assert.equal(closedDetails.hasAttribute('open'), false)
+  assert.match(closedDetails.querySelector('summary')?.textContent ?? '', /已结束 \/ 已取消.*2/)
+  for (const item of [schedule, task, failed]) assert.ok(openList.contains(byId(`focus-schedule-${item.id}`)))
+  for (const item of history) {
+    assert.ok(closedDetails.contains(byId(`focus-schedule-${item.id}`)))
+    assert.equal(openList.contains(byId(`focus-schedule-${item.id}`)), false)
+    assert.doesNotMatch(byId(`focus-schedule-${item.id}`).textContent ?? '', /下次触发/)
+  }
   await act(() => detailsToggle('s-3').click())
   const failureDetails = document.getElementById(detailsToggle('s-3').getAttribute('aria-controls')!)!
   const warning = [...failureDetails.querySelectorAll('p')].find((line) => line.textContent?.trim() === '连接超时')

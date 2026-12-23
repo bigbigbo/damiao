@@ -171,6 +171,8 @@ function ScheduleRow({ item, api }: { item: Schedule; api: ApiClient }) {
 
 export function ScheduleSection({ api, schedules }: { api: ApiClient; schedules: ReturnType<typeof useSchedules> }) {
   const { data, isLoading, error } = schedules
+  const openItems = data?.items.filter(isOpenSchedule) ?? []
+  const closedItems = data?.items.filter((item) => !isOpenSchedule(item)) ?? []
   return (
     <section aria-labelledby="schedules-title" className="space-y-2.5">
       <h2 id="schedules-title" className="flex items-center gap-2 text-sm font-semibold">
@@ -179,12 +181,21 @@ export function ScheduleSection({ api, schedules }: { api: ApiClient; schedules:
       {isLoading ? <p role="status" className="text-sm text-[var(--damiao-text-secondary)]">正在读取定时任务…</p> : null}
       {error ? <p role="alert" className="text-sm text-[var(--damiao-danger-text)]">{formatApiError(error)}</p> : null}
       {data && !data.items.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">还没有定时任务。可以在对话中请助手按时提醒或核实状态。</p> : null}
-      {data?.items.length ? <ul className="divide-y divide-[var(--damiao-border-hairline)] rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
-        {data.items.map((item) => <ScheduleRow key={item.id} api={api} item={item} />)}
+      {data && data.items.length > 0 && !openItems.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">当前没有进行中的定时任务。</p> : null}
+      {openItems.length ? <ul data-testid="open-schedules" className="divide-y divide-[var(--damiao-border-hairline)] rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
+        {openItems.map((item) => <ScheduleRow key={item.id} api={api} item={item} />)}
       </ul> : null}
-      {data?.legacy.length ? <details className="group rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-xs">
-        <summary className="focus-summary flex items-center gap-2 px-3 py-2.5 font-medium text-[var(--damiao-text-secondary)]">
-          <ChevronDown size={14} className="group-open:rotate-180" aria-hidden="true" />旧 FOCUS 提醒记录 · 只读 <Badge className="ml-auto tabular-nums">{data.legacy.length}</Badge>
+      {closedItems.length ? <details data-testid="closed-schedules" className="group/closed rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-xs">
+        <summary className="focus-summary flex cursor-pointer items-center gap-2 px-3 py-2.5 font-medium text-[var(--damiao-text-secondary)]">
+          <ChevronDown size={14} className="group-open/closed:rotate-180" aria-hidden="true" />已结束 / 已取消 <Badge className="ml-auto tabular-nums">{closedItems.length}</Badge>
+        </summary>
+        <ul className="divide-y divide-[var(--damiao-border-hairline)] border-t border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
+          {closedItems.map((item) => <ScheduleRow key={item.id} api={api} item={item} />)}
+        </ul>
+      </details> : null}
+      {data?.legacy.length ? <details className="group/legacy rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] text-xs">
+        <summary className="focus-summary flex cursor-pointer items-center gap-2 px-3 py-2.5 font-medium text-[var(--damiao-text-secondary)]">
+          <ChevronDown size={14} className="group-open/legacy:rotate-180" aria-hidden="true" />旧 FOCUS 提醒记录 · 只读 <Badge className="ml-auto tabular-nums">{data.legacy.length}</Badge>
         </summary>
         <ul className="divide-y divide-[var(--damiao-border-hairline)] border-t border-[var(--damiao-border-hairline)] px-3">{data.legacy.map((entry, index) => <li key={`${entry.focusKey}:${index}`} className="wrap-anywhere py-2 leading-5">
           <p>{entry.title} · {entry.remindAt}</p><p className="text-[var(--damiao-text-secondary)]">{entry.reason}</p>
