@@ -1,12 +1,8 @@
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, sep } from 'node:path'
 import { Schema } from 'effect'
 import { HERDR_KEY_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../../platform/herdr-gateway.js'
-import { redactHerdrText, sanitizeHerdrExcerpt, stripAnsi } from '../../platform/herdr-redaction.js'
+import { sanitizeHerdrExcerpt, stripAnsi } from '../../platform/herdr-redaction.js'
 import type { WorkerRow } from './herdr-ledger.js'
-import { normalizeHerdrScreenLine } from './herdr-screen-telemetry.js'
 import { sendPrompt, type DispatchPrompt } from './herdr-send-prompt.js'
 
 type Gateway = HerdrGateway['Service']
@@ -26,8 +22,47 @@ export async function verifyHerdrWorker(gateway: Gateway, worker: WorkerRow, sig
   return live
 }
 
-const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+const amount = String.raw`\d+(?:\.\d+)?`
+const duration = `${amount}[ \t]*(?:ms|h|m|s)`
+const elapsed = new RegExp(`^${duration}(?:[ \t]+${duration}){0,3}$`, 'u')
+const clock = /^\d{2}:[0-5]\d:[0-5]\d$/u
+const counter = new RegExp(`^${amount}(?:[kKmMbB]?[ \t]+tok(?:ens?)?|[ \t]*[KMGT]i?B|[ \t]*%)$`, 'u')
+const sessionUsage = new RegExp(`^(Session:[ \t]+)${amount}([ \t]+AIC[ \t]+used)$`, 'u')
+const spinner = /^[ \t]*[\u2801-\u28ff](?:[ \t]+|$)/u
+const optionPrefix = /^[ \t]*(?:[>❯›▶][ \t]*)?(?:\d+[.):]|[A-Za-z][.)]|\[[ A-Za-z0-9]\]|[-+*])[ \t]+|^[ \t]*[>❯›▶][ \t]*/u
+const separator = /((?<!\S)[·|](?!\S))/u
+const reading = '\0' // Not present in ANSI-stripped screen text.
+const isTime = (value: string) => elapsed.test(value) || clock.test(value)
+const isReading = (field: string) => field.length <= 128 && field.split(',').every((part) => {
+  const value = part.trim()
+  return isTime(value) || counter.test(value)
+})
+function normalizeField(field: string) {
+  const value = field.trim()
+  if (isReading(value)) return reading
+  const usage = value.length <= 128 && sessionUsage.exec(value)
+  return usage ? `${usage[1]}${reading}${usage[2]}` : field
+}
+function normalizeHerdrScreenLine(raw: string): string {
+  const line = raw.trimEnd()
+  const body = line.replace(spinner, '')
+  const decoration = body === line ? '' : '\x01'
+  const option = optionPrefix.exec(body)
+  if (option) {
+    // Inside a menu label, only a padded right-hand time column is telemetry.
+    const label = body.slice(option[0].length)
+    const columns = label.split(/([ \t]{2,}|\t)/u)
+    const last = columns.at(-1)!
+    return !decoration && columns.length > 2 && !isReading(label) && last.length <= 128 && isTime(last)
+      ? option[0] + columns.slice(0, -2).join('') + reading : line
+  }
+  const fields = body.split(separator)
+  if (fields.length > 5 && body.trimStart().startsWith('|') && body.endsWith('|')) return decoration + body
+  return decoration + fields.map((field, index) =>
+    index % 2 || (!index && !decoration && fields.length > 1) ? field : normalizeField(field)).join('')
+}
 
+const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 export function herdrScreenFingerprints(raw: string) {
   const lines = stripAnsi(raw).split('\n').map(normalizeHerdrScreenLine)
   return {
@@ -43,39 +78,6 @@ export async function readHerdrWorker(gateway: Gateway, worker: WorkerRow, lines
   await verifyHerdrWorker(gateway, worker, signal)
   return { ...herdrScreenFingerprints(visible), visible: sanitizeHerdrExcerpt(visible, { maxLines: 60, maxBytes: 6000 }),
     recent: sanitizeHerdrExcerpt(recent, { maxLines: lines, maxBytes: 8000 }) }
-}
-
-const within = (root: string, path: string) => {
-  const distance = relative(root, path)
-  return distance !== '..' && !distance.startsWith(`..${sep}`) && !isAbsolute(distance)
-}
-
-async function canonicalRoots(roots: readonly string[]) {
-  return (await Promise.all(roots.map((root) => realpath(root).catch(() => null)))).filter((root) => root !== null)
-}
-
-export async function authorizedHerdrDirectory(directory: string, roots: readonly string[], cwd: string | null) {
-  if (!cwd || !isAbsolute(cwd)) return false
-  const [home, path, allowed] = await Promise.all([realpath(directory), realpath(cwd), canonicalRoots(roots)]).catch(() => [])
-  return Boolean(home && path && !within(home, path) && allowed?.some((root) => within(root, path)))
-}
-
-export async function readHerdrFile(directory: string, roots: readonly string[], input: string) {
-  const forbidden = () => new HerdrCommandFailure('forbidden_path', '文件须位于会话授权目录内。')
-  if (!isAbsolute(input)) throw forbidden()
-  const [path, home, allowed] = await Promise.all([realpath(input), realpath(directory), canonicalRoots(roots)])
-  const artifactRoot = join(home, 'artifacts')
-  const artifact = within(artifactRoot, path)
-  const envFile = (file: string) => file.split(sep).some((part) => part.startsWith('.env'))
-  if (envFile(path) || envFile(input) || (!artifact && (within(home, path) || !allowed.some((root) => within(root, path))))) throw forbidden()
-  const limit = 64 * 1024
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    if (!(await file.stat()).isFile() || await realpath(path) !== path) throw forbidden()
-    const bytes = Buffer.alloc(limit)
-    const { bytesRead } = await file.read(bytes, 0, limit, 0)
-    return redactHerdrText(bytes.toString('utf8', 0, bytesRead))
-  } finally { await file.close() }
 }
 
 export const nonblankHerdrText = Schema.String.check(Schema.makeFilter((text) => text.trim().length > 0 && !text.includes('\0')))
