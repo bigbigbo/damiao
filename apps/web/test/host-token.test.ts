@@ -2,19 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { JSDOM } from 'jsdom'
+import { mountDom } from './workspace-dom.js'
 
 test('remote App saves, replaces and clears the stored token across reloads, including on 401', async (context) => {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'https://remote.example.test', pretendToBeVisual: true })
-  const { window } = dom
-  const globals = {
-    window, self: window, document: window.document, scrollTo() {}, Node: window.Node, Element: window.Element, HTMLElement: window.HTMLElement,
-    MutationObserver: window.MutationObserver, getComputedStyle: window.getComputedStyle.bind(window),
-    requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
-    ResizeObserver: class { observe() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true,
-  }
-  const oldGlobals = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
-  Object.assign(globalThis, globals)
+  const { window, restore } = mountDom('https://remote.example.test')
   window.matchMedia = (media) => Object.assign(new window.EventTarget(), { media, matches: false })
   window.HTMLElement.prototype.scrollIntoView = () => {}
 
@@ -55,11 +46,7 @@ test('remote App saves, replaces and clears the stored token across reloads, inc
     await act(() => root.unmount())
     client.clear()
     fetchMock.mock.restore()
-    window.close()
-    for (const [key, descriptor] of oldGlobals) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-      else Reflect.deleteProperty(globalThis, key)
-    }
+    restore()
   })
 
   const query = <ElementType extends HTMLElement = HTMLElement>(selector: string) => window.document.querySelector<ElementType>(selector)

@@ -47,17 +47,21 @@ import {
 import { AssetKindIcon, assetKindDescription } from './AssetCapsule.js'
 import { AssetLightbox } from './AssetLightbox.js'
 import { MarkdownContent } from './MarkdownContent.js'
+import { GlassTabs, type GlassTabOption } from './liquid-glass/glass-tabs.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
 import { cn } from './ui/cn.js'
-import { Tabs, TabsList, TabsTrigger } from './ui/tabs.js'
 
-const scopeTabs: ReadonlyArray<{ readonly value: AssetScope; readonly label: string }> = [
+const scopeLabels: readonly { value: AssetScope; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'library', label: '资料库' },
   { value: 'artifacts', label: '产出' },
   { value: 'archived', label: '已归档' },
 ]
+const scopeTabs: readonly GlassTabOption<AssetScope>[] = scopeLabels.map(({ value, label }) => ({
+  value,
+  label: <span data-testid={`library-scope-${value}`}>{label}</span>,
+}))
 
 const kindOptions: ReadonlyArray<{ readonly value: AssetKind | 'all'; readonly label: string }> = [
   { value: 'all', label: '全部类型' },
@@ -528,15 +532,15 @@ export function LibraryView({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Tabs value={scope} onValueChange={(value) => dispatch({ type: 'scopeSelected', scope: value as AssetScope })}>
-              <TabsList className="rounded-xl border-b-0 bg-transparent px-0 py-0">
-                {scopeTabs.map((tab) => (
-                  <TabsTrigger key={tab.value} value={tab.value} data-testid={`library-scope-${tab.value}`}>
-                    {tab.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+            <GlassTabs
+              aria-label="资料库范围"
+              options={scopeTabs}
+              value={scope}
+              onValueChange={(value) => dispatch({ type: 'scopeSelected', scope: value })}
+              size="sm"
+              surface="frosted"
+              className="damiao-glass-scopes"
+            />
             <label className="flex items-center gap-1.5 text-[11px] text-[var(--damiao-text-muted)]">
               <span className="sr-only">按类型筛选</span>
               <select

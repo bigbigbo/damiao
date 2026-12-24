@@ -3,15 +3,22 @@ import { registerHooks } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
+const glassSource = new URL('../src/components/liquid-glass/', import.meta.url).href
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@tanstack/router-core/isServer') {
       // Let Router detect the DOM at runtime when a Node test mounts it in jsdom.
       return nextResolve(specifier, { ...context, conditions: [...context.conditions, 'development'] })
     }
-    if (specifier.endsWith('.js') && context.parentURL?.startsWith('file://')) {
+    const parent = context.parentURL
+    // The verbatim upstream sources use Vite-style extensionless imports.
+    const sourcePath = specifier.endsWith('.js') ? specifier.slice(0, -3)
+      : parent?.startsWith(glassSource) && specifier.startsWith('./') ? specifier
+      : null
+    if (sourcePath && parent?.startsWith('file://')) {
       for (const extension of ['.ts', '.tsx']) {
-        const candidate = new URL(`${specifier.slice(0, -3)}${extension}`, context.parentURL)
+        const candidate = new URL(`${sourcePath}${extension}`, parent)
         if (existsSync(fileURLToPath(candidate))) {
           return nextResolve(candidate.href, context)
         }

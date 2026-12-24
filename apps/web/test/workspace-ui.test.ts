@@ -2,20 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MiniAppId, ThreadId } from '@damiao/contracts'
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { JSDOM } from 'jsdom'
 import { MiniAppHost } from '../src/components/MiniAppHost.js'
 import { Sidebar } from '../src/components/Sidebar.js'
 import { TopBar } from '../src/components/TopBar.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { createApiClient, type MiniAppUiPayload } from '../src/services/api.js'
 import type { SidebarProps } from '../src/components/Sidebar.js'
+import { mountDom } from './workspace-dom.js'
 
 test('the sidebar retains icon navigation and the app consolidates its controls into one header', async (context) => {
-  const dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true })
-  const { window } = dom
-  const globals = { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true }
-  const oldGlobals = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
-  Object.assign(globalThis, globals)
+  const { window, restore } = mountDom()
   const { act, createElement, useState } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const root = createRoot(window.document.getElementById('root')!)
@@ -26,11 +22,7 @@ test('the sidebar retains icon navigation and the app consolidates its controls 
     await act(() => new Promise<void>((resolve) => notifyManager.schedule(resolve)))
     await act(() => root.unmount())
     queryClient.clear()
-    window.close()
-    for (const [key, descriptor] of oldGlobals) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-      else Reflect.deleteProperty(globalThis, key)
-    }
+    restore()
   })
   const query = <Element extends HTMLElement = HTMLElement>(selector: string) => window.document.querySelector<Element>(selector)!
   const click = async (selector: string) => act(async () => { query(selector).click() })

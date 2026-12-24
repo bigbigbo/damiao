@@ -7,11 +7,11 @@ import {
 } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { JSDOM } from 'jsdom'
 import { queryKeys } from '../src/queries/keys.js'
 import { applyBootstrapSnapshot, applyClosedThread, applyReopenedThread, applySseEvent, refreshWorkspaceMeta } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { threadConversation } from '../src/services/conversationStorage.js'
+import { mountDom } from './workspace-dom.js'
 
 const stamp = '2026-12-02T00:00:00.000Z'
 const sideA = ThreadId.make('side-archive-a')
@@ -38,37 +38,6 @@ const latestSideAMsg: Message = {
   content: '这是归档旁聊里的历史回复',
   refs: [{ kind: 'quote', messageId: olderSideAMsg.id, role: 'user', excerpt: olderSideAMsg.content }],
   version: 1, createdAt: '2026-12-02T01:59:00.000Z',
-}
-
-function mountDom() {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'https://archive.test', pretendToBeVisual: true })
-  const { window } = dom
-  window.document.hasFocus = () => true
-  const media = Object.assign(new window.EventTarget(), { matches: false })
-  window.matchMedia = () => media as unknown as MediaQueryList
-  window.HTMLElement.prototype.scrollIntoView = () => {}
-  const globals = {
-    window, self: window, document: window.document, scrollTo() {}, IS_REACT_ACT_ENVIRONMENT: true,
-    Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
-    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
-    MutationObserver: window.MutationObserver,
-    requestAnimationFrame: window.requestAnimationFrame.bind(window),
-    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
-    getComputedStyle: window.getComputedStyle.bind(window),
-    CSS: { escape: (value: string) => value },
-  }
-  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
-  Object.assign(globalThis, globals)
-  return {
-    window,
-    restore() {
-      window.close()
-      for (const [key, descriptor] of previous) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-        else Reflect.deleteProperty(globalThis, key)
-      }
-    },
-  }
 }
 
 test('close and reopen synchronize both lists and preserve cached detail pages across SSE and HTTP races', async () => {
@@ -665,5 +634,7 @@ test('archive confirmation describes where to find archived threads and cannot b
   const closeX = popup.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!
   assert.equal(closeX.disabled, true)
   await act(async () => closeX.click())
+  await act(() => popup.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   assert.equal(cancelled, 0)
+  assert.ok(window.document.querySelector('[data-testid="archive-sidechat-dialog"] canvas'))
 })

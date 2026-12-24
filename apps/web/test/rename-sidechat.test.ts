@@ -13,6 +13,7 @@ import { applySseEvent } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { threadConversation } from '../src/services/conversationStorage.js'
 import { createConversationUnread } from '../src/services/conversationUnread.js'
+import { mountDom } from './workspace-dom.js'
 
 const stamp = '2026-12-02T00:00:00.000Z'
 const sideA = ThreadId.make('side-a')
@@ -36,37 +37,6 @@ const renameEvent = (seq: number, id: ThreadId, version: number, title: unknown)
   seq: EventSeq.make(seq), type: 'thread.updated', entityId: id, version,
   summary: { threadId: id, title }, createdAt: '2026-12-02T09:00:00.000Z',
 })
-
-function mountDom() {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'https://rename.test', pretendToBeVisual: true })
-  const { window } = dom
-  window.document.hasFocus = () => true
-  const media = Object.assign(new window.EventTarget(), { matches: false })
-  window.matchMedia = () => media as unknown as MediaQueryList
-  window.HTMLElement.prototype.scrollIntoView = () => {}
-  const globals = {
-    window, self: window, document: window.document, scrollTo() {}, IS_REACT_ACT_ENVIRONMENT: true,
-    Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
-    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
-    MutationObserver: window.MutationObserver,
-    requestAnimationFrame: window.requestAnimationFrame.bind(window),
-    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
-    getComputedStyle: window.getComputedStyle.bind(window),
-    CSS: { escape: (value: string) => value },
-  }
-  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
-  Object.assign(globalThis, globals)
-  return {
-    window,
-    restore() {
-      window.close()
-      for (const [key, descriptor] of previous) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-        else Reflect.deleteProperty(globalThis, key)
-      }
-    },
-  }
-}
 
 test('a thread.updated event retitles both caches in place and never counts as something new to read', async () => {
   const dom = new JSDOM('', { url: 'https://rename.test' })

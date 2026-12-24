@@ -1,0 +1,57 @@
+.damiao-glass-toolbar {
+  height: 2.5rem;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--damiao-border-default);
+  background-color: var(--damiao-surface-elevated);
+  color: var(--damiao-text-primary);
+  box-shadow: var(--damiao-shadow-pill);
+}
+
+.damiao-glass-toolbar[data-split="true"] {
+  background-color: var(--damiao-choice-bg);
+  color: var(--damiao-choice-text);
+}
+
+.damiao-glass-toolbar:hover { border-color: var(--damiao-border-strong); }
+
+@media (width >= 48rem) {
+  .damiao-glass-toolbar { height: 1.75rem; }
+}
+
+.damiao-glass-scroll {
+  --glass-tint: var(--damiao-bg-panel);
+  height: 2.25rem;
+  padding-inline: 0.875rem;
+  border-color: var(--damiao-border-default);
+  background-color: var(--damiao-surface-elevated);
+  color: var(--damiao-text-primary);
+  box-shadow: var(--damiao-shadow-card);
+  font-size: 0.75rem;
+}
+
+.damiao-glass-toolbar:focus-visible,
+.damiao-glass-scroll:focus-visible {
+  --tw-ring-color: var(--damiao-focus-color);
+  --tw-ring-offset-color: var(--damiao-bg-canvas);
+}
+
+.damiao-glass-scopes {
+  border: 1px solid var(--damiao-border-default);
+  background-color: var(--damiao-surface-elevated);
+}
+
+.damiao-glass-archive {
+  --glass-tint: var(--damiao-bg-panel);
+  color: var(--damiao-text-primary);
+}
+
+.damiao-glass-archive-description {
+  margin-top: 0.375rem;
+  color: var(--damiao-text-secondary);
+  opacity: 1;
+}
+
+.damiao-glass-archive-confirm {
+  background-color: var(--damiao-choice-bg);
+  color: var(--damiao-choice-text);
+}
