@@ -483,8 +483,6 @@ export function SettingsDialog({
   onReopenThread,
 }: SettingsDialogProps) {
   const { queriesEnabled, activePanel } = selectSettingsContent(open, hasToken, activeTab)
-  const basicGroupId = useId()
-  const extensionsGroupId = useId()
   const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
 
   if (!open && focusConnectorId !== null) setFocusConnectorId(null)
@@ -510,8 +508,8 @@ export function SettingsDialog({
         className="min-w-0 wrap-anywhere max-sm:[&_[role=tabpanel]]:p-3"
       >
         <TabsList aria-label="设置分类" className="flex-col items-stretch gap-2 px-2 sm:px-5">
-          <div role="group" aria-labelledby={basicGroupId} className="flex flex-wrap items-center gap-1">
-            <span id={basicGroupId} className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">基础</span>
+          <div role="presentation" data-tab-group="basic" className="flex flex-wrap items-center gap-1">
+            <span aria-hidden="true" className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">基础</span>
             <TabsTrigger value="soul">
               <Cat className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>助手</span>
@@ -521,8 +519,8 @@ export function SettingsDialog({
               <span>模型</span>
             </TabsTrigger>
           </div>
-          <div role="group" aria-labelledby={extensionsGroupId} className="flex flex-wrap items-center gap-1 border-t border-[var(--damiao-border-hairline)] pt-2">
-            <span id={extensionsGroupId} className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">进阶扩展</span>
+          <div role="presentation" data-tab-group="extensions" className="flex flex-wrap items-center gap-1 border-t border-[var(--damiao-border-hairline)] pt-2">
+            <span aria-hidden="true" className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">进阶扩展</span>
             <TabsTrigger value="connectors" data-testid="settings-tab-connectors">
               <Plug className="h-3.5 w-3.5" strokeWidth={1.5} />
               <span>连接</span>

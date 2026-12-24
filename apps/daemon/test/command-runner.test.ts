@@ -14,7 +14,7 @@ const node = (source: string, options: Partial<CommandRequest> = {}) => run({
   command: process.execPath, args: ['-e', source], ...options,
 })
 
-test('live commands see EOF on stdin and non-interactive defaults without replacing explicit values', { timeout: 5_000 }, async () => {
+test('live commands see EOF on stdin and enforce non-interactive settings over inherited env', { timeout: 5_000 }, async () => {
   const runner = await Effect.runPromise(CommandRunner.pipe(Effect.provide(CommandRunner.live)))
   assert.equal(CommandRunner.isLive(runner), true)
   assert.equal(CommandRunner.isLive({ run: (request) => runner.run(request) }), false)
@@ -29,8 +29,9 @@ test('live commands see EOF on stdin and non-interactive defaults without replac
   assert.deepEqual(JSON.parse((await Effect.runPromise(node(source))).stdout), {
     bytes: 0, CI: '1', NO_COLOR: '1', TERM: 'dumb', GH_PROMPT_DISABLED: '1',
   })
-  assert.deepEqual(JSON.parse((await Effect.runPromise(node(source, { env: { TERM: 'fixture', FIXTURE_VALUE: 'kept' } }))).stdout), {
-    bytes: 0, CI: '1', NO_COLOR: '1', TERM: 'fixture', GH_PROMPT_DISABLED: '1', FIXTURE_VALUE: 'kept',
+  const env = { ...process.env, TERM: 'xterm-256color', CI: '0', NO_COLOR: '', GH_PROMPT_DISABLED: '0', FIXTURE_VALUE: 'kept' }
+  assert.deepEqual(JSON.parse((await Effect.runPromise(node(source, { env }))).stdout), {
+    bytes: 0, CI: '1', NO_COLOR: '1', TERM: 'dumb', GH_PROMPT_DISABLED: '1', FIXTURE_VALUE: 'kept',
   })
 })
 
@@ -77,6 +78,20 @@ test('maxBuffer counts UTF-8 bytes independently on stdout and stderr and stops 
       return true
     })
   }
+})
+
+test('maxBuffer safely decodes an incomplete UTF-8 character at the odd-offset cut', { timeout: 8_000 }, async () => {
+  const characterCount = 16 * 1024 * 1024 / 2
+  await assert.rejects(Effect.runPromise(node(`
+    process.stdout.write('a' + '\\u00e9'.repeat(${characterCount}))
+  `)), (error) => {
+    assert.ok(error instanceof CommandError)
+    assert.equal(error.code, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+    assert.equal(error.stdout.length, characterCount + 1)
+    assert.ok(error.stdout.startsWith('a' + '\u00e9'.repeat(characterCount - 1)))
+    assert.equal(error.stdout.at(-1), '\uFFFD')
+    return true
+  })
 })
 
 function alive(pid: number) {

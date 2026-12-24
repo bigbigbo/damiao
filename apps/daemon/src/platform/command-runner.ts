@@ -77,12 +77,13 @@ function spawnEffect(request: CommandRequest): Effect.Effect<CommandResult, Comm
           cwd,
           env: {
             ...(env ?? process.env),
-            CI: env?.CI ?? '1',
-            NO_COLOR: env?.NO_COLOR ?? '1',
-            TERM: env?.TERM ?? 'dumb',
-            GH_PROMPT_DISABLED: env?.GH_PROMPT_DISABLED ?? '1',
+            CI: '1',
+            NO_COLOR: '1',
+            TERM: 'dumb',
+            GH_PROMPT_DISABLED: '1',
           },
           detached: process.platform !== 'win32',
+          windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
       } catch (error) {

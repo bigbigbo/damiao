@@ -27,6 +27,7 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   }
   const calls: { path: string; method: string; body: unknown }[] = []
   let holdRefresh: Promise<void> | undefined
+  let failRefresh = false
   const clis: Pick<LocalCliProbeItem, 'id' | 'status' | 'authState' | 'authHint' | 'detail'>[] = [
     { id: 'codex', status: 'ready', authState: 'unknown', authHint: '在终端运行 codex login' },
     { id: 'claude', status: 'needs_login', authHint: '在终端运行 claude' },
@@ -55,7 +56,10 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
     switch (url.pathname) {
       case '/v1/v2/herdr/status':
-        if (url.searchParams.has('refresh')) await holdRefresh
+        if (url.searchParams.has('refresh')) {
+          await holdRefresh
+          if (failRefresh) return json({ error: '本机 CLI 刷新失败' }, 503)
+        }
         return json(status())
       case '/v1/v2/herdr/enabled':
         enabled = body.enabled
@@ -117,25 +121,30 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   assert.equal(calls.length, 0)
   await render(true)
   const tablist = find('[role=tablist][aria-label="设置分类"]')
-  const groups = [...tablist.querySelectorAll('[role=group]')]
+  const groups = [...tablist.querySelectorAll<HTMLElement>('[data-tab-group]')]
   assert.deepEqual(groups.map((group) => [
-    window.document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent,
+    group.dataset.tabGroup,
+    group.getAttribute('role'),
+    group.querySelector(':scope > [aria-hidden=true]')?.textContent,
     [...group.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()),
   ]), [
-    ['基础', ['助手', '模型']],
-    ['进阶扩展', ['连接', '感知', '技能', '子代理与编排 (Herdr)', '主动与通知', '数据和隐私']],
+    ['basic', 'presentation', '基础', ['助手', '模型']],
+    ['extensions', 'presentation', '进阶扩展', ['连接', '感知', '技能', '子代理与编排 (Herdr)', '主动与通知', '数据和隐私']],
   ])
   const tabs = [...tablist.querySelectorAll<HTMLElement>('[role=tab]')]
   assert.equal(tabs.length, 8)
+  assert.ok([...tablist.querySelectorAll('[role]:not([role=presentation])')].every((node) => node.getAttribute('role') === 'tab'))
   assert.deepEqual(tabs.slice(2).map((tab) => tab.dataset.testid),
     ['connectors', 'sensors', 'skills', 'herdr', 'proactive', 'privacy'].map((id) => `settings-tab-${id}`))
   assert.equal(tabs[5]?.getAttribute('aria-selected'), 'true')
   assert.equal(window.document.getElementById(tabs[5]!.getAttribute('aria-controls')!)?.getAttribute('role'), 'tabpanel')
   await act(() => tabs[1]!.focus())
-  await act(async () => {
-    tabs[1]!.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
-  })
-  assert.equal(window.document.activeElement?.textContent, '连接', 'directional focus crosses the group boundary')
+  for (const [key, label] of [['ArrowRight', '连接'], ['ArrowLeft', '模型'], ['Home', '助手'], ['End', '数据和隐私']] as const) {
+    await act(async () => {
+      window.document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    assert.equal(window.document.activeElement?.textContent?.trim(), label, key)
+  }
   assert.match(content(), /Herdr 状态.*未安装.*安装与启动指南/s)
   assert.match(content(), /USER.md.*编排偏好会继续生效/)
   for (const [next, label] of [['stopped', '未启动'], ['incompatible', '版本不兼容'], ['ready', '已就绪']] as const) {
@@ -174,6 +183,18 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   assert.equal(cliRefresh.disabled, false)
   assert.match(available.textContent ?? '', /codex.*可用/s)
   assert.doesNotMatch(available.textContent ?? '', /登录未验证/)
+
+  failRefresh = true
+  await click(cliRefresh)
+  assert.equal(refreshCalls(), beforeRefresh + 2)
+  const cliAlert = cliSection.querySelector('[role=alert]')
+  assert.match(cliAlert?.textContent ?? '', /本机 CLI 刷新失败/)
+  const alerts = cliSection.closest('[role=tabpanel]')!.querySelectorAll('[role=alert]')
+  assert.equal(alerts.length, 1, 'refresh failure does not render a second alert under Herdr status')
+  assert.ok(alerts[0] === cliAlert)
+  assert.equal(cliRefresh.disabled, false)
+  failRefresh = false
+
   assert.ok(enabledSwitch().checked)
   await click(enabledSwitch())
   assert.equal(enabledSwitch().checked, false)
