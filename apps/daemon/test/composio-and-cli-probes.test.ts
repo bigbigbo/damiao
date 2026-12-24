@@ -17,7 +17,7 @@ import {
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import { collectEnabledConnectorBrainTools } from '../src/contexts/connectors/tool-bridge.js'
-import { probeLocalClis } from '../src/contexts/connectors/cli-probes.js'
+import { probeCodingClis, probeLocalClis } from '../src/contexts/connectors/cli-probes.js'
 import type { ComposioClientFactory } from '../src/contexts/connectors/composio.js'
 import { GMAIL_FETCH_EMAILS, GMAIL_FETCH_MESSAGE } from '../src/contexts/connectors/composio-gmail.js'
 import { GOOGLECALENDAR_READ_ONLY_TOOLS } from '../src/contexts/connectors/composio-calendar.js'
@@ -846,6 +846,41 @@ test('CLI probes use read-only argv, return missing, login and error states, and
 
   const { api } = await boot(t, directory, fakeComposio().createClient)
   assert.deepEqual(cliResult(await api('/v2/cli-probes')).items, snapshot.items)
+})
+
+test('all seven Coding CLI probes are version-only and do not infer authentication from other tools', async () => {
+  const hints = {
+    claude: '在终端运行 claude 按提示完成登录',
+    codex: '在终端运行 codex login',
+    'cursor-agent': '按 Cursor Agent 文档完成登录',
+    agy: '按 Antigravity CLI 提示完成登录',
+    gemini: '在终端运行 gemini 按提示登录',
+    opencode: '在终端运行 opencode 连接提供方',
+    copilot: '在终端运行 copilot 完成登录',
+  }
+  for (const status of ['ready', 'missing', 'error'] as const) {
+    const requests: CommandRequest[] = []
+    const lookupCalls: string[] = []
+    const items = await probeCodingClis({
+      run(request) {
+        requests.push(request)
+        const { command, args } = request
+        return status === 'error'
+          ? Effect.fail(new CommandError({ command, args, code: null, exitCode: 1, message: 'fixture', stdout: '', stderr: 'fixture' }))
+          : Effect.succeed({ stdout: 'fixture v1', stderr: '' })
+      },
+    }, async (id) => {
+      lookupCalls.push(id)
+      return status === 'missing' ? null : `/fixture/bin/${id}`
+    })
+    assert.deepEqual(lookupCalls, Object.keys(hints))
+    assert.deepEqual(requests.map(({ command, args }) => [command, args]),
+      status === 'missing' ? [] : Object.keys(hints).map((id) => [`/fixture/bin/${id}`, ['--version']]))
+    assert.deepEqual(items.map(({ id, status, authState, authHint }) => [id, status, authState, authHint]),
+      Object.entries(hints).map(([id, hint]) => status === 'missing'
+        ? [id, status, 'not_applicable', null]
+        : [id, status, 'unknown', hint]))
+  }
 })
 
 test('macOS CLI probes share one Xcode check and skip both system shims when tools are missing', async () => {

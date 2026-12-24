@@ -483,6 +483,8 @@ export function SettingsDialog({
   onReopenThread,
 }: SettingsDialogProps) {
   const { queriesEnabled, activePanel } = selectSettingsContent(open, hasToken, activeTab)
+  const basicGroupId = useId()
+  const extensionsGroupId = useId()
   const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
 
   if (!open && focusConnectorId !== null) setFocusConnectorId(null)
@@ -498,7 +500,7 @@ export function SettingsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="设置"
-      description="管理助手、模型、连接、感知、技能、Herdr、主动与通知，以及数据和隐私。"
+      description="管理助手、模型、连接、感知、技能、子代理与编排 (Herdr)、主动与通知，以及数据和隐私。"
       className="w-[calc(100%-1rem)] sm:w-[min(900px,calc(100vw-32px))]"
     >
       <AppearanceSettings />
@@ -507,39 +509,45 @@ export function SettingsDialog({
         onValueChange={(next) => navigate({ type: 'tabSelected', tab: next as SettingsTab })}
         className="min-w-0 wrap-anywhere max-sm:[&_[role=tabpanel]]:p-3"
       >
-        <TabsList className="flex-wrap px-2 sm:px-5">
-          <TabsTrigger value="soul">
-            <Cat className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>助手</span>
-          </TabsTrigger>
-          <TabsTrigger value="model">
-            <Cpu className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>模型</span>
-          </TabsTrigger>
-          <TabsTrigger value="connectors" data-testid="settings-tab-connectors">
-            <Plug className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>连接</span>
-          </TabsTrigger>
-          <TabsTrigger value="sensors" data-testid="settings-tab-sensors">
-            <Radio className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>感知</span>
-          </TabsTrigger>
-          <TabsTrigger value="skills" data-testid="settings-tab-skills">
-            <Puzzle className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>技能</span>
-          </TabsTrigger>
-          <TabsTrigger value="herdr" data-testid="settings-tab-herdr">
-            <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>Herdr</span>
-          </TabsTrigger>
-          <TabsTrigger value="proactive" data-testid="settings-tab-proactive">
-            <BellRing className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>主动与通知</span>
-          </TabsTrigger>
-          <TabsTrigger value="privacy" data-testid="settings-tab-privacy">
-            <Shield className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>数据和隐私</span>
-          </TabsTrigger>
+        <TabsList aria-label="设置分类" className="flex-col items-stretch gap-2 px-2 sm:px-5">
+          <div role="group" aria-labelledby={basicGroupId} className="flex flex-wrap items-center gap-1">
+            <span id={basicGroupId} className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">基础</span>
+            <TabsTrigger value="soul">
+              <Cat className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>助手</span>
+            </TabsTrigger>
+            <TabsTrigger value="model">
+              <Cpu className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>模型</span>
+            </TabsTrigger>
+          </div>
+          <div role="group" aria-labelledby={extensionsGroupId} className="flex flex-wrap items-center gap-1 border-t border-[var(--damiao-border-hairline)] pt-2">
+            <span id={extensionsGroupId} className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">进阶扩展</span>
+            <TabsTrigger value="connectors" data-testid="settings-tab-connectors">
+              <Plug className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>连接</span>
+            </TabsTrigger>
+            <TabsTrigger value="sensors" data-testid="settings-tab-sensors">
+              <Radio className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>感知</span>
+            </TabsTrigger>
+            <TabsTrigger value="skills" data-testid="settings-tab-skills">
+              <Puzzle className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>技能</span>
+            </TabsTrigger>
+            <TabsTrigger value="herdr" data-testid="settings-tab-herdr">
+              <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>子代理与编排 (Herdr)</span>
+            </TabsTrigger>
+            <TabsTrigger value="proactive" data-testid="settings-tab-proactive">
+              <BellRing className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>主动与通知</span>
+            </TabsTrigger>
+            <TabsTrigger value="privacy" data-testid="settings-tab-privacy">
+              <Shield className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>数据和隐私</span>
+            </TabsTrigger>
+          </div>
         </TabsList>
 
         <TabsContent value="soul">

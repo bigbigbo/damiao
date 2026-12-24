@@ -6,7 +6,8 @@ import { Schema } from 'effect'
 import fc from 'fast-check'
 import {
   agentPatrolSystemPrompt, agentPatrolUserPrompt, brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt,
-  herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt, proactiveBriefingPrompt,
+  herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt,
+  orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt, proactiveBriefingPrompt,
   proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
 } from '../src/index.js'
 
@@ -36,7 +37,15 @@ const fixtures = {
   'brain.herdr-worker-file': { file: '/tmp/example-task.md' },
   'brain.orchestration-draft.system': {},
   'brain.orchestration-draft.user': {
-    localClis: [{ name: 'example-cli', status: 'ready' }], currentMarkdown: '# Example', request: 'Draft a plan.',
+    localClis: [
+      { name: 'example-installed', status: 'ready', authState: 'unknown' },
+      { name: 'example-login', status: 'needs_login' },
+      { name: 'example-missing', status: 'missing', authState: 'not_applicable' },
+      { name: 'example-error', status: 'error', authState: 'unknown' },
+      { name: 'example-stopped', status: 'stopped' },
+      { name: 'example-incompatible', status: 'incompatible' },
+    ],
+    currentMarkdown: '# Example', request: 'Draft a plan.',
   },
   'brain.memory-metabolism.system': {},
   'brain.memory-metabolism.user': { journal: { 'journal/2026-01-01.md': '> Example' }, longTerm: { 'USER.md': '# Example' } },
@@ -71,6 +80,20 @@ for (const prompt of PROMPT_REGISTRY) {
     }
   })
 }
+
+test('orchestration drafts preserve probe evidence and reject invalid nested states', () => {
+  const fixture = fixtures['brain.orchestration-draft.user']
+  assert.deepEqual(JSON.parse(orchestrationDraftUserPrompt.render(fixture)), fixture)
+  for (const invalid of [{ status: 'absent' }, { authState: 'ready' }, { authState: undefined }, { authHint: 'unexpected' }]) {
+    assert.throws(() => renderFixture(orchestrationDraftUserPrompt, {
+      ...fixture, localClis: [{ ...fixture.localClis[0], ...invalid }],
+    }), Schema.isSchemaError)
+  }
+  const policy = orchestrationDraftSystemPrompt.render({})
+  assert.match(policy, /ready.*unknown.*登录未验证/u)
+  assert.match(policy, /needs_login.*需登录，不是未安装/u)
+  assert.match(policy, /missing 是未安装，error 是检测失败/u)
+})
 
 test('main and side chat keep their boundaries, schedule and asset rules', () => {
   const main = brainSystemPrompt.render({ scope: 'main' })
