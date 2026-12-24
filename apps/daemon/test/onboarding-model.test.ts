@@ -5,7 +5,8 @@ import { createServer, type RequestListener } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { ClientRequestId, EventSeq, MessageId, ValidationError, type Bootstrap, type MessagePage, type OnboardingStatus } from '@damiao/contracts'
+import { zstdDecompressSync } from 'node:zlib'
+import { ClientRequestId, EventSeq, MessageId, ValidationError, type Bootstrap, type BrainModelConnectivityResult, type MessagePage, type OnboardingStatus } from '@damiao/contracts'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Deferred, Effect, Fiber, Layer, PubSub, Schedule } from 'effect'
@@ -19,6 +20,7 @@ import {
   claimIcebreaker, commitIcebreaker, countOnboardingTurn, markRequestDispatched, readOnboardingState, recoverStaleIcebreakerOnBoot,
   syncPendingOnboardingMessages,
 } from '../src/contexts/brain/onboarding-store.js'
+import { PiInference } from '../src/contexts/brain/pi-inference.js'
 import { makePiModelRuntime, PiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
 import { validateAndEscapeLiteralSecret, validatePromptText } from '../src/contexts/brain/secret-input-guard.js'
 import { Conversation } from '../src/contexts/conversation/domain.js'
@@ -59,16 +61,21 @@ async function localServer(context: TestContext, listener: RequestListener, host
   return address.port
 }
 
-async function greetingFixture(context: TestContext, listener: RequestListener, clock?: Layer.Layer<never>, withForeground = false) {
+async function greetingFixture(context: TestContext, listener: RequestListener, clock?: Layer.Layer<never>, withForeground = false,
+  selected?: { provider: string; modelId: string; credential: object; foreground?: boolean }) {
   const port = await localServer(context, listener)
   const directory = await mkdtemp(join(tmpdir(), 'damiao-icebreaker-'))
   const baseUrl = `http://127.0.0.1:${port}/v1`
-  await writeFile(join(directory, 'models.json'), JSON.stringify(modelConfig(baseUrl, 'fixture-key')))
-  await writeFile(join(directory, 'settings.json'), JSON.stringify({ defaultProvider: provider, defaultModel: modelId }))
+  if (selected) await writeFile(join(directory, 'auth.json'), JSON.stringify({ [selected.provider]: selected.credential }))
+  else await writeFile(join(directory, 'models.json'), JSON.stringify(modelConfig(baseUrl, 'fixture-key')))
+  await writeFile(join(directory, 'settings.json'), JSON.stringify({
+    defaultProvider: selected?.provider ?? provider, defaultModel: selected?.modelId ?? modelId, defaultThinkingLevel: 'medium',
+  }))
   const token = 'b'.repeat(64)
   const daemon = await startTestDaemon({
-    port: 0, config: Layer.succeed(DaemonConfig, { directory, token, piAgentDir: directory }), ...(clock && { clock }),
-    ...(withForeground && { inference: Layer.succeed(BrainInference, { infer: () => Effect.succeed('Fixture foreground reply') }) }),
+    port: 0, config: Layer.succeed(DaemonConfig, { directory, token, home: directory, piAgentDir: directory }), ...(clock && { clock }),
+    ...(selected?.foreground ? { inference: PiInference } : withForeground
+      ? { inference: Layer.succeed(BrainInference, { infer: () => Effect.succeed('Fixture foreground reply') }) } : {}),
   })
   context.after(async () => { await daemon.stop(); await rm(directory, { recursive: true, force: true }) })
   const address = daemon.server.address()
@@ -102,6 +109,214 @@ function greetingSse(response: Parameters<RequestListener>[1], finish = 'stop') 
   }
   response.end('data: [DONE]\n\n')
 }
+
+test('real Pi built-in provider requests', async (suite) => {
+  function builtinReply(api: 'chat' | 'codex', text: string) {
+    const headers = { 'Content-Type': 'text/event-stream' }
+    if (api === 'chat') {
+      const chunk = (delta: object, finish_reason: string | null) =>
+        `data: ${JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`
+      return new Response(`${chunk({ content: text }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`, { headers })
+    }
+    const item = { id: 'fixture-item', type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }
+    return new Response([
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+      { type: 'response.output_text.delta', output_index: 0, delta: text },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { id: 'fixture-response', status: 'completed', output: [item] } },
+    ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers })
+  }
+
+  const copilotProvider = 'github-copilot'
+  const copilotModel = 'gemini-4-neon'
+  const copilotBusiness = 'https://api.business.githubcopilot.com'
+  const copilotAccess = (plan: string) => `fixture;proxy-ep=proxy.${plan}.githubcopilot.com;`
+  const codexProvider = 'openai-codex'
+  const codexModel = 'gpt-6.1-terra'
+  const codexOrigin = 'https://chatgpt.com/backend-api'
+  const accountId = 'fixture-account'
+  const codexAccess = `fixture.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } })).toString('base64')}.fixture`
+  const deepseekKey = 'fixture-opaque-key-without-prefix'
+  const noLocalRequest: RequestListener = (_request, response) => response.writeHead(500).end()
+
+  function mockRemote(context: TestContext, respond: (request: Request) => Response | Promise<Response>) {
+    const real = globalThis.fetch
+    context.mock.method(globalThis, 'fetch', async (...[input, init]: Parameters<typeof fetch>) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+      if (url.hostname === '127.0.0.1') return real(input, init)
+      return respond(new Request(input, init))
+    })
+  }
+
+  for (const moveCopilot of [false, true]) {
+    await suite.test(`Copilot Business greeting ${moveCopilot ? 'requires fresh consent when OAuth moves the route' : 'survives its own OAuth refresh'}`, async (context) => {
+      const urls: string[] = []
+      const destination = moveCopilot ? 'https://api.enterprise.githubcopilot.com' : copilotBusiness
+      mockRemote(context, (request) => {
+        urls.push(request.url)
+        if (request.url === 'https://api.github.com/copilot_internal/v2/token') {
+          return Response.json({ token: copilotAccess(moveCopilot ? 'enterprise' : 'business'), expires_at: 4_000_000_000 })
+        }
+        if (request.url === `${destination}/models`) {
+          return Response.json({ data: [{ id: copilotModel, model_picker_enabled: true }] })
+        }
+        assert.equal(request.url, `${destination}/chat/completions`)
+        assert.ok(request.headers.get('authorization') === `Bearer ${copilotAccess(moveCopilot ? 'enterprise' : 'business')}`)
+        assert.equal(request.redirect, 'error')
+        return builtinReply('chat', 'Fixture greeting')
+      })
+      const fixture = await greetingFixture(context, noLocalRequest, undefined, false, {
+        provider: copilotProvider, modelId: copilotModel,
+        credential: { type: 'oauth', access: copilotAccess('business'), refresh: 'fixture-refresh', expires: 0, availableModelIds: [copilotModel] },
+      })
+      const initial = await fixture.status()
+      assert.equal(initial.preview.authorizedTarget?.targetOriginAndPath, copilotBusiness)
+      assert.deepEqual(urls, [])
+      assert.equal((await fixture.start(initial)).status, 202)
+      const result = await fixture.terminal()
+      if (moveCopilot) {
+        assert.equal(result.error?.code, 'target_changed')
+        assert.equal(result.requestDispatchedAt, null)
+        assert.deepEqual(urls, ['https://api.github.com/copilot_internal/v2/token', `${destination}/models`])
+        assert.equal(result.preview.authorizedTarget?.targetOriginAndPath, destination)
+        assert.equal((await fixture.start(result, true)).status, 202)
+        assert.equal((await fixture.terminal()).status, 'icebreaker_sent')
+      } else {
+        assert.equal(result.status, 'icebreaker_sent')
+        assert.ok(result.requestDispatchedAt)
+        assert.deepEqual(urls, ['https://api.github.com/copilot_internal/v2/token', `${destination}/models`, `${destination}/chat/completions`])
+      }
+    })
+  }
+
+  await suite.test('Copilot preview cannot authorize a credential-derived host outside the official endpoints', async (context) => {
+    mockRemote(context, () => assert.fail('Preview must not use the network'))
+    const fixture = await greetingFixture(context, noLocalRequest, undefined, false, {
+      provider: copilotProvider, modelId: copilotModel,
+      credential: { type: 'oauth', access: 'fixture;proxy-ep=fixture.invalid;', refresh: 'fixture-refresh', expires: 0 },
+    })
+    assert.equal((await fixture.status()).preview.authorizedTarget, null)
+  })
+
+  for (const externalEdit of [false, true]) {
+    await suite.test(`Codex greeting ${externalEdit ? 'blocks an external OAuth replacement after resolution' : 'binds the SSE path through token rotation'}`, async (context) => {
+      const requests: string[] = []
+      mockRemote(context, async (request) => {
+        requests.push(request.url)
+        if (request.url === 'https://auth.openai.com/oauth/token') {
+          return Response.json({ access_token: codexAccess, refresh_token: 'fixture-rotated', expires_in: 3_600 })
+        }
+        assert.equal(request.url, `${codexOrigin}/codex/responses`)
+        assert.ok(request.headers.get('authorization') === `Bearer ${codexAccess}`)
+        assert.equal(request.headers.get('chatgpt-account-id'), accountId)
+        const bytes = Buffer.from(await request.arrayBuffer())
+        const body = JSON.parse((request.headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(bytes) : bytes).toString())
+        assert.equal(body.model, codexModel)
+        assert.equal(body.max_output_tokens, 220)
+        assert.equal(body.tools, undefined)
+        return builtinReply('codex', 'Fixture greeting')
+      })
+      const credential = { type: 'oauth', access: codexAccess, refresh: 'fixture-refresh', expires: 0, accountId }
+      const fixture = await greetingFixture(context, noLocalRequest, undefined, false, {
+        provider: codexProvider, modelId: codexModel, credential,
+      })
+      const initial = await fixture.status()
+      assert.equal(initial.preview.authorizedTarget?.targetOriginAndPath, codexOrigin)
+      assert.deepEqual(requests, [])
+      if (externalEdit) {
+        const runtime = await fixture.daemon.runtime.runPromise(PiModelRuntime).then((model) => model.getRuntime())
+        const getAuth = runtime.getAuth.bind(runtime)
+        runtime.getAuth = async (...[target, options]) => {
+          const resolved = await (typeof target === 'string' ? getAuth(target, options) : getAuth(target, options))
+          await writeFile(join(fixture.directory, 'auth.json'),
+            JSON.stringify({ [codexProvider]: { ...credential, refresh: 'fixture-replacement' } }))
+          return resolved
+        }
+      }
+      assert.equal((await fixture.start(initial)).status, 202)
+      const result = await fixture.terminal()
+      assert.equal(result.status, externalEdit ? 'icebreaker_failed' : 'icebreaker_sent')
+      if (externalEdit) {
+        assert.equal(result.error?.code, 'target_changed')
+        assert.equal(result.requestDispatchedAt, null)
+      }
+      assert.deepEqual(requests, ['https://auth.openai.com/oauth/token', ...(externalEdit ? [] : [`${codexOrigin}/codex/responses`])])
+    })
+  }
+  await suite.test('DeepSeek Flash uses the built-in API and preserves an opaque key; upstream decides validity', async (context) => {
+    const selected = { provider: 'deepseek', modelId: 'deepseek-flash' }
+    let authorize = false
+    let calls = 0
+    mockRemote(context, async (request) => {
+      assert.equal(request.url, 'https://api.deepseek.com/chat/completions')
+      assert.ok(request.headers.get('authorization') === `Bearer ${deepseekKey}`)
+      const body = await request.json() as { model: string; thinking: { type: string }; max_completion_tokens?: number; max_tokens?: number }
+      assert.equal(body.model, selected.modelId)
+      assert.equal(body.thinking.type, 'disabled')
+      assert.equal(body.max_completion_tokens, undefined)
+      assert.equal(body.max_tokens, calls++ === 2 ? 220 : 16)
+      return authorize ? builtinReply('chat', 'OK') : new Response('Rejected', { status: 401 })
+    })
+    const fixture = await greetingFixture(context, noLocalRequest, undefined, false, {
+      ...selected, credential: { type: 'api_key', key: deepseekKey },
+    })
+    const probe = async () => (await (await fixture.api('/system/brain-model/test', selected)).json()) as BrainModelConnectivityResult
+    const invalid = await probe()
+    assert.equal(invalid.errorCode, 'auth_invalid')
+    assert.match(invalid.errorMessage ?? '', /API Key/)
+    assert.ok(!JSON.stringify(invalid).includes(deepseekKey))
+    authorize = true
+    assert.equal((await probe()).replyPreview, 'OK')
+    const status = await fixture.status()
+    assert.equal(status.preview.authorizedTarget?.targetOriginAndPath, 'https://api.deepseek.com')
+    assert.equal((await fixture.start(status)).status, 202)
+    assert.equal((await fixture.terminal()).status, 'icebreaker_sent')
+    assert.equal(calls, 3)
+  })
+
+  await suite.test('Copilot 400 diagnostics distinguish a bare rejection from a named parameter and persist the failed model', async (context) => {
+    const echo = 'fixture-echo-must-not-persist'
+    const selected = { provider: copilotProvider, modelId: copilotModel }
+    const bodies: Record<string, unknown>[] = []
+    let includeParameter = false
+    mockRemote(context, async (request) => {
+      assert.equal(request.url, `${copilotBusiness}/chat/completions`)
+      assert.ok(request.headers.get('authorization') === `Bearer ${copilotAccess('business')}`)
+      bodies.push(await request.json() as Record<string, unknown>)
+      return includeParameter
+        ? Response.json({ error: { param: 'reasoning_effort', message: echo } }, { status: 400 })
+        : new Response('400 Bad Request\n', { status: 400 })
+    })
+    const fixture = await greetingFixture(context, noLocalRequest, undefined, false, {
+      ...selected, foreground: true,
+      credential: { type: 'oauth', access: copilotAccess('business'), refresh: 'fixture-refresh', expires: 4_000_000_000_000 },
+    })
+    const probe = (await (await fixture.api('/system/brain-model/test', selected)).json()) as BrainModelConnectivityResult
+    assert.equal(probe.errorCode, 'request_rejected')
+    assert.match(probe.errorMessage ?? '', /HTTP 400.*未返回/)
+    const status = await fixture.status()
+    assert.equal((await fixture.start(status)).status, 202)
+    const failed = await fixture.terminal()
+    assert.equal(failed.error?.code, 'model_error')
+    assert.match(failed.error?.message ?? '', /HTTP 400.*未返回/)
+    assert.ok(failed.requestDispatchedAt)
+
+    includeParameter = true
+    assert.equal((await fixture.api('/messages', {
+      content: 'hi', clientRequestId: ClientRequestId.make('fixture-model-rejection'), expectedVersion: 0,
+    })).status, 201)
+    const event = await fixture.daemon.runtime.runPromise(fixture.store.eventsAfter(EventSeq.make(0)).pipe(
+      Effect.map((events) => events.find(({ type }) => type === 'brain.failed')),
+      Effect.repeat({ until: Boolean, schedule: Schedule.spaced('5 millis') }), Effect.timeout('5 seconds'),
+    ))
+    assert.deepEqual(event?.summary, {
+      messageId: event?.entityId, model: selected, reason: 'Model error: HTTP 400：模型拒绝了推理强度参数，可尝试关闭推理或换用其他模型。',
+    })
+    assert.deepEqual(bodies.map((body) => [body.reasoning_effort, typeof body.max_completion_tokens, Array.isArray(body.tools)]), [
+      [undefined, 'number', false], [undefined, 'number', false], ['medium', 'number', true],
+    ])
+  })
+})
 
 test('explicit authorization streams one greeting through real Pi and commits one anchored message without deliveries', async (context) => {
   const requests: Array<Record<string, unknown>> = []

@@ -82,11 +82,11 @@ export function IcebreakerRecoveryCard({ summary, onRetry, onModel, onKey, onSki
 }
 
 export function OnboardingRadar({ radar }: { radar: Extract<InlineWidgetRef, { kind: 'onboarding_radar' }> }) {
-  return <div className="damiao-onboarding-note mt-2 text-xs" data-testid="onboarding-radar">
-    <p className="font-medium">唤醒时快照 · {new Date(radar.snapshotAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</p>
-    <p>{radar.modelLabel} · Herdr {herdrLabels[radar.herdrState]} · {radar.skillsCount} 项技能</p>
+  return <details className="mt-2 text-xs text-[var(--damiao-text-muted)]" data-testid="onboarding-radar">
+    <summary className="cursor-pointer">唤醒时快照 · {new Date(radar.snapshotAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</summary>
+    <p className="mt-1">{radar.modelLabel} · Herdr {herdrLabels[radar.herdrState]} · {radar.skillsCount} 项技能</p>
     <p>本机 CLI：{radar.clis.map(({ id, state }) => `${id}（${cliLabels[state]}）`).join('、') || '未发现'}</p>
-  </div>
+  </details>
 }
 
 export function OnboardingBranches({ branches, onChoose }: {

@@ -121,19 +121,9 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   assert.equal(calls.length, 0)
   await render(true)
   const tablist = find('[role=tablist][aria-label="设置分类"]')
-  const groups = [...tablist.querySelectorAll<HTMLElement>('[data-tab-group]')]
-  assert.deepEqual(groups.map((group) => [
-    group.dataset.tabGroup,
-    group.getAttribute('role'),
-    group.querySelector(':scope > [aria-hidden=true]')?.textContent,
-    [...group.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()),
-  ]), [
-    ['basic', 'presentation', '基础', ['助手', '模型']],
-    ['extensions', 'presentation', '进阶扩展', ['连接', '感知', '技能', '子代理与编排 (Herdr)', '主动与通知', '数据和隐私']],
-  ])
-  const tabs = [...tablist.querySelectorAll<HTMLElement>('[role=tab]')]
-  assert.equal(tabs.length, 8)
-  assert.ok([...tablist.querySelectorAll('[role]:not([role=presentation])')].every((node) => node.getAttribute('role') === 'tab'))
+  const tabs = [...tablist.querySelectorAll<HTMLElement>(':scope > [role=tab]')]
+  assert.deepEqual(tabs.map((tab) => tab.textContent?.trim()), ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知', '数据和隐私'])
+  assert.equal(tablist.querySelector('[data-tab-group]'), null)
   assert.deepEqual(tabs.slice(2).map((tab) => tab.dataset.testid),
     ['connectors', 'sensors', 'skills', 'herdr', 'proactive', 'privacy'].map((id) => `settings-tab-${id}`))
   assert.equal(tabs[5]?.getAttribute('aria-selected'), 'true')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type ActionReceiptView, type BrainDelta, type BrainQueueSnapshot, type Message, type MessagePage, type MessageReadReceipt, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
+import { EventSeq, MessageId, ThreadId, type ActionReceiptView, type BrainDelta, type BrainFailure, type BrainQueueSnapshot, type Message, type MessagePage, type MessageReadReceipt, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
 import { notifyManager, QueryClient, QueryClientProvider, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { groupTurnBlocks, projectBrainDelta } from '../src/queries/activityProjection.js'
@@ -468,7 +468,7 @@ test('both conversations dock queued messages in FIFO order and steer without mo
         brainQueue?: BrainQueueSnapshot
         streamingDrafts?: readonly StreamingDraft[]
         readReceipts?: Readonly<Record<string, MessageReadReceipt>>
-        brainFailures?: Readonly<Record<string, string>>
+        brainFailures?: Readonly<Record<string, BrainFailure>>
         aroundSeq?: EventSeq
         listedThread?: Thread
       }
@@ -592,7 +592,7 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       assert.equal(item(queued.id), null)
 
       await render({ brainQueue: snapshot, readReceipts: { [queued.id]: receiptFor(queued.id) },
-        brainFailures: { [next.id]: 'Fixture failure' } })
+        brainFailures: { [next.id]: { reason: 'Fixture failure' } } })
       assert.ok(item(queued.id)?.contains(query(`message-read-receipt-${queued.id}`)))
       assert.ok(item(next.id)?.contains(query(`message-brain-failure-${next.id}`)))
       assert.equal(tray(), null)

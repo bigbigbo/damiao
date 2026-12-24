@@ -310,6 +310,8 @@ test('ready consent never infers on mount and yields to draft, attachments, a qu
   }))
   const ready = () => Boolean(ui.window.document.querySelector('[data-testid=ready-to-wake-card]'))
   assert.equal(ready(), true)
+  assert.ok(ui.get('[data-testid=ready-to-wake-card]').closest('[role=dialog]'))
+  assert.equal(ui.get('[data-testid=main-timeline-scroll]').querySelector('[data-testid=ready-to-wake-card]'), null)
   const input = ui.get('textarea')
   await act(() => input.dispatchEvent(new ui.window.CompositionEvent('compositionstart', { bubbles: true })))
   assert.equal(ready(), false)
@@ -332,6 +334,32 @@ test('ready consent never infers on mount and yields to draft, attachments, a qu
   await act(() => ui.button('唤醒大喵打个招呼').click())
   assert.equal(action.mock.callCount(), 1)
   assert.deepEqual(action.mock.calls[0]?.arguments, ['start', onboarding])
+})
+
+test('model setup opens as a dismissible modal, stays closed, and reopens from the composer dock', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  function Timeline({ name }: { name: string }) {
+    const runtime = useProviderAuthRuntime(unusedApi, false)
+    return createElement(MainTimeline, { ...emptyMain, assistantName: name,
+      effectiveBrainModel: unconfigured, providerRuntime: runtime, onOpenModelSettings() {} })
+  }
+  await ui.render(createElement(Timeline, { name: 'Fixture' }))
+  const timeline = ui.get('[data-testid=main-timeline-scroll]')
+  const stage = '[data-testid=wakeup-stage-card]'
+  const dialog = () => ui.window.document.querySelector('[role=dialog]')
+  assert.equal(ui.get(stage).closest('[role=dialog]'), dialog())
+  assert.equal(timeline.querySelector(stage), null)
+  await act(() => ui.get('[role=dialog] button[aria-label="关闭"]').click())
+  await ui.until(() => assert.equal(dialog(), null))
+  await ui.render(createElement(Timeline, { name: 'Updated fixture' }))
+  assert.equal(dialog(), null)
+  const launch = ui.button('连接模型 · 入门引导')
+  assert.equal(launch.closest('[data-testid=main-timeline-scroll]'), null)
+  assert.equal(launch.getAttribute('aria-haspopup'), 'dialog')
+  await act(() => launch.click())
+  assert.equal(ui.get(stage).closest('[role=dialog]'), dialog())
+  assert.equal(timeline.querySelector(stage), null)
 })
 
 const generating: OnboardingUpdatedSummary = {
@@ -401,6 +429,8 @@ for (const outcome of ['interrupted', 'pending', 'target_changed'] as const) {
     const transitionText = outcome === 'target_changed' ? /fixture failure/ : failed ? /问候没有完成/ : /大脑已连接，等你唤醒/
     await ui.until(() => assert.match(ui.get(selector).textContent ?? '', transitionText))
     const card = ui.get(selector)
+    assert.ok(card.closest('[role=dialog]'))
+    assert.equal(ui.get('[data-testid=main-timeline-scroll]').querySelector(selector), null)
     assert.equal(card.querySelector('summary'), null)
     const label = failed ? '重试问候' : '唤醒大喵打个招呼'
     if (failed) assert.equal(ui.button(label, card).disabled, true)
@@ -858,12 +888,17 @@ test('composer protects draft, image and quote until readiness, and recovery act
     refs: [quote], version: 1, seq: EventSeq.make(7), createdAt: fixtureTime,
   }
   const reason = '一段应完整保留的失败原因\n上游返回模型暂不可用'
+  const failedModel = { provider: 'github-copilot', modelId: 'gemini-4-neon' }
+  await applySseEvent(ui.client, unusedApi, {
+    seq: EventSeq.make(8), type: 'brain.failed', entityId: old.id, version: 1, createdAt: fixtureTime,
+    summary: { reason, model: failedModel },
+  })
   const onSendMessage = t.mock.fn(async (_payload: unknown) => {})
   const onOpenModelSettings = t.mock.fn()
   function Timeline({ ready }: { ready: boolean | null }) {
     const runtime = useProviderAuthRuntime(unusedApi, false)
     return createElement(MainTimeline, {
-      ...emptyMain, messages: [old], brainFailures: { [old.id]: reason }, providerRuntime: runtime,
+      ...emptyMain, messages: [old], brainFailures: ui.client.getQueryData(queryKeys.brainFailures), providerRuntime: runtime,
       isLoading: ready === null,
       effectiveBrainModel: ready === null ? null : ready
         ? { ...unconfigured, modelReady: true, provider: 'openai', modelId: 'org/fixture-one' } : unconfigured,
@@ -877,7 +912,7 @@ test('composer protects draft, image and quote until readiness, and recovery act
   assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, '请查看这张图')
   assert.match(ui.get('[aria-label="待发送图片"]').textContent ?? '', /fixture.png/)
   await ui.render(createElement(Timeline, { ready: false }))
-  assert.match(ui.text(), /草稿、图片和引用会留在原处/)
+  assert.equal(ui.window.document.querySelector('[role=dialog]'), null)
   assert.match(ui.text(), /未连接模型/)
   await act(() => ui.get('[aria-label="发送消息"]').click())
   await act(() => ui.get('textarea').dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
@@ -887,8 +922,10 @@ test('composer protects draft, image and quote until readiness, and recovery act
   assert.match(ui.get('[aria-label="待发送图片"]').textContent ?? '', /fixture.png/)
   assert.match(ui.get('[data-testid=composer-quote]').textContent ?? '', /原文摘录/)
   await act(() => ui.button('去配置模型', ui.get('[data-testid=main-composer]')).click())
-  assert.equal(ui.window.document.activeElement, ui.get('[data-testid=wakeup-stage-card] [tabindex="-1"]'))
-  assert.equal(ui.window.document.querySelector('[data-testid=wakeup-stage-card] [hidden]'), null)
+  assert.ok(ui.get('[data-testid=wakeup-stage-card]').closest('[role=dialog]'))
+  assert.equal(ui.get('[data-testid=main-timeline-scroll]').querySelector('[data-testid=wakeup-stage-card]'), null)
+  await act(() => ui.get('[role=dialog] button[aria-label="关闭"]').click())
+  await ui.until(() => assert.equal(ui.window.document.querySelector('[role=dialog]'), null))
 
   const recovery = ui.get(`[data-testid=message-brain-failure-${old.id}]`)
   await act(() => ui.get('summary', recovery).click())
@@ -899,6 +936,7 @@ test('composer protects draft, image and quote until readiness, and recovery act
   assert.equal(ui.button('重试本条消息', recovery).disabled, true)
   await ui.render(createElement(Timeline, { ready: true }))
   assert.match(ui.text(), /fixture-one/)
+  assert.match(recovery.textContent ?? '', /失败模型：github-copilot \/ gemini-4-neon/)
   await act(() => ui.button('去配置模型', recovery).click())
   assert.equal(onOpenModelSettings.mock.callCount(), 1)
   await act(async () => { ui.button('重试本条消息', recovery).click() })

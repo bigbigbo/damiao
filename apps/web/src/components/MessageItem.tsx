@@ -4,6 +4,7 @@ import {
   QuoteRef,
   TurnTraceRef,
   type AssetRecord,
+  type BrainFailure,
   type Decision,
   type JsonValue,
   type Message,
@@ -70,7 +71,7 @@ export interface MessageItemProps {
   readonly message: Message
   readonly afterAssistantBubble?: ReactNode
   readonly readReceipt?: MessageReadReceipt
-  readonly brainFailure?: string
+  readonly brainFailure?: BrainFailure
   readonly onConfigureModel?: () => void
   readonly onRetry?: () => Promise<unknown>
   readonly retryDisabled?: boolean
@@ -344,7 +345,7 @@ export function MessageItem({
             </span>
           ) : null}
         </div>
-        {brainFailure ? <BrainFailureRecoveryCard reason={brainFailure} messageId={message.id}
+        {brainFailure ? <BrainFailureRecoveryCard failure={brainFailure} messageId={message.id}
           onSettings={onConfigureModel} onRetry={onRetry} retryDisabled={retryDisabled} /> : null}
       </article>
     )

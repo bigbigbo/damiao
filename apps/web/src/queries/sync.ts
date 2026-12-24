@@ -1,8 +1,10 @@
 import {
+  BrainFailureModel,
   DecisionId,
   ThreadId,
   type AgentEvent,
   type Bootstrap,
+  type BrainFailure,
   type BrainModelConfig,
   type BrainModelSettings,
   type BrainQueueSnapshot,
@@ -17,7 +19,7 @@ import {
   type ThreadPage,
 } from '@damiao/contracts'
 import type { InfiniteData, QueryClient } from '@tanstack/react-query'
-import { Clock, Effect } from 'effect'
+import { Clock, Effect, Schema } from 'effect'
 import type { ApiClient } from '../services/api.js'
 import {
   extractReplyReadReceipts,
@@ -393,7 +395,7 @@ export function applyBrainDelta(
   // The live and durable streams are merged independently. Tail deltas may arrive after a reply.
   if (queryClient.getQueryData<readonly string[]>(queryKeys.settledBrainTurns)?.includes(delta.messageId)
     || queryClient.getQueryData<Record<string, MessageReadReceipt>>(queryKeys.readReceipts)?.[delta.messageId]
-    || queryClient.getQueryData<Record<string, string>>(queryKeys.brainFailures)?.[delta.messageId]) return
+    || queryClient.getQueryData<Record<string, BrainFailure>>(queryKeys.brainFailures)?.[delta.messageId]) return
   const updatedAt = new Date(Effect.runSync(Clock.currentTimeMillis)).toISOString()
   queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev = {}) =>
     projectBrainDelta(prev, delta, updatedAt),
@@ -471,9 +473,10 @@ export async function applySseEvent(
       typeof summaryObj?.reason === 'string' && summaryObj.reason.trim().length > 0
         ? summaryObj.reason.trim()
         : '推理请求失败'
-    queryClient.setQueryData<Record<string, string>>(queryKeys.brainFailures, (prev = {}) => ({
+    const model = summaryObj?.model
+    queryClient.setQueryData<Record<string, BrainFailure>>(queryKeys.brainFailures, (prev = {}) => ({
       ...prev,
-      [event.entityId]: rawReason,
+      [event.entityId]: { reason: rawReason, ...(Schema.is(BrainFailureModel)(model) ? { model } : {}) },
     }))
     return
   }

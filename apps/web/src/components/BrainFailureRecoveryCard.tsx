@@ -1,11 +1,12 @@
+import type { BrainFailure } from '@damiao/contracts'
 import { CircleAlert, Copy, RotateCcw, Settings2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { formatApiError } from '../services/errors.js'
 import { copyOnboardingText } from '../services/onboardingBrowser.js'
 import { Button } from './ui/button.js'
 
-export function BrainFailureRecoveryCard({ reason, messageId, onSettings, onRetry, retryDisabled }: {
-  readonly reason: string
+export function BrainFailureRecoveryCard({ failure: { reason, model }, messageId, onSettings, onRetry, retryDisabled }: {
+  readonly failure: BrainFailure
   readonly messageId: string
   readonly onSettings?: () => void
   readonly onRetry?: () => Promise<unknown>
@@ -34,6 +35,9 @@ export function BrainFailureRecoveryCard({ reason, messageId, onSettings, onRetr
     <div className="flex gap-2">
       <CircleAlert size={16} strokeWidth={1.5} className="shrink-0 text-[var(--damiao-danger-text)]" />
       <div><p className="font-semibold text-[var(--damiao-danger-text)]">大喵没有完成这次回复</p>
+        {model ? <p className="mt-0.5 wrap-anywhere text-[var(--damiao-text-secondary)]">
+          失败模型：{model.provider} / {model.modelId}
+        </p> : null}
         <p className="mt-0.5 text-[var(--damiao-text-secondary)]">
           消息已保留。{onRetry ? '可查看原因，检查模型后手动重试。' : '可展开查看完整原因。'}
         </p>

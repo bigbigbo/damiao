@@ -713,7 +713,7 @@ test('settings tabs navigate by keyboard and cross-panel links, closed settings 
   }
   await h.render(Dialog, { open: true })
   assert.deepEqual([...h.window.document.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()),
-    ['助手', '模型', '连接', '感知', '技能', '子代理与编排 (Herdr)', '主动与通知', '数据和隐私'])
+    ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知', '数据和隐私'])
   assert.deepEqual(new Set(b.calls.map((call) => call.path)), new Set(['/v1/v2/connectors', '/v1/v2/plugins', '/v1/capabilities', '/v1/v2/composio/status', '/v1/v2/cli-probes']))
   await h.click(h.button('关联感知'))
   assert.ok(h.window.document.querySelector('[data-testid=sensors-settings-panel]'))

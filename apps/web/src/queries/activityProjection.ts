@@ -1,4 +1,4 @@
-import { projectTurnBlocks, type AgentEvent, type Bootstrap, type BrainQueueSnapshot, type Message, type MessageReadReceipt, type TurnBlock } from '@damiao/contracts'
+import { projectTurnBlocks, type AgentEvent, type Bootstrap, type BrainFailure, type BrainQueueSnapshot, type Message, type MessageReadReceipt, type TurnBlock } from '@damiao/contracts'
 import { extractMessageMeta, type parseEventSummary } from '../services/payloads.js'
 import type { BrainDeltaFrame } from '../services/sse.js'
 import type { StreamingDraft, WorkspaceMetaSnapshot } from './keys.js'
@@ -27,7 +27,7 @@ export function splitQueuedMessages(
   messages: readonly Message[],
   queue: BrainQueueSnapshot | undefined,
   readReceipts: Readonly<Record<string, MessageReadReceipt>>,
-  brainFailures: Readonly<Record<string, string>>,
+  brainFailures: Readonly<Record<string, BrainFailure>>,
 ) {
   if (!queue?.queuedMessageIds.length) return { timelineMessages: messages, queuedMessages: [] }
 

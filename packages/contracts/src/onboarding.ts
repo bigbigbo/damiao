@@ -40,7 +40,7 @@ export const BrainModelConnectivityInput = Schema.Struct({
 })
 export type BrainModelConnectivityInput = typeof BrainModelConnectivityInput.Type
 export const BrainModelConnectivityError = Schema.Literals([
-  'not_found', 'auth_missing', 'auth_invalid', 'rate_limited', 'timeout', 'network', 'model_error',
+  'not_found', 'auth_missing', 'auth_invalid', 'rate_limited', 'timeout', 'network', 'request_rejected', 'model_error',
 ])
 export type BrainModelConnectivityError = typeof BrainModelConnectivityError.Type
 const ConnectivitySummary = {

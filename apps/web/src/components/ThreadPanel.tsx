@@ -1,5 +1,6 @@
 import {
   defaultAssistantName,
+  type BrainFailure,
   type BrainQueueSnapshot,
   type Decision,
   type EffectiveBrainModel,
@@ -72,7 +73,7 @@ export interface ThreadPanelProps {
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
   readonly activeBrainMessages?: ReadonlyArray<string>
   readonly brainQueue?: BrainQueueSnapshot
-  readonly brainFailures?: Readonly<Record<string, string>>
+  readonly brainFailures?: Readonly<Record<string, BrainFailure>>
   readonly isStoppingBrain?: boolean
   readonly onStopBrain?: () => void
   readonly onOpenThread: (threadId: ThreadId) => void

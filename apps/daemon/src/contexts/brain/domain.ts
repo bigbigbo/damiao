@@ -1,7 +1,7 @@
 import {
   type AIConversationSearchResult, type ConversationSearchInput,
   type AssistantSoul, type BrainBlockUpdate, type BrainDelta, type BrainQueueSnapshot, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type SteerBrainInput, type SteerBrainResult, type ThreadId,
-  type DecisionKind, type SupersedeOnboardingProposal,
+  BrainFailureModel, type DecisionKind, type SupersedeOnboardingProposal,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
 import type { ProactiveAgentBridge } from '../proactive/agent.js'
@@ -137,7 +137,7 @@ export interface InferenceRequest {
 export const TOKEN_BUDGET_EXHAUSTED_MESSAGE = 'INFERENCE_TOKEN_BUDGET_EXHAUSTED'
 
 export class InferenceError extends Schema.TaggedError<InferenceError>()(
-  'InferenceError', { message: Schema.String },
+  'InferenceError', { message: Schema.String, model: Schema.optionalKey(BrainFailureModel) },
 ) {}
 
 export type ConversationSearchCompletion =

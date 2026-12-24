@@ -135,11 +135,11 @@ const errors: Record<IcebreakerErrorCode, string> = {
   empty: '模型未返回问候正文。',
 }
 
-export function failIcebreaker(tx: WriteTransaction, lease: IcebreakerLease, code: IcebreakerErrorCode) {
+export function failIcebreaker(tx: WriteTransaction, lease: IcebreakerLease, code: IcebreakerErrorCode, detail?: string) {
   const { changes } = tx.db.prepare(`UPDATE onboarding_state SET status = 'icebreaker_failed',
     state_version = state_version + 1, icebreaker_owner_id = NULL,
     icebreaker_error_code = ?, icebreaker_error_message = ?, updated_at = ? WHERE ${ownsLease}`)
-    .run(code, errors[code], tx.now, ...leaseArgs(lease))
+    .run(code, detail ?? errors[code], tx.now, ...leaseArgs(lease))
   if (changes) return publish(tx)
 }
 

@@ -274,7 +274,8 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
           }
           if (lastAssistant?.stopReason === 'error') {
             throw new InferenceError({
-              message: lastAssistant.errorMessage ? `Model error: ${lastAssistant.errorMessage}` : 'Model inference failed.',
+              message: lastAssistant.errorMessage?.trim() ? `Model error: ${lastAssistant.errorMessage.trim()}` : 'Model inference failed.',
+              model: { provider: lastAssistant.provider, modelId: lastAssistant.model },
             })
           }
           const reply = text || (request.onActivity ? lastNonemptyText : '')

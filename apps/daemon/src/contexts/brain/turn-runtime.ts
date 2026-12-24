@@ -352,7 +352,8 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
             : 'Brain could not complete this turn'
           return store.write((tx) => tx.appendEvent({
             type: 'brain.failed', entityId: event.entityId, version: 1,
-            summary: { messageId: event.entityId, reason },
+            summary: { messageId: event.entityId, reason,
+              ...(squashed instanceof InferenceError && squashed.model ? { model: squashed.model } : {}) },
           })).pipe(Effect.ignore)
         })), scope, { startImmediately: true }).pipe(Effect.asVoid)
       }),

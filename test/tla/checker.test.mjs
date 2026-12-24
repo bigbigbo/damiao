@@ -55,7 +55,12 @@ test('model probe cleanup cannot clear a newer owner', () => {
 })
 
 test('icebreaker rejects a dispatch whose target has drifted', () => {
-  checkAuthMutation('onboarding-icebreaker.tla.ts', ' || !targetMatches', 'zeroSendWithoutTargetMatch', /<sendUpstream/)
+  checkAuthMutation('onboarding-icebreaker.tla.ts', ' || !routeMatches', 'zeroSendWithoutTargetMatch', /<sendUpstream/)
+})
+
+test('icebreaker rejects a same-route request after an external credential edit', () => {
+  checkAuthMutation('onboarding-icebreaker.tla.ts', "(auth !== 'unchanged' && auth !== 'owned_refresh') || ",
+    'zeroSendWithoutTargetMatch', /<sendUpstream/)
 })
 
 test('icebreaker checks the lease generation even on the same tab', () => {

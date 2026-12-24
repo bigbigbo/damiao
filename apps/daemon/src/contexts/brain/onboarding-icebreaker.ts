@@ -9,7 +9,7 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { onboardingIcebreakerSystemPrompt, onboardingIcebreakerUserPrompt } from '@damiao/prompts'
 import { Schema } from 'effect'
 import { hasConfiguredCommand } from './models-json-store.js'
-import { parseAuth, parseModelsForDisplay, readSecureText } from './pi-config-files.js'
+import { parseAuth, parseModelsForDisplay, readConfig, readSecureText } from './pi-config-files.js'
 
 export const FETCH_BINDABLE_APIS: ReadonlySet<string> = new Set([
   'anthropic-messages', 'openai-completions', 'openai-responses', 'openai-codex-responses',
@@ -18,6 +18,10 @@ export const FETCH_BINDABLE_APIS: ReadonlySet<string> = new Set([
 const responsesApis = new Set(['openai-responses', 'openai-codex-responses', 'azure-openai-responses'])
 const revisionKey = randomBytes(32)
 const isProviderBaseUrl = Schema.is(ProviderBaseUrl)
+const copilotOAuthOrigins = new Set([
+  'https://api.githubcopilot.com', 'https://api.individual.githubcopilot.com',
+  'https://api.business.githubcopilot.com', 'https://api.enterprise.githubcopilot.com',
+])
 
 export class IcebreakerTargetChanged extends Schema.TaggedError<IcebreakerTargetChanged>()('IcebreakerTargetChanged', {}) {}
 
@@ -69,17 +73,37 @@ function envReferences(value: unknown): string[] {
   return value && typeof value === 'object' ? Object.values(value).flatMap(envReferences) : []
 }
 
+export function readIcebreakerAuth(agentDir: string, provider: string) {
+  const { data, revision } = readConfig(join(agentDir, 'auth.json'), 'auth.json', parseAuth)
+  return { revision, entry: Object.hasOwn(data, provider) ? data[provider] : undefined }
+}
+
+export async function previewIcebreakerTarget(
+  runtime: ModelRuntime, model: Model<Api>, auth: ReturnType<typeof readIcebreakerAuth>,
+) {
+  if (auth.entry?.type !== 'oauth' || runtime.getProviderAuthStatus(model.provider).source !== 'stored') {
+    return normalizedIcebreakerTarget(model.baseUrl)
+  }
+  if (runtime.getRegisteredProviderIds().includes(model.provider)) return null
+  // Unlike getAuth, the built-in OAuth projection does not refresh or write a credential.
+  const oauth = runtime.getProvider(model.provider)?.auth.oauth
+  if (!oauth) return null
+  const { baseUrl } = await oauth.toAuth(auth.entry)
+  const target = normalizedIcebreakerTarget(baseUrl ?? model.baseUrl)
+  return baseUrl && (model.provider !== 'github-copilot' || !target || !copilotOAuthOrigins.has(target))
+    ? null : target
+}
+
 export function icebreakerConfig(
   runtime: ModelRuntime, model: Model<Api>, agentDir: string, previewBaseUrl: string,
+  auth: ReturnType<typeof readIcebreakerAuth>, authorizedAuth = auth,
 ) {
   const { provider, id: modelId, api } = model
   const models = parseModelsForDisplay(readSecureText(join(agentDir, 'models.json'))).models.providers
-  const auth = parseAuth(readSecureText(join(agentDir, 'auth.json')))
   const rawModelsJsonProviderEntry = Object.hasOwn(models, provider) ? models[provider] : undefined
-  const authEntry = Object.hasOwn(auth, provider) ? auth[provider] : undefined
   const authStatus = runtime.getProviderAuthStatus(provider)
   const registered = runtime.getRegisteredProviderIds().includes(provider)
-  const namedEnv = [authStatus.label ?? '', ...envReferences(rawModelsJsonProviderEntry), ...envReferences(authEntry)]
+  const namedEnv = [authStatus.label ?? '', ...envReferences(rawModelsJsonProviderEntry), ...envReferences(auth.entry)]
   // Some built-in auth labels describe a credential type rather than naming the env var.
   const ambientAuth = Object.keys(process.env).filter((key) =>
     /(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|GITHUB_TOKEN|BASE_URL|CLOUD_LOCATION|CLOUD_PROJECT|APPLICATION_CREDENTIALS)/.test(key))
@@ -87,7 +111,7 @@ export function icebreakerConfig(
     .map((key) => [key, process.env[key] ?? null]))
   const modelConfigRevision = createHmac('sha256', revisionKey).update(JSON.stringify({
     provider, modelId, api, previewBaseUrl, rawModelsJsonProviderEntry,
-    rawAuthJsonEntryOrResolvedEnvValue: { entry: authEntry, env, source: authStatus.source },
+    rawAuthJsonEntryOrResolvedEnvValue: { entry: authorizedAuth.entry, env, source: authStatus.source },
   })).digest('hex')
   return {
     modelConfigRevision,

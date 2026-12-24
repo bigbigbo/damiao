@@ -11,9 +11,10 @@ import { SqliteStore } from '../../platform/sqlite-store.js'
 import { installedCodingCliIds } from '../connectors/cli-probes.js'
 import { CapabilitySettings } from './capabilities.js'
 import { capabilitySuggestionsEnabled } from './capability-suggestions.js'
+import { modelRequestRejection } from './model-request-errors.js'
 import {
   buildDisclosedIcebreakerPayload, FETCH_BINDABLE_APIS, icebreakerConfig, icebreakerSelectionRevision, icebreakerTokenLimits,
-  normalizedIcebreakerTarget, openBoundIcebreakerStream,
+  openBoundIcebreakerStream, previewIcebreakerTarget, readIcebreakerAuth,
 } from './onboarding-icebreaker.js'
 import {
   claimIcebreaker, commitIcebreaker, failIcebreaker, markRequestDispatched, onboardingSummary,
@@ -37,7 +38,7 @@ function stopFailure(message: AssistantMessage | undefined, transportError: Iceb
     case 'deferred': return 'deferred'
     case 'aborted': return 'interrupted'
     case 'stop': return 'empty'
-    default: return transportError ?? 'model_error'
+    default: return transportError ?? (message?.errorMessage?.startsWith('OAuth refresh failed for ') ? 'auth_invalid' : 'model_error')
   }
 }
 
@@ -84,10 +85,15 @@ const make = Effect.gen(function* () {
     const runtime = await models.getRuntime()
     const model = runtime.getPhysicalModel(provider, modelId)
     if (!model || !runtime.hasConfiguredAuth(provider)) return null
-    const targetOriginAndPath = normalizedIcebreakerTarget(model.baseUrl)
+    const authorizedAuth = readIcebreakerAuth(models.agentDir, provider)
+    const targetOriginAndPath = await previewIcebreakerTarget(runtime, model, authorizedAuth)
     if (!targetOriginAndPath) return null
-    const liveConfig = () => icebreakerConfig(runtime, model, models.agentDir, targetOriginAndPath)
-    const revisionBefore = liveConfig().modelConfigRevision
+    const liveConfig = (matchesRefresh?: (before: string, after: string) => boolean) => {
+      const auth = readIcebreakerAuth(models.agentDir, provider)
+      const refreshed = authorizedAuth.entry?.type === 'oauth' && matchesRefresh?.(authorizedAuth.revision, auth.revision)
+      return icebreakerConfig(runtime, model, models.agentDir, targetOriginAndPath, auth, refreshed ? authorizedAuth : auth)
+    }
+    const revisionBefore = icebreakerConfig(runtime, model, models.agentDir, targetOriginAndPath, authorizedAuth).modelConfigRevision
     const disclosure = await localDisclosure()
     // Refresh the cached physical model after asynchronous discovery before issuing a preview.
     if (await models.getRuntime() !== runtime || !isDeepStrictEqual(runtime.getPhysicalModel(provider, modelId), model)
@@ -133,6 +139,7 @@ const make = Effect.gen(function* () {
   ) {
     const signal = AbortSignal.any([controller.signal, models.signal])
     const target = prepared.preview.authorizedTarget
+    const refresh = models.trackStreamAuthRefresh(target.provider)
     let publishClosed = false
     let transportError: IcebreakerErrorCode | undefined
     let stream: ReturnType<typeof openBoundIcebreakerStream> | undefined
@@ -140,12 +147,12 @@ const make = Effect.gen(function* () {
       const firstText = yield* Deferred.make<void>()
       const consume = Effect.tryPromise(async () => {
         if (signal.aborted) return undefined
-        stream = openBoundIcebreakerStream({
-          ...prepared, target, liveRevision: () => prepared.selectionMatches() ? prepared.liveConfig().modelConfigRevision : '',
+        stream = refresh.run(() => openBoundIcebreakerStream({
+          ...prepared, target, liveRevision: () => prepared.selectionMatches() ? prepared.liveConfig(refresh.matches).modelConfigRevision : '',
           now, signal, fetch: models.fetch, onFailure: (code) => { transportError ??= code },
           dispatch: () => !publishClosed && !signal.aborted && enabled()
             && runSync(store.write((tx) => markRequestDispatched(tx, lease))),
-        })
+        }))
         for await (const event of stream) {
           if (publishClosed || signal.aborted) return undefined
           if (event.type === 'text_delta' && event.delta) {
@@ -175,7 +182,10 @@ const make = Effect.gen(function* () {
       }
       const text = outcome?.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim()
       if (outcome?.stopReason !== 'stop' || !text) {
-        yield* store.write((tx) => failIcebreaker(tx, lease, stopFailure(outcome, transportError)))
+        yield* store.write((tx) => {
+          const code = stopFailure(outcome, transportError)
+          failIcebreaker(tx, lease, code, code === 'model_error' ? modelRequestRejection(outcome?.errorMessage) : undefined)
+        })
         return
       }
       const widgets: readonly InlineWidgetRef[] = [{

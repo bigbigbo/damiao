@@ -1,14 +1,9 @@
 import { InferenceError } from './domain.js'
 
 export function inferenceError(cause?: unknown) {
-  const detail = cause instanceof InferenceError
-    ? cause.message
-    : cause instanceof Error
-      ? cause.message
-      : ''
-  if (detail) console.error('[PiInference]', detail)
+  if (cause instanceof InferenceError) return cause
   return new InferenceError({
-    message: detail || 'Inference failed. Check the configured Pi model and credentials.',
+    message: (cause instanceof Error && cause.message) || 'Inference failed. Check the configured Pi model and credentials.',
   })
 }
 

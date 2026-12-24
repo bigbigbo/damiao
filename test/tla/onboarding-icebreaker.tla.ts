@@ -1,5 +1,5 @@
-// Two tabs, two attempts, one preemption and one crash. No user click is fair.
-// Dispatch checks, terminal response/timeout and a blocked-send exit are weakly fair.
+// Two tabs, two attempts, one auth resolution per attempt, one preemption and one crash.
+// Dispatch checks and settlement are weakly fair; user clicks, refresh/drift and crash are optional.
 type Tab = 'a' | 'b'
 let registeredA = false
 let registeredB = false
@@ -15,6 +15,8 @@ let messages = 0
 let badTargetSend = false
 let badPreemptedSend = false
 let staleMutation = false
+let auth: 'unresolved' | 'unchanged' | 'owned_refresh' | 'external_edit' = 'unresolved'
+let routeMatches = false
 
 // onboarding-service.ts:start registers the controller before onboarding-store.ts:claimIcebreaker.
 export function registerHandle(tab: Tab) {
@@ -30,22 +32,39 @@ export function claimLease(tab: Tab) {
   status = 'generating'
   dispatched = false
   sent = false
+  auth = 'unresolved'
+  routeMatches = false
   if (tab === 'a') registeredA = false
   else registeredB = false
 }
 
+export function resolveAuth(tab: Tab, credential: 'unchanged' | 'owned_refresh' | 'external_edit', sameRoute: boolean) {
+  // pi-model-runtime.ts:trackStreamAuthRefresh and onboarding-icebreaker.ts:previewIcebreakerTarget.
+  if (status !== 'generating' || owner !== tab || auth !== 'unresolved') return
+  auth = credential
+  routeMatches = sameRoute
+}
+
+export function externalEditAfterAuth(tab: Tab) {
+  // An external write may replace even the freshly persisted credential before boundFetch.
+  if (status !== 'generating' || owner !== tab || auth === 'unresolved' || dispatched) return
+  auth = 'external_edit'
+}
+
 /** @fair */
 export function markDispatched(tab: Tab) {
-  // onboarding-store.ts:markRequestDispatched CAS, immediately before starting the transport.
+  // onboarding-service.ts:liveConfig compares the exact credential or same-stream refresh;
+  // onboarding-icebreaker.ts:boundFetch checks the resulting target before the dispatch CAS.
   if (status !== 'generating' || owner !== tab || dispatched || preempted) return
+  if ((auth !== 'unchanged' && auth !== 'owned_refresh') || !routeMatches) return
   dispatched = true
 }
 
-export function sendUpstream(targetMatches: boolean) {
+export function sendUpstream() {
   // onboarding-icebreaker.ts:boundFetch. The model overapproximates the same-tick gap.
-  if (!dispatched || sent || status !== 'generating' || preempted || !targetMatches) return
+  if (!dispatched || sent || status !== 'generating' || preempted) return
   sent = true
-  badTargetSend = !targetMatches
+  badTargetSend = !routeMatches || (auth !== 'unchanged' && auth !== 'owned_refresh')
   badPreemptedSend = preempted
 }
 

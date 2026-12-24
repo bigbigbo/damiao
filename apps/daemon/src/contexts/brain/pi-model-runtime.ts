@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EffectiveBrainModel } from '@damiao/contracts'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { AgentHomeLock } from '../../platform/agent-home-lock.js'
 import { DaemonConfig } from '../../platform/config.js'
 import { BrainModelConfigStore } from './model-config.js'
+import { captureModelHttpError } from './model-request-errors.js'
 import { makeModelTransport } from './model-transport.js'
 import { makePiCredentials } from './pi-credentials.js'
 import { configFileRevision } from './pi-config-files.js'
@@ -46,15 +48,18 @@ export async function makePiModelRuntime(
   const modelPath = join(agentDir, 'models.json')
   const authPath = join(agentDir, 'auth.json')
   const authWrites = new AsyncLocalStorage<{ revisions: Map<string, string>; settled: Promise<void> }>()
+  const streamAuthWrites = new AsyncLocalStorage<{ provider: string; revisions: Map<string, string> }>()
   const pendingSyncs = new Set<Promise<void>>()
   let writeVersion = 0
-  const credentials = makePiCredentials(authPath, fence, (before, after) => {
+  const credentials = makePiCredentials(authPath, fence, (before, after, refreshedProvider) => {
     writeVersion++
     const operation = authWrites.getStore()
     if (operation) {
       operation.revisions.set(before, after)
       pendingSyncs.add(operation.settled)
     }
+    const stream = streamAuthWrites.getStore()
+    if (stream && stream.provider === refreshedProvider) stream.revisions.set(before, after)
   })
   const configStore = new BrainModelConfigStore(directory, { agentDir })
   const deviceId = loadDeviceId(directory, fence)
@@ -101,10 +106,28 @@ export async function makePiModelRuntime(
         })
         const stream = runtime.streamSimple.bind(runtime)
         // Pi's AgentSession and completeSimple both enter this public method.
-        runtime.streamSimple = (model, context, options) => stream(model, context, {
-          ...options, fetch: options?.fetch ?? transport.fetch,
-          signal: options?.signal ? AbortSignal.any([options.signal, fence.signal]) : fence.signal,
-        })
+        runtime.streamSimple = (model, context, options) => {
+          const http = captureModelHttpError(options?.fetch ?? transport.fetch)
+          const source = stream(model, context, {
+            ...options, fetch: http.fetch,
+            signal: options?.signal ? AbortSignal.any([options.signal, fence.signal]) : fence.signal,
+          })
+          const output = createAssistantMessageEventStream()
+          void (async () => {
+            for await (const event of source) {
+              if (event.type === 'error' && event.reason === 'error') {
+                const detail = await http.detail()
+                if (detail) {
+                  output.push({ ...event, error: { ...event.error, errorMessage: detail } })
+                  return
+                }
+              }
+              output.push(event)
+            }
+            output.end(await source.result())
+          })()
+          return output
+        }
         return runtime
       })().catch((error) => { runtimePromise = undefined; throw error })
     }
@@ -136,6 +159,14 @@ export async function makePiModelRuntime(
     refreshRuntime: () => getRuntime(true),
     // Request-specific guards can wrap the same direct transport instead of global fetch.
     fetch: transport.fetch,
+    trackStreamAuthRefresh(provider: string) {
+      const revisions = new Map<string, string>()
+      // A preview may survive the calling stream's refresh, not writes from another login or stream.
+      return {
+        run: <A>(start: () => A) => streamAuthWrites.run({ provider, revisions }, start),
+        matches: (before: string, after: string) => revisions.get(before) === after,
+      }
+    },
     async resolveModel(cwd = directory, { currentSnapshot = false } = {}) {
       const runtime = await getRuntime()
       const selection = await configStore.getEffectiveModel(cwd)

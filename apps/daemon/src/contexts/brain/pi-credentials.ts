@@ -24,7 +24,8 @@ function resolveStoredKey(key: string, env: Record<string, string> | undefined):
 }
 
 export function makePiCredentials(
-  path: string, fence: AgentHomeLock['Service'], onWrite: (before: string, after: string) => void,
+  path: string, fence: AgentHomeLock['Service'],
+  onWrite: (before: string, after: string, refreshedProvider?: string) => void,
 ): Store {
   let pending = Promise.resolve<unknown>(undefined)
   const snapshot = () => {
@@ -54,9 +55,9 @@ export function makePiCredentials(
       try { authLock?.release() } finally { modelsLock.release() }
     }
   }
-  const save = ({ entries, revision }: ReturnType<typeof snapshot>) => {
+  const save = ({ entries, revision }: ReturnType<typeof snapshot>, refreshedProvider?: string) => {
     const after = writeSecureText(path, configJson(Object.fromEntries(entries)))
-    onWrite(revision, after)
+    onWrite(revision, after, refreshedProvider)
   }
   return {
     async read(providerId, options) {
@@ -84,7 +85,9 @@ export function makePiCredentials(
           throw new Error('Pi credential changed during the operation')
         }
         latest.entries.set(providerId, value)
-        save(latest)
+        const sameOAuthAccount = previous?.type === 'oauth' && value.type === 'oauth'
+          && previous.accountId === value.accountId && previous.enterpriseUrl === value.enterpriseUrl
+        save(latest, sameOAuthAccount ? providerId : undefined)
         return value
       })
     }),

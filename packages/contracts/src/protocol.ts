@@ -178,6 +178,14 @@ export const AgentEvent = Schema.Struct({
 })
 export type AgentEvent = typeof AgentEvent.Type
 
+export const BrainFailureModel = Schema.Struct({ provider: NonBlank, modelId: NonBlank })
+export type BrainFailureModel = typeof BrainFailureModel.Type
+export const BrainFailure = Schema.Struct({
+  reason: NonBlank,
+  model: Schema.optionalKey(BrainFailureModel),
+})
+export type BrainFailure = typeof BrainFailure.Type
+
 export const LastSeen = Schema.Struct({ userLastSeenSeq: EventSeq, version: Version })
 export type LastSeen = typeof LastSeen.Type
 

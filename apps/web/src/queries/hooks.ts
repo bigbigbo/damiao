@@ -3,6 +3,7 @@ import type {
   AssetRecord,
   AssetUpdateInput,
   AssistantSoul,
+  BrainFailure,
   ColdIndexSnapshot,
   ClientRequestId,
   ConnectorsV2ListPayload,
@@ -84,7 +85,7 @@ const EMPTY_DECISIONS: ReadonlyArray<Decision> = []
 const EMPTY_THREADS: ReadonlyArray<Thread> = []
 const EMPTY_STREAMING: Record<string, StreamingDraft> = {}
 const EMPTY_MINI_APP_UPDATES: Record<string, MiniAppUpdateNotice> = {}
-const EMPTY_BRAIN_FAILURES: Record<string, string> = {}
+const EMPTY_BRAIN_FAILURES: Record<string, BrainFailure> = {}
 const EMPTY_ASSETS: ReadonlyArray<AssetRecord> = []
 /** Enough to cover every artifact a visible stretch of conversation could have produced. */
 const CHAT_ASSET_LIMIT = 60
@@ -521,7 +522,7 @@ export function useReadReceipts() {
 }
 
 export function useBrainFailures() {
-  return useQuery<Record<string, string>>({
+  return useQuery<Record<string, BrainFailure>>({
     queryKey: queryKeys.brainFailures,
     queryFn: () => Promise.resolve(EMPTY_BRAIN_FAILURES),
     enabled: false,
