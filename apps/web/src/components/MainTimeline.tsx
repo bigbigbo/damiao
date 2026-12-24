@@ -1,5 +1,6 @@
 import {
   defaultAssistantName,
+  type ActionReceiptView,
   type AssetRecord,
   type Decision,
   type EffectiveBrainModel,
@@ -21,12 +22,14 @@ import type { StreamingDraft } from '../queries/keys.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
 import { hasProtectedComposerInput, isActiveSession } from '../tea/providerAuth.js'
+import { actionReceiptHosts, onboardingWidgets, prefillDraft, showOnboardingRail, type OnboardingState } from '../tea/onboarding.js'
 import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls, type ConversationHistory } from './ConversationHistoryControls.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
+import { ActionReceiptBar, IcebreakerRecoveryCard, OnboardingBranches, OnboardingRadar, OnboardingRail, ReadyToWakeCard } from './OnboardingCards.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
 import { WakeupStageCard } from './WakeupStageCard.js'
@@ -38,6 +41,11 @@ export interface MainTimelineProps {
   readonly providerRuntime?: ProviderAuthRuntime
   readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
   readonly onOpenModelSettings?: () => void
+  readonly onboarding?: OnboardingState
+  readonly actionReceipts?: readonly ActionReceiptView[]
+  readonly onOnboardingAction?: (action: 'start' | 'retry' | 'skip' | 'dismiss', rendered?: OnboardingState) => void
+  readonly onOnboardingStep?: (step: 'model' | 'persona' | 'orchestration') => void
+  readonly onOnboardingError?: (error: unknown) => void
   readonly messages: ReadonlyArray<Message>
   readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
   readonly brainFailures?: Readonly<Record<string, string>>
@@ -77,6 +85,11 @@ export function MainTimeline({
   providerRuntime,
   brainModels = [],
   onOpenModelSettings,
+  onboarding,
+  actionReceipts = [],
+  onOnboardingAction,
+  onOnboardingStep,
+  onOnboardingError,
   messages,
   readReceipts = {},
   brainFailures = {},
@@ -110,14 +123,32 @@ export function MainTimeline({
   const session = useResolvedComposerSession(composerSession)
   const protectedInput = useSelector(session.actor, ({ context }) => hasProtectedComposerInput(context))
   const [composing, setComposing] = useState(false)
+  const composingNow = useRef(false)
+  const [pendingPrefill, setPendingPrefill] = useState<string | null>(null)
+  const [usedBranches, setUsedBranches] = useState<string | null>(null)
+  const composerInput = useRef<HTMLTextAreaElement | null>(null)
   const [showSetup, setShowSetup] = useState(false)
   const [seenRecovery, setSeenRecovery] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const wakeTarget = useRef<HTMLDivElement | null>(null)
   const focusOnMount = useRef(false)
   const needsModel = effectiveBrainModel !== undefined && effectiveBrainModel?.modelReady !== true
+  const onboardingSummary = onboarding?.summary ?? null
+  const slot = onboarding?.icebreakerSlot
+  const hasInput = protectedInput || composing
+  const canWake = () => !composingNow.current && !hasProtectedComposerInput(session.actor.getSnapshot().context)
+  const canShowOnboarding = !history && !isLoading && Boolean(onOnboardingAction)
+  const readyToWake = canShowOnboarding && !needsModel && onboardingSummary?.status === 'pending'
+    && !messages.some(({ role }) => role === 'user' || role === 'assistant')
+  const recoveringIcebreaker = canShowOnboarding && onboardingSummary?.status === 'icebreaker_failed'
   const recovering = providerRuntime?.sessions.some(isActiveSession) ?? false
-  const showWakeup = Boolean(!history && !isLoading && providerRuntime && onOpenModelSettings && (needsModel || showSetup))
+  const showWakeup = Boolean(!history && !isLoading && providerRuntime && onOpenModelSettings
+    && (needsModel || (showSetup && (!onboardingSummary || expanded))))
+  const wakeAfterConnection = onboarding && onboardingSummary?.status === 'pending' && !hasInput
+    && !messages.some(({ role }) => role === 'user' || role === 'assistant') && onOnboardingError ? {
+      canWake,
+      reportError: onOnboardingError, workspaceGeneration: onboarding.workspaceGeneration,
+    } : undefined
   if (!history && !isLoading && needsModel && !showSetup) setShowSetup(true)
   if (!history && !isLoading && recovering && !seenRecovery) {
     setSeenRecovery(true)
@@ -136,6 +167,19 @@ export function MainTimeline({
       focusOnMount.current = true
     }
   }
+  function skipGreeting() {
+    composerInput.current?.focus()
+    onOnboardingAction?.('skip', onboarding)
+  }
+  function applyPrefill(prompt: string, choice: 'replace' | 'append' | 'keep') {
+    if (composing) return
+    if (choice !== 'keep') {
+      session.actor.send({ type: 'CHANGE_DRAFT', value: prefillDraft(session.actor.getSnapshot().context.draft, prompt, choice) })
+      setUsedBranches(onboardingSummary?.messageId ?? null)
+    }
+    setPendingPrefill(null)
+    composerInput.current?.focus()
+  }
   const {
     scrollRef,
     contentRef,
@@ -147,13 +191,18 @@ export function MainTimeline({
   } = useTimelineScroll({
     laneKey: 'main',
     messages,
-    streamingCount: streamingDrafts.length,
+    streamingCount: streamingDrafts.length + (!history && slot ? 1 : 0),
     browsingHistory: Boolean(history),
     anchorId: history?.anchorId,
     jumpVersion,
   })
 
   const assetsByReply = mapAssetsToReplies(messages, assets)
+  const receiptsByHost = actionReceiptHosts(messages, pendingDecisions, actionReceipts)
+  const latestConversation = messages.findLast(({ role }) => role !== 'system')
+  const branches = canShowOnboarding && !recoveringIcebreaker && !pendingDecisions.length
+    && latestConversation?.id !== usedBranches && latestConversation?.id === onboardingSummary?.messageId && latestConversation
+    ? onboardingWidgets(latestConversation).find((widget) => widget.kind === 'onboarding_branches') : undefined
   const decisionById = new Map(pendingDecisions.map((decision) => [decision.id, decision]))
   const renderedRows = messages.map((message) => {
     const meta = extractMessageMeta(message, decisionById)
@@ -195,6 +244,7 @@ export function MainTimeline({
 
           {showWakeup && providerRuntime && onOpenModelSettings ? <WakeupStageCard
             runtime={providerRuntime} model={effectiveBrainModel ?? null}
+            wakeAfterConnection={wakeAfterConnection}
             compact={!expanded && (protectedInput || composing)}
             focusRef={(node) => {
               wakeTarget.current = node
@@ -208,7 +258,17 @@ export function MainTimeline({
             onSettings={onOpenModelSettings}
           /> : null}
 
-          {!showWakeup && !history && !isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
+          {readyToWake && !hasInput && !showWakeup && onboardingSummary ? <ReadyToWakeCard
+            preview={onboardingSummary.preview}
+            modelName={brainModels.find(({ provider, id }) => provider === effectiveBrainModel?.provider && id === effectiveBrainModel.modelId)?.name
+              ?? effectiveBrainModel?.modelId ?? '当前已连接模型'}
+            onStart={() => { if (canWake()) onOnboardingAction?.('start', onboarding) }} onSkip={skipGreeting}
+          /> : null}
+          {recoveringIcebreaker && onboardingSummary && !hasInput ? <IcebreakerRecoveryCard summary={onboardingSummary}
+            onRetry={() => { if (canWake()) onOnboardingAction?.('retry', onboarding) }}
+            onModel={() => onOpenModelSettings?.()} onKey={() => onOpenModelSettings?.()} onSkip={skipGreeting}
+          /> : null}
+          {!showWakeup && !readyToWake && !recoveringIcebreaker && !slot && !history && !isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
             <div className="mx-auto my-8 flex w-full max-w-xl flex-col items-center rounded-3xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/65 px-6 py-12 text-center shadow-[var(--damiao-shadow-card)]">
               <span className="mb-3 grid size-16 place-items-center rounded-full bg-[radial-gradient(ellipse_at_50%_70%,#f5af3247,transparent_72%)]">
                 <img src="/favicon-192x192.png" alt="" draggable={false} className="size-12 rounded-2xl object-cover shadow-sm" />
@@ -221,8 +281,8 @@ export function MainTimeline({
           ) : null}
 
           {renderedRows.map(({ message, linkedThreadId, linkedDecision }) => (
+            <div key={message.id}>
             <MessageItem
-              key={message.id}
               message={message}
               assistantName={assistantName}
               readReceipt={readReceipts[message.id]}
@@ -243,8 +303,14 @@ export function MainTimeline({
               onAnswerDecision={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
             />
+              <ActionReceiptBar receipts={receiptsByHost.get(message.id)} />
+              {onboardingWidgets(message).map((widget, i) => widget.kind === 'onboarding_radar' ? <OnboardingRadar key={i} radar={widget} /> : null)}
+            </div>
           ))}
 
+          {!history && slot ? <div role="status" data-testid="icebreaker-slot" className="damiao-onboarding-note whitespace-pre-wrap">
+            {slot.text || '正在生成初次问候…'}
+          </div> : null}
           {streamingDrafts.length > 0 ? (
             streamingDrafts.map((draft) => (
               <BrainStreamingCard
@@ -266,13 +332,12 @@ export function MainTimeline({
           {standaloneMainDecisions.length > 0 ? (
             <div className="space-y-2 pt-2">
               {standaloneMainDecisions.map((decision) => (
-                <DecisionCard
-                  key={decision.id}
+                <div key={decision.id}><DecisionCard
                   decision={decision}
                   onAnswer={onAnswerDecision}
                   onOpenThread={onOpenThreadById}
                   onLoadAppPreview={onLoadAppPreview}
-                />
+                /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} /></div>
               ))}
             </div>
           ) : null}
@@ -288,6 +353,20 @@ export function MainTimeline({
           onClick={() => scrollToLatest()}
         />
         <div className="mx-auto w-full max-w-3xl">
+          {branches ? <OnboardingBranches branches={branches} onChoose={(prompt) => {
+            if (hasInput) setPendingPrefill(prompt)
+            else applyPrefill(prompt, 'replace')
+          }} /> : null}
+          {!history && pendingPrefill ? <div role="status" className="damiao-onboarding-note mb-2 flex flex-wrap items-center gap-2">
+            <span>已有草稿，如何插入建议？</span>
+            <Button size="xs" disabled={composing} onClick={() => applyPrefill(pendingPrefill, 'replace')}>替换</Button>
+            <Button size="xs" disabled={composing} onClick={() => applyPrefill(pendingPrefill, 'append')}>追加</Button>
+            <Button size="xs" variant="ghost" onClick={() => setPendingPrefill(null)}>保留</Button>
+          </div> : null}
+          {canShowOnboarding && !showWakeup && !recoveringIcebreaker && !readyToWake && !slot && !branches
+            && !pendingDecisions.length && showOnboardingRail(onboardingSummary, hasInput) && onboardingSummary
+            ? <OnboardingRail steps={onboardingSummary.railSteps} onStep={(step) => onOnboardingStep?.(step)}
+              onDismiss={() => onOnboardingAction?.('dismiss')} /> : null}
           {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer
             placeholder="交代任务、追问进展，或随手记下一件事..."
             ariaLabel={`给 ${assistantName} 发消息...`}
@@ -300,7 +379,8 @@ export function MainTimeline({
             session={session}
             presence={presence}
             modelReady={!needsModel}
-            onCompositionChange={setComposing}
+            onCompositionChange={(active) => { composingNow.current = active; setComposing(active) }}
+            inputRef={composerInput}
             onConfigureModel={showWakeup ? focusWakeup : onOpenModelSettings}
             modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
               model={effectiveBrainModel ?? null} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}

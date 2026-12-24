@@ -3,10 +3,13 @@ import { Cause, Deferred, Effect, PubSub, type Scope, Stream } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import type { SqliteStore } from '../../platform/sqlite-store.js'
 import type { Conversation } from '../conversation/domain.js'
+import { readActionReceipts } from '../conversation/action-receipts.js'
 import { syncPendingDeliveries, type SyncProactivePi } from '../proactive/delivery.js'
 import { InferenceError, type ActiveBrainSessionControls, type BrainDelta, type BrainInference, type BrainResult, type BrainService } from './domain.js'
 import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
 import { compactOneLine } from './pi-activity.js'
+import { appendSpokenProactiveToPiSession } from './pi-session.js'
+import { syncPendingOnboardingMessages } from './onboarding-store.js'
 import { buildUserPrompt } from './standing-context.js'
 import type { makeTurnAssembler } from './turn-assembly.js'
 import type { makeTurnScheduler } from './turn-scheduler.js'
@@ -41,6 +44,10 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       const { message } = context
       const isMain = message.threadId === null
       if (isMain) yield* Effect.tryPromise(() => syncPendingDeliveries(store, syncProactive)).pipe(Effect.catch(() => Effect.void))
+      if (isMain) yield* syncPendingOnboardingMessages(store, (message) => appendSpokenProactiveToPiSession({
+        stateDir: config.directory, cwd: config.directory, threadId: null, source: 'onboarding',
+        content: message.content, sentAt: message.createdAt, messageId: message.id,
+      })).pipe(Effect.ignore)
       const refs: JsonValue[] = []
       const sideChatRefs: JsonValue[] = []
       const activeRun: ActiveRun = {
@@ -112,7 +119,10 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
           ...assembled,
           context,
           onSessionReady: bindSessionReady,
-          hasCommittedToolOutcome: () => sideChatRefs.length > 0,
+          hasCommittedToolOutcome: () => {
+            const committedReceipts = Effect.runSync(store.read((db) => readActionReceipts(db, [message.id])))
+            return sideChatRefs.length > 0 || committedReceipts.length > 0
+          },
           onDelta(text) {
             if (accepting && !completed && text) {
               activeRun.streamedText += text
@@ -131,7 +141,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
           Effect.flatMap((content) => Effect.gen(function* () {
             if (completed) return completed
             if (activeRun.userAborted) return yield* settleUserAbort()
-            const messageId = yield* conversation.saveBrainReply(message, { content, refs })
+            const messageId = yield* conversation.saveBrainReply(message, { content, refs }, { countOnboardingTurn: true })
             completed = { status: 'answered', messageId }
             return completed
           })),

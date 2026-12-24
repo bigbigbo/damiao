@@ -202,20 +202,26 @@ test('a turn streams activity and text deltas over SSE before the reply is saved
   const posted = await daemon.chat('What is the documented value?', input)
   assert.deepEqual(await daemon.chat('What is the documented value?', input), posted)
   assert.equal((await stream.next()).data.entityId, posted.message.id)
+  const nextDelta = async () => {
+    const next = await stream.next()
+    if (next.data.type !== 'onboarding.updated') return next
+    assert.equal(next.data.summary.status, 'skipped')
+    return stream.next()
+  }
   const scope = { messageId: posted.message.id, threadId: null }
-  const activity = await stream.next()
+  const activity = await nextDelta()
   assert.deepEqual(
     [activity.event, activity.id, activity.data],
     ['brain.delta', undefined, { ...scope, text: '', phase: 'thinking', thinkingDelta: '先确认文档里的数值' }],
   )
-  assert.deepEqual((await stream.next()).data, { ...scope, text: 'The value is ' })
+  assert.deepEqual((await nextDelta()).data, { ...scope, text: 'The value is ' })
   const current = await daemon.json<Bootstrap>('/bootstrap', 200)
   assert.deepEqual(current.messages, [posted.message])
   assert.deepEqual(current.activeBrainMessages, [posted.message.id])
   finish.resolve()
-  assert.deepEqual((await stream.next()).data, { ...scope, text: '42.' })
+  assert.deepEqual((await nextDelta()).data, { ...scope, text: '42.' })
   const final = await stream.until((event) => event.type === 'message.created')
-  assert.equal(final.seq, posted.message.seq + 1)
+  assert.equal(final.seq, posted.message.seq + 2)
   assert.deepEqual(toolLists, [['search_conversations', 'schedule', 'asset_path', 'asset', 'todo', 'focus', 'world_fact', 'proactive_preferences', 'create_side_chat']])
   const snapshot = await daemon.json<Bootstrap>('/bootstrap', 200)
   const saved = snapshot.messages.at(-1)

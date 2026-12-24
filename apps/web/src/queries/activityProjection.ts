@@ -10,7 +10,8 @@ export function projectRefreshedMeta(prev: WorkspaceMetaSnapshot | undefined, sn
     lastSeen: snapshot.lastSeen,
     brief: prev ? prev.brief.filter((item) => item.latest.seq > snapshot.lastSeen.userLastSeenSeq) : snapshot.brief,
     enabledMiniApps: snapshot.enabledMiniApps,
-    effectiveBrainModel: snapshot.effectiveBrainModel ?? prev?.effectiveBrainModel ?? null,
+    effectiveBrainModel: newer && prev.effectiveBrainModel
+      ? prev.effectiveBrainModel : snapshot.effectiveBrainModel ?? prev?.effectiveBrainModel ?? null,
     activeBrainMessages: newer ? prev.activeBrainMessages : snapshot.activeBrainMessages,
   }
 }

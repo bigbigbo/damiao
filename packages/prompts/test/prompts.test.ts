@@ -60,6 +60,11 @@ const fixtures = {
   'connectors.agent-patrol.system': { readOnlyToolNames: ['example_read'], assistantName: 'Fixture Assistant' },
   'connectors.agent-patrol.user': { rawPrompt: 'Example patrol task.', readOnlyToolNames: ['example_read'] },
   'model.connectivity': {},
+  'brain.onboarding-icebreaker.system': {},
+  'brain.onboarding-icebreaker': {
+    timeBucket: 'morning', assistantName: 'Fixture Assistant', modelLabel: 'Fixture Model',
+    installedClis: ['codex'], enabledSkillsCount: 1,
+  },
 } satisfies { [P in RegisteredPrompt as P['id']]: Parameters<P['render']>[0] }
 
 function renderFixture(prompt: RegisteredPrompt, input: unknown = fixtures[prompt.id]): string {

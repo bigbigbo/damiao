@@ -49,8 +49,14 @@ async function executable(command: string): Promise<string | null> {
     } catch {
       return null
     }
+
   }))
   return matches.find((path) => path !== null) ?? null
+}
+
+export async function installedCodingCliIds() {
+  const found = await Promise.all(CODING_CLI_VERSION_ONLY.map(async ({ id }) => await executable(id) ? id : null))
+  return found.filter((id) => id !== null)
 }
 
 function firstLine(text: string): string | null {

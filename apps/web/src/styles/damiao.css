@@ -377,3 +377,20 @@
   font-size: 0.6875rem;
   cursor: pointer;
 }
+.damiao-action-highlight {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--damiao-focus-color);
+  animation: damiao-action-highlight 1.2s ease-out both;
+}
+
+@keyframes damiao-action-highlight {
+  0%, 100% { opacity: 0; }
+  30% { opacity: 0.15; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .damiao-action-highlight { animation: none; background: none; }
+}

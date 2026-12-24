@@ -6,7 +6,8 @@ import { Effect } from 'effect'
 import { useCallback, useMemo, useRef } from 'react'
 import { connectionMachine, type ConnectionMachineInput } from '../machines/connectionMachine.js'
 import { queryKeys } from '../queries/keys.js'
-import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, getCachedThread, refreshWorkspaceMeta } from '../queries/sync.js'
+import { promoteIcebreaker, resetOnboarding } from '../queries/onboarding.js'
+import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, getCachedThread, mergeLatestTimelinePage, refreshWorkspaceMeta } from '../queries/sync.js'
 import { getWorkspaceCanvas } from '../router.js'
 import { createApiClient } from '../services/api.js'
 import { initialHostCredentials, persistHostToken } from '../services/host-credentials.js'
@@ -67,6 +68,7 @@ export function useWorkspaceConnection(
       const desktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 48rem)').matches
       const visible = selectVisibleConversation(canvas, currentThreadOpen, true, desktop)
       applyBootstrapSnapshot(queryClient, snapshot, currentThreadId)
+      void promoteIcebreaker(queryClient, api, (page) => mergeLatestTimelinePage(queryClient, page))
       void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })
       unread.select(isConversationForeground() ? visible : null)
       void unread.bootstrap(snapshot, api)
@@ -99,6 +101,9 @@ export function useWorkspaceConnection(
   const [snapshot, send] = useActor(connectionMachine, { input })
   tokenRef.current = snapshot.context.token
   const resetAuthenticatedQueries = useCallback(() => {
+    resetOnboarding(queryClient)
+    queryClient.removeQueries({ queryKey: ['icebreakerCandidate'] })
+    queryClient.removeQueries({ queryKey: ['icebreakerRelayDisclosure'] })
     queryClient.removeQueries({ queryKey: queryKeys.meta })
     queryClient.removeQueries({ queryKey: queryKeys.proactive })
     queryClient.removeQueries({ queryKey: queryKeys.schedules })

@@ -1,4 +1,4 @@
-import { AgentEvent, MessageId, ThreadId, type EventSeq } from '@damiao/contracts'
+import { AgentEvent, BrainDeltaFrame, type EventSeq } from '@damiao/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
 import {
   CursorExpiredError,
@@ -65,25 +65,7 @@ export function parseSseFrames(input: string): ParsedSseChunk {
   return { frames, remainder: normalized.slice(start) }
 }
 
-export const BrainActivityStepFrame = Schema.Struct({
-  id: Schema.String,
-  kind: Schema.Literals(['tool', 'steer', 'compaction']),
-  toolName: Schema.optionalKey(Schema.String),
-  label: Schema.String,
-  status: Schema.Literals(['running', 'done', 'error']),
-  durationMs: Schema.optionalKey(Schema.Number),
-})
-export type BrainActivityStepFrame = Schema.Schema.Type<typeof BrainActivityStepFrame>
-
-export const BrainDeltaFrame = Schema.Struct({
-  messageId: MessageId,
-  threadId: Schema.NullOr(ThreadId),
-  text: Schema.String,
-  thinkingDelta: Schema.optionalKey(Schema.String),
-  phase: Schema.optionalKey(Schema.Literals(['thinking', 'tool', 'replying', 'compacting'])),
-  step: Schema.optionalKey(BrainActivityStepFrame),
-})
-export type BrainDeltaFrame = Schema.Schema.Type<typeof BrainDeltaFrame>
+export { BrainActivityStepFrame, BrainDeltaFrame } from '@damiao/contracts'
 
 const decodeAgentEvent = Schema.decodeUnknownEffect(AgentEvent)
 const decodeBrainDelta = Schema.decodeUnknownEffect(BrainDeltaFrame)

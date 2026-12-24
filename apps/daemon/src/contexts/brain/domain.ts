@@ -1,6 +1,6 @@
 import {
   type AIConversationSearchResult, type ConversationSearchInput,
-  type AssistantSoul, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
+  type AssistantSoul, type BrainDeltaFrame, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
 import type { ProactiveAgentBridge } from '../proactive/agent.js'
@@ -40,14 +40,7 @@ export interface BrainActivityStep {
   readonly durationMs?: number
 }
 
-export interface BrainDelta {
-  readonly messageId: MessageId
-  readonly threadId: ThreadId | null
-  readonly text: string
-  readonly thinkingDelta?: string
-  readonly phase?: BrainActivityPhase
-  readonly step?: BrainActivityStep
-}
+export type BrainDelta = BrainDeltaFrame
 
 export interface ActiveBrainSessionControls {
   steer(text: string): Promise<boolean>

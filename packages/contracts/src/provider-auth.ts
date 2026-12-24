@@ -1,10 +1,10 @@
 import { Schema, SchemaGetter } from 'effect'
-import { HttpUrl, NonBlank, Timestamp } from './ids.js'
+import { HttpUrl, NonBlank, ProviderId, Timestamp } from './ids.js'
 import { BrainModelConfig, EffectiveBrainModel } from './protocol.js'
-import { ProviderBaseUrl } from './onboarding.js'
+import { IcebreakerPreview, ProviderBaseUrl } from './onboarding.js'
 import { isLoopbackHostname } from './local-pairing.js'
 
-export const ProviderId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/))
+export { ProviderId } from './ids.js'
 export const AuthMethod = Schema.Literals(['oauth', 'api_key'])
 export type AuthMethod = typeof AuthMethod.Type
 export const ProviderAuthSource = Schema.Literals([
@@ -173,6 +173,10 @@ export const BrainModelUpdateResult = Schema.Struct({
 })
 export const CreateIsolatedRelayProviderResult = BrainModelUpdateResult.mapFields((fields) => ({
   ...fields, providerId: ProviderId, modelId, provider: ProviderCatalogItem,
+  icebreakerPreview: Schema.optionalKey(IcebreakerPreview),
+}))
+export const UpsertCustomProviderResult = ProviderCatalogItem.mapFields((fields) => ({
+  ...fields, icebreakerPreview: Schema.optionalKey(IcebreakerPreview),
 }))
 
 const customProvider = {

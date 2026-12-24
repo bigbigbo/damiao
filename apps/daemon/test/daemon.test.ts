@@ -287,11 +287,12 @@ test('core tables use WAL and foreign keys, and store transactions publish only 
       'background_token_usage', 'client_requests', 'client_state', 'decision_runs', 'decisions', 'deliveries', 'events', 'evidence',
       'focus', 'habits', 'herdr_events', 'herdr_sessions', 'herdr_workers',
       'legacy_focus_reminders', 'loop_continuations', 'loop_objects', 'loops', 'messages', 'messages_fts',
-      'messages_fts_config', 'messages_fts_data', 'messages_fts_docsize', 'messages_fts_idx',
+      'messages_fts_config', 'messages_fts_data', 'messages_fts_docsize', 'messages_fts_idx', 'onboarding_state',
       'proactive_activity_days', 'proactive_checkpoint', 'proactive_decision_logs', 'proactive_deferred',
       'proactive_facts', 'proactive_notifications', 'proactive_preferences', 'proactive_presence',
       'proactive_rechecks', 'proactive_token_usage', 'schedule_runs', 'schedules', 'threads', 'threads_fts',
-      'threads_fts_config', 'threads_fts_content', 'threads_fts_data', 'threads_fts_docsize', 'threads_fts_idx', 'todos', 'touches', 'world_facts',
+      'threads_fts_config', 'threads_fts_content', 'threads_fts_data', 'threads_fts_docsize', 'threads_fts_idx', 'todos', 'touches',
+      'turn_action_receipts', 'world_facts',
     ])
   }))
   const capability = () => 'value'
@@ -510,6 +511,9 @@ test('SSE catches up across reconnect and daemon restart, then switches to live 
   const restarted = await start()
   const url = `${restarted.url}/events/stream?after=${first.message.seq}`
   const replay = await connectEvents(context, url, restarted.headers)
+  const skipped = await replay.next()
+  assert.equal(skipped.type, 'onboarding.updated')
+  assert.equal(skipped.seq, first.message.seq + 1)
   assert.deepEqual(await replay.next(), missed[0])
   const duringReplay = await restarted.run(restarted.plugins.broadcast({
     type: 'test.duringReplay', entityId: 'test', version: 1, summary: null,

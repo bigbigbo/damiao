@@ -5,6 +5,7 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Clock, Context, Effect, Layer, Schema } from 'effect'
 import { SqliteStore } from '../../platform/sqlite-store.js'
 import { PiModelRuntime } from './pi-model-runtime.js'
+import { updateOnboardingRail } from './onboarding-store.js'
 
 export function publishBrainModel(
   store: SqliteStore['Service'], brainConfig: BrainModelConfig, effectiveBrainModel: EffectiveBrainModel,
@@ -12,6 +13,7 @@ export function publishBrainModel(
   const summary = { brainConfig, effectiveBrainModel }
   return store.write((tx) => {
     tx.appendEvent({ type: 'brain.model_updated', entityId: 'brain-model', version: 1, summary })
+    if (effectiveBrainModel.modelReady) updateOnboardingRail(tx, 'brain')
     return summary
   })
 }

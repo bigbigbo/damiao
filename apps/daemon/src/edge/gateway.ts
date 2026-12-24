@@ -13,6 +13,7 @@ import {
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
   AgentHomeUnavailable, BrainModelConnectivityInput, BrainModelSelectionError,
+  DismissOnboardingRailInput, OnboardingModelPreviewQuery, SkipIcebreakerInput, StartOrRetryIcebreakerInput,
 } from '@damiao/contracts'
 import { Cause, Clock, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
@@ -26,6 +27,7 @@ import type { HerdrOrchestration } from '../contexts/brain/herdr-dispatch.js'
 import { OrchestrationPreferences, probeHerdrEnvironment } from '../contexts/brain/orchestration-prefs.js'
 import type { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { readSoul, writeSoul } from '../contexts/brain/soul.js'
+import type { OnboardingService } from '../contexts/brain/onboarding-service.js'
 import {
   AmbientConnectorError, AmbientContextService, AmbientReadOnlyViolationError, SensorReadOnlyViolationError,
 } from '../contexts/connectors/index.js'
@@ -72,6 +74,7 @@ async function eventStream(
   runtime: GatewayRuntime,
   brain?: BrainService['Service'],
   presence?: GatewayOptions['presence'],
+  onboarding?: GatewayOptions['onboarding'],
 ) {
   const after = await runtime.runPromise(Effect.gen(function* () {
     const query = context.req.header('Last-Event-ID') ?? context.req.query('after')
@@ -103,11 +106,15 @@ async function eventStream(
         const saved = store.followEvents(after).pipe(
           Stream.map((event) => ({ id: String(event.seq), data: JSON.stringify(event) })),
         )
+        const greeting = onboarding ? yield* PubSub.subscribe(onboarding.deltas) : undefined
         const frames = live ? Stream.merge(saved, Stream.fromSubscription(live).pipe(
           Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
         )) : saved
+        const allFrames = greeting ? Stream.merge(frames, Stream.fromSubscription(greeting).pipe(
+          Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
+        )) : frames
         yield* Effect.promise(() => stream.write(': connected\n\n'))
-        yield* Stream.runForEach(frames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
+        yield* Stream.runForEach(allFrames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
       })), { signal: controller.signal })
       if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) throw Cause.squash(exit.cause)
     } finally {
@@ -135,6 +142,7 @@ export interface GatewayOptions {
   readonly proactive?: ProactiveService['Service']
   readonly presence?: ReturnType<typeof createProactivePresence>
   readonly proactiveRuns?: () => Promise<ProactiveRunsPayload>
+  readonly onboarding?: OnboardingService['Service']
 }
 
 const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
@@ -169,10 +177,10 @@ export function createGateway(
     ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
   const capabilities = new CapabilitySettings(options?.directory ?? defaultStateDirectory(), options?.home, options?.piAgentDir)
   const orchestration = new OrchestrationPreferences(capabilities.directory)
-  const resolveEffectiveModel = async () => {
+  const resolveEffectiveModel = async (currentSnapshot = false) => {
     try {
       return options?.models
-        ? (await options.models.resolveModel()).effectiveBrainModel
+        ? (await options.models.resolveModel(undefined, { currentSnapshot })).effectiveBrainModel
         : await modelConfig.getEffectiveModel(options?.directory)
     } catch {
       return options?.models ? { ...NONE_EFFECTIVE_MODEL, modelReady: false, authStatus: 'unconfigured' as const,
@@ -250,14 +258,50 @@ export function createGateway(
     const query = yield* pageQuery(context.req.query())
     const snapshot = yield* Conversation.use((service) => service.bootstrap(query))
     const enabledMiniApps = yield* MiniAppHost.use((host) => host.listEnabled())
-    const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
+    const effectiveBrainModel = yield* Effect.promise(() => resolveEffectiveModel(true))
+    const onboarding = snapshot.onboarding
+    const preview = options?.onboarding && onboarding && ['pending', 'icebreaker_failed'].includes(onboarding.status)
+      ? yield* options.onboarding.preview : undefined
     return {
       ...snapshot,
       enabledMiniApps: [...enabledMiniApps],
       effectiveBrainModel,
+      ...(onboarding && { onboarding: {
+        ...onboarding, ...(preview && { preview }),
+        railSteps: { ...onboarding.railSteps, brainConnected: Boolean(effectiveBrainModel.modelReady || onboarding.railSteps.brainConnected) },
+      } }),
       ...(brain ? { activeBrainMessages: brain.activeMessages() } : {}),
     }
   }))))
+
+  if (options?.onboarding) {
+    const onboarding = options.onboarding
+    app.use('/onboarding/*', async (context, next) => {
+      context.header('Cache-Control', 'no-store')
+      return next()
+    })
+    app.get('/onboarding/status', async (context) => context.json(await runtime.runPromise(onboarding.status)))
+    app.get('/onboarding/icebreaker/preview', async (context) => context.json(await runtime.runPromise(
+      Schema.decodeUnknownEffect(OnboardingModelPreviewQuery, { onExcessProperty: 'error' })(context.req.query())
+        .pipe(Effect.flatMap(onboarding.previewFor)),
+    )))
+    app.get('/onboarding/icebreaker/relay-disclosure', async (context) => context.json(
+      await runtime.runPromise(onboarding.relayDisclosure),
+    ))
+    for (const action of ['start', 'retry'] as const) {
+      app.post(`/onboarding/icebreaker/${action}`, async (context) => context.json(await runtime.runPromise(
+        jsonBody(context, StartOrRetryIcebreakerInput, true).pipe(
+          Effect.flatMap((input) => onboarding.start(input, action === 'retry')),
+        ),
+      ), 202))
+    }
+    app.post('/onboarding/icebreaker/skip', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, SkipIcebreakerInput, true).pipe(Effect.flatMap(onboarding.skip)),
+    )))
+    app.post('/onboarding/rail/dismiss', async (context) => context.json(await runtime.runPromise(
+      optionalJsonBody(context, DismissOnboardingRailInput, true).pipe(Effect.andThen(onboarding.rail('dismiss'))),
+    )))
+  }
 
   app.get('/system/soul', async (context) => {
     const { directory } = await runtime.runPromise(Effect.service(DaemonConfig))
@@ -266,7 +310,9 @@ export function createGateway(
   app.put('/system/soul', async (context) => {
     const input = await runtime.runPromise(jsonBody(context, AssistantSoul))
     const { directory } = await runtime.runPromise(Effect.service(DaemonConfig))
-    return context.json(await writeSoul(directory, input))
+    const soul = await writeSoul(directory, input)
+    if (options?.onboarding) await runtime.runPromise(options.onboarding.rail('persona'))
+    return context.json(soul)
   })
 
   app.get('/system/brain-model', async (context) => {
@@ -295,10 +341,10 @@ export function createGateway(
       },
       catch: (error) => error,
     })
-    const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
+    const effectiveBrainModel = yield* Effect.promise(() => resolveEffectiveModel())
     return yield* publishBrainModel(yield* SqliteStore, brainConfig, effectiveBrainModel)
   }))))
-  if (options?.models && options.providers) mountProviderRoutes(app, runtime.runPromise, options.models, options.providers)
+  if (options?.models && options.providers) mountProviderRoutes(app, runtime.runPromise, options.models, options.providers, options.onboarding)
   app.post('/system/brain-model/test', async (context) => {
     const models = options?.models
     if (!models) throw new InferenceError({ message: '模型运行环境不可用。' })
@@ -776,7 +822,9 @@ export function createGateway(
   app.get('/v2/herdr/orchestration', (context) => context.json(orchestration.read()))
   app.put('/v2/herdr/orchestration', async (context) => {
     const input = await runtime.runPromise(jsonBody(context, UpdateOrchestrationPreferencesInput))
-    return context.json(orchestration.write(input))
+    const saved = orchestration.write(input)
+    if (options?.onboarding && saved.content.trim()) await runtime.runPromise(options.onboarding.rail('orchestration'))
+    return context.json(saved)
   })
   app.post('/v2/herdr/orchestration/generate', async (context) => {
     if (!brain) throw new InferenceError({ message: '请先配置助手模型。' })
@@ -802,6 +850,6 @@ export function createGateway(
 
   app.get('/events/stream', (context) => context.req.method === 'HEAD'
     ? context.body(null, 200)
-    : eventStream(context, runtime, brain, presence))
+    : eventStream(context, runtime, brain, presence, options?.onboarding))
   return app
 }

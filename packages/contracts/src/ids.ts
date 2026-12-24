@@ -3,6 +3,10 @@ import { Schema } from 'effect'
 export const Timestamp = Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value))))
 
 export const NonBlank = Schema.String.check(Schema.isPattern(/\S/))
+export const ProviderId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/))
+export const AssistantName = NonBlank.check(Schema.isPattern(/^[^\p{Cc}\u2028\u2029]{1,32}(?![\s\S])/u))
+export const ThinkingLevel = Schema.Literals(['minimal', 'low', 'medium', 'high', 'xhigh'])
+export type ThinkingLevel = typeof ThinkingLevel.Type
 export const HttpUrl = NonBlank.check(
   Schema.isMaxLength(2048),
   Schema.isPattern(/^https?:\/\/[^/?#\s<>()\[\]`"'\\\x00-\x1f\x7f-\x9f][^\s<>()\[\]`"'\\\x00-\x1f\x7f-\x9f]*$/i),

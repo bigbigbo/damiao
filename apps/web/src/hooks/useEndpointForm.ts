@@ -1,4 +1,4 @@
-import type { BrainModelConnectivityInput } from '@damiao/contracts'
+import type { AuthorizedIcebreakerTarget, BrainModelConnectivityInput } from '@damiao/contracts'
 import { useQueryClient } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { useReducer, useState } from 'react'
@@ -20,7 +20,7 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
   const [sharedChangeConfirmed, setSharedChangeConfirmed] = useState(false)
   const { state, run, busy } = useModelAction(api, 'endpoint')
 
-  function submit(test: boolean) {
+  function submit(test: boolean, onActivate?: (target: AuthorizedIcebreakerTarget | null) => void) {
     setValidation(null)
     if (saved) {
       if (test) void run({ test, target: saved })
@@ -30,11 +30,12 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
       const result = validateRelay(draft)
       if (!result.ok) { setValidation(result.error); return }
       void run({ test, save: async () => {
-        const reply = await Effect.runPromise(api.createRelayProvider(result.input))
+        const reply = await Effect.runPromise(api.createRelayProvider(result.input, Boolean(onActivate)))
         commitProviderChange(client, reply)
         const target = { provider: reply.providerId, modelId: reply.modelId }
         setSaved(target)
         change({ credential: '' })
+        if (draft.activate) onActivate?.(reply.icebreakerPreview?.authorizedTarget ?? null)
         return target
       } })
       return
@@ -56,7 +57,7 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
       return
     }
     void run({ test, save: async () => {
-      const entry = await Effect.runPromise(api.upsertCustomProvider(draft.id, result.input))
+      const entry = await Effect.runPromise(api.upsertCustomProvider(draft.id, result.input, Boolean(onActivate)))
       commitProviderChange(client)
       const target = { provider: entry.id, modelId: result.input.models[0]!.id }
       setSaved(target)
@@ -68,6 +69,7 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
         } catch {
           throw new Error('端点已保存，但未能设为当前大脑。请在模型列表重新选择。')
         }
+        onActivate?.(entry.icebreakerPreview?.authorizedTarget ?? null)
       }
       return target
     } })

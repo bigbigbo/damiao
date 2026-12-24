@@ -55,7 +55,8 @@ export function selectConversationPages(
     deriveReceipts ? mergeReadReceiptRecords(acc, extractReplyReadReceipts(page.messages)) : acc,
     page.readReceipts ?? [],
   ), {} as Record<string, MessageReadReceipt>) ?? EMPTY_READ_RECEIPTS
-  return { messages, readReceipts, anchorId: messages.find(({ seq }) => seq === aroundSeq)?.id }
+  return { messages, readReceipts, actionReceipts: pages?.flatMap((page) => page.actionReceipts ?? []) ?? [],
+    anchorId: messages.find(({ seq }) => seq === aroundSeq)?.id }
 }
 
 export function appendTimelineMessage(prev: ConversationPages<MessagePage> | undefined, message: Message) {
@@ -81,7 +82,14 @@ function mergeLatestPage<Page extends MessagePage>(
 }
 
 export function projectLatestTimelinePage(prev: ConversationPages<MessagePage> | undefined, page: MessagePage) {
-  return mergeLatestPage(prev, page, (_, fields) => fields)
+  return mergeLatestPage(prev, page, (head, fields) => ({
+    ...fields,
+    ...(head.actionReceipts || page.actionReceipts ? { actionReceipts: mergeActionReceipts(head, page) } : {}),
+  }))
+}
+
+function mergeActionReceipts(head: MessagePage, page: MessagePage) {
+  return [...new Map([...(head.actionReceipts ?? []), ...(page.actionReceipts ?? [])].map((receipt) => [receipt.id, receipt])).values()]
 }
 
 export function projectLatestThreadPage(prev: ConversationPages<ThreadPage> | undefined, page: ThreadPage) {
@@ -90,6 +98,7 @@ export function projectLatestThreadPage(prev: ConversationPages<ThreadPage> | un
     ...fields,
     thread: head.thread.version > page.thread.version ? head.thread : page.thread,
     ...(page.readReceipts ? { readReceipts: page.readReceipts } : {}),
+    ...(page.actionReceipts ? { actionReceipts: mergeActionReceipts(head, page) } : {}),
   }))
 }
 

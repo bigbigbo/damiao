@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { countOnboardingTurn, onboardingSummary, readOnboardingState, skipIcebreaker } from '../brain/onboarding-store.js'
+import { pageActionReceipts } from './action-receipts.js'
 import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, isQuoteCandidate, quoteExcerpt, threadListLimit,
   type AdvanceLastSeen, type AgentEvent, type AnswerDecision, type Bootstrap, type BriefingCategory, type BriefingItem,
   type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
@@ -139,7 +141,9 @@ function readReceipts(db: Connection, messages: readonly Message[]): MessageRead
 
 function threadPage(db: Connection, id: ThreadId, query: PageQuery) {
   const page = messagePage(db, id, query)
-  return { thread: getThread(db, id), ...page, readReceipts: readReceipts(db, page.messages) }
+  const actionReceipts = pageActionReceipts(db, page.messages)
+  return { thread: getThread(db, id), ...page, readReceipts: readReceipts(db, page.messages),
+    ...(actionReceipts.length ? { actionReceipts } : {}) }
 }
 
 function cursor(db: Connection) {
@@ -234,6 +238,8 @@ function bootstrap(db: Connection, query: PageQuery): Bootstrap {
   const page = messagePage(db, null, query)
   return {
     ...page,
+    actionReceipts: pageActionReceipts(db, page.messages),
+    onboarding: onboardingSummary(readOnboardingState(db)),
     readReceipts: readReceipts(db, page.messages),
     cursorSeq,
     lastSeen: seen,
@@ -273,11 +279,12 @@ function deriveAutoThreadTitle(content: string): string | null {
 }
 
 function persistMessage(
-  { db, appendEvent }: WriteTransaction,
+  tx: WriteTransaction,
   input: Pick<CreateMessage, 'content' | 'role' | 'refs'>,
   thread: Thread | null,
   { replyTo, silent, quiet, notifyVia }: { replyTo?: MessageId; silent?: true; quiet?: true; notifyVia?: 'web' | 'daemon' } = {},
 ) {
+  const { db, appendEvent } = tx
   const id = MessageId.make(randomUUID())
   const role = input.role ?? 'user'
   const threadId = thread?.id ?? null
@@ -302,7 +309,7 @@ function persistMessage(
   if (thread) {
     db.prepare('UPDATE threads SET version = ?, title = ?, updated_at = ? WHERE id = ?')
       .run(threadVersion, autoTitle ?? thread.title, event.createdAt, thread.id)
-  }
+  } else if (role === 'user' || role === 'assistant') skipIcebreaker(tx)
   return { message: getMessage(db, id), threadVersion }
 }
 
@@ -481,9 +488,11 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
     bootstrap: (query) => store.read((db) => bootstrap(db, query)),
     messages: (query) => store.read((db) => {
       const page = messagePage(db, null, query)
+      const actionReceipts = pageActionReceipts(db, page.messages)
+      const result = actionReceipts.length ? { ...page, actionReceipts } : page
       return query.before !== undefined || query.aroundSeq !== undefined || query.after !== undefined
-        ? { ...page, readReceipts: readReceipts(db, page.messages) }
-        : page
+        ? { ...result, readReceipts: readReceipts(db, page.messages) }
+        : result
     }),
     search: (input) => searchConversations(store.read, input),
     messageBookmarkSource: (id) => store.read((db) => {
@@ -519,9 +528,13 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
       return { message, history }
     }),
     acknowledgeMessage: (message, { note } = {}) => store.write((tx) => acknowledgeMessage(tx, message.id, note)),
-    saveBrainReply(source, reply) {
+    saveBrainReply(source, reply, options) {
       const clientRequestId = ClientRequestId.make(`brain:${source.id}`)
-      return store.command('brain.reply', { clientRequestId, expectedVersion: 0 }, (tx) => brainReply(tx, source, reply).id)
+      return store.command('brain.reply', { clientRequestId, expectedVersion: 0 }, (tx) => {
+        const message = brainReply(tx, source, reply)
+        if (source.threadId === null && source.role === 'user' && options?.countOnboardingTurn) countOnboardingTurn(tx, source.id)
+        return message.id
+      })
     },
     saveBrainProposal(source, reply, proposal) {
       const clientRequestId = ClientRequestId.make(`brain:${source.id}`)

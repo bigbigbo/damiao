@@ -1,7 +1,8 @@
 import { Schema, SchemaGetter } from 'effect'
-import { NonBlank, Timestamp } from './ids.js'
+import { AssistantName, EventSeq, MessageId, NonBlank, ProviderId, ThinkingLevel, ThreadId, Timestamp, Version } from './ids.js'
 import { PairCode } from './local-pairing.js'
-import { ThinkingLevel } from './protocol.js'
+
+export { InlineWidgetRef } from './inline-widgets.js'
 
 const authorities = Schema.Literals(['localhost', '127.0.0.1', '[::1]', 'example.invalid'])
 const urlSamples = Schema.Struct({
@@ -65,3 +66,123 @@ export const PairExchangeResult = Schema.Struct({
   token: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   pairedAt: Timestamp,
 })
+
+export const IcebreakerCli = Schema.Literals(['claude', 'codex', 'cursor-agent', 'agy', 'gemini', 'opencode', 'copilot'])
+export const IcebreakerDisclosedPayload = Schema.Struct({
+  timeBucket: Schema.Literals(['morning', 'afternoon', 'evening', 'late_night']),
+  assistantName: AssistantName,
+  modelLabel: NonBlank.check(Schema.isMaxLength(80)),
+  installedClis: Schema.Array(IcebreakerCli).check(Schema.isMaxLength(7)),
+  enabledSkillsCount: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000 })),
+})
+export type IcebreakerDisclosedPayload = typeof IcebreakerDisclosedPayload.Type
+
+export const OnboardingModelPreviewQuery = Schema.Struct({
+  provider: ProviderId,
+  modelId: NonBlank.check(Schema.isMaxLength(200)),
+})
+export type OnboardingModelPreviewQuery = typeof OnboardingModelPreviewQuery.Type
+export const AuthorizedIcebreakerTarget = Schema.Struct({
+  ...OnboardingModelPreviewQuery.fields,
+  targetOriginAndPath: ProviderBaseUrl,
+  modelConfigRevision: NonBlank.check(Schema.isMaxLength(128)),
+  disclosedPayload: IcebreakerDisclosedPayload,
+})
+export type AuthorizedIcebreakerTarget = typeof AuthorizedIcebreakerTarget.Type
+
+export const StartOrRetryIcebreakerInput = Schema.Struct({
+  expectedStateVersion: Version,
+  authorizedTarget: AuthorizedIcebreakerTarget,
+})
+export type StartOrRetryIcebreakerInput = typeof StartOrRetryIcebreakerInput.Type
+export const SkipIcebreakerInput = Schema.Struct({
+  expectedStateVersion: Version,
+  claimId: Schema.NullOr(MessageId),
+})
+export type SkipIcebreakerInput = typeof SkipIcebreakerInput.Type
+export const DismissOnboardingRailInput = Schema.Struct({})
+
+export const OnboardingRailSteps = Schema.Struct({
+  brainConnected: Schema.Boolean,
+  personaConfigured: Schema.Boolean,
+  orchestrationConfigured: Schema.Boolean,
+  railDismissed: Schema.Boolean,
+})
+export const IcebreakerErrorCode = Schema.Literals([
+  'auth_invalid', 'rate_limited', 'timeout', 'network', 'truncated', 'interrupted',
+  'target_changed', 'model_error', 'tool_use', 'deferred', 'empty',
+])
+export type IcebreakerErrorCode = typeof IcebreakerErrorCode.Type
+export const OnboardingUpdatedSummary = Schema.Struct({
+  status: Schema.Literals([
+    'pending', 'icebreaker_generating', 'icebreaker_failed', 'icebreaker_sent', 'completed', 'completed_legacy', 'skipped',
+  ]),
+  stateVersion: Version,
+  claimId: Schema.NullOr(MessageId),
+  messageId: Schema.NullOr(MessageId),
+  messageSeq: Schema.NullOr(EventSeq),
+  error: Schema.NullOr(Schema.Struct({ code: IcebreakerErrorCode, message: Schema.String })),
+  railSteps: OnboardingRailSteps,
+  declinedCapabilities: Schema.Array(Schema.Literals(['connectors', 'sensors', 'herdr', 'skills'])),
+  mainTurnCount: Version,
+})
+export type OnboardingUpdatedSummary = typeof OnboardingUpdatedSummary.Type
+
+export const IcebreakerPreview = Schema.Struct({
+  authorizedTarget: Schema.NullOr(AuthorizedIcebreakerTarget),
+  fetchBindable: Schema.Boolean,
+  effectiveMaxTokens: Schema.NullOr(Version),
+})
+export const OnboardingBootstrapSummary = Schema.Struct({
+  ...OnboardingUpdatedSummary.fields,
+  preview: Schema.optionalKey(IcebreakerPreview),
+})
+export type OnboardingBootstrapSummary = typeof OnboardingBootstrapSummary.Type
+export const OnboardingStatus = Schema.Struct({
+  ...OnboardingUpdatedSummary.fields,
+  preview: IcebreakerPreview,
+  attempt: Version,
+  startedAt: Schema.NullOr(Timestamp),
+  requestDispatchedAt: Schema.NullOr(Timestamp),
+  deadlineAt: Schema.NullOr(Timestamp),
+  sentAt: Schema.NullOr(Timestamp),
+  piSyncedAt: Schema.NullOr(Timestamp),
+  firstModelReadyAt: Schema.NullOr(Timestamp),
+  completedAt: Schema.NullOr(Timestamp),
+  updatedAt: Timestamp,
+})
+export type OnboardingStatus = typeof OnboardingStatus.Type
+
+export const ActionReceiptView = Schema.Struct({
+  id: NonBlank,
+  originMessageId: MessageId,
+  threadId: Schema.NullOr(ThreadId),
+  actionKind: Schema.Literals(['todo_created', 'focus_set', 'schedule_created']),
+  entityId: NonBlank,
+  title: NonBlank,
+  nextFireAt: Schema.NullOr(Timestamp),
+  seq: EventSeq,
+  createdAt: Timestamp,
+})
+export type ActionReceiptView = typeof ActionReceiptView.Type
+
+export const BrainActivityStepFrame = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(['tool', 'steer', 'compaction']),
+  toolName: Schema.optionalKey(Schema.String),
+  label: Schema.String,
+  status: Schema.Literals(['running', 'done', 'error']),
+  durationMs: Schema.optionalKey(Schema.Number),
+})
+export type BrainActivityStepFrame = typeof BrainActivityStepFrame.Type
+export const BrainDeltaFrame = Schema.Struct({
+  messageId: MessageId,
+  threadId: Schema.NullOr(ThreadId),
+  text: Schema.String,
+  thinkingDelta: Schema.optionalKey(Schema.String),
+  phase: Schema.optionalKey(Schema.Literals(['thinking', 'tool', 'replying', 'compacting'])),
+  step: Schema.optionalKey(BrainActivityStepFrame),
+  purpose: Schema.optionalKey(Schema.Literals(['turn', 'onboarding_icebreaker'])),
+  onboardingStateVersion: Schema.optionalKey(Version),
+})
+export type BrainDeltaFrame = typeof BrainDeltaFrame.Type

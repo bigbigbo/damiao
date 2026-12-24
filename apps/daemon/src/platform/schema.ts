@@ -433,6 +433,51 @@ export const migrateV10ToV11Sql = `
   DROP TABLE ambient_fragments_legacy_v10;
 `
 
+export const migrateV27ToV28Sql = `
+  CREATE TABLE IF NOT EXISTS onboarding_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'icebreaker_generating', 'icebreaker_failed',
+      'icebreaker_sent', 'completed', 'completed_legacy', 'skipped')),
+    state_version INTEGER NOT NULL DEFAULT 1,
+    icebreaker_claim_id TEXT,
+    icebreaker_owner_id TEXT,
+    icebreaker_attempt INTEGER NOT NULL DEFAULT 0 CHECK (icebreaker_attempt >= 0),
+    icebreaker_model_version TEXT,
+    icebreaker_started_at TEXT,
+    icebreaker_request_dispatched_at TEXT,
+    icebreaker_deadline_at TEXT,
+    icebreaker_error_code TEXT,
+    icebreaker_error_message TEXT,
+    icebreaker_message_id TEXT REFERENCES messages(id),
+    icebreaker_sent_at TEXT,
+    icebreaker_pi_synced_at TEXT,
+    first_model_ready_at TEXT,
+    completed_at TEXT,
+    main_turn_count INTEGER NOT NULL DEFAULT 0 CHECK (main_turn_count >= 0),
+    counted_user_message_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(counted_user_message_ids_json)),
+    rail_dismissed INTEGER NOT NULL DEFAULT 0 CHECK (rail_dismissed IN (0, 1)),
+    persona_configured INTEGER NOT NULL DEFAULT 0 CHECK (persona_configured IN (0, 1)),
+    orchestration_configured INTEGER NOT NULL DEFAULT 0 CHECK (orchestration_configured IN (0, 1)),
+    declined_capabilities_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(declined_capabilities_json)),
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS turn_action_receipts (
+    id TEXT PRIMARY KEY,
+    origin_message_id TEXT NOT NULL REFERENCES messages(id),
+    thread_id TEXT REFERENCES threads(id),
+    action_dedupe_key TEXT NOT NULL,
+    action_kind TEXT NOT NULL CHECK (action_kind IN ('todo_created', 'focus_set', 'schedule_created')),
+    entity_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    next_fire_at TEXT,
+    seq INTEGER NOT NULL UNIQUE REFERENCES events(seq),
+    created_at TEXT NOT NULL,
+    UNIQUE(origin_message_id, action_dedupe_key)
+  );
+  CREATE INDEX IF NOT EXISTS turn_action_receipts_origin ON turn_action_receipts(origin_message_id, seq);
+`
+
 export const initialSchema = `
   CREATE TABLE events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -495,6 +540,7 @@ export const initialSchema = `
   ${ambientColdIndexSql}
   ${migrateV7ToV8Sql}
   ${migrateV8ToV9Sql}
+  ${migrateV27ToV28Sql}
 `
 
 /** v5 -> v6: drops the delegation-era tables and columns, keeping conversation, decision, proactive and connector data. */

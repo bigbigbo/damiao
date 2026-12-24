@@ -37,7 +37,7 @@ export async function appendSpokenProactiveToPiSession(input: {
   readonly content: string
   readonly sentAt: string
   readonly messageId?: MessageId
-  readonly source?: 'schedule' | 'proactive' | 'herdr-question' | 'herdr-delivery'
+  readonly source?: 'schedule' | 'proactive' | 'herdr-question' | 'herdr-delivery' | 'onboarding'
 }): Promise<boolean> {
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')
   const sessionsDir = join(input.stateDir, 'sessions')

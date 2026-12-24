@@ -6,13 +6,14 @@ import Database from 'better-sqlite3'
 import {
   AgentHomeUnavailable, ConflictError, EventSeq, NotFoundError, ValidationError, type AgentEvent, type Command,
 } from '@damiao/contracts'
-import { Context, Effect, Layer, Option, PubSub, Stream } from 'effect'
+import { Clock, Context, Effect, Layer, Option, PubSub, Stream } from 'effect'
 import { migrateLegacyFocusReminders, readLegacyFocusReminders } from '../contexts/schedules/legacy.js'
 import { DaemonConfig } from './config.js'
 import { AgentHomeLock } from './agent-home-lock.js'
 import { EventPubSub } from './event-pubsub.js'
 import { migrateProactive, migrateProactiveAgent } from './migrate-proactive.js'
 import { normalizeObjectKey } from './object-key.js'
+import { hasOnboardingHistory } from './onboarding-history.js'
 import { safeHttpUrl } from './safe-http-url.js'
 import {
   initialSchema,
@@ -30,6 +31,7 @@ import {
   migrateV21ToV23Sql,
   migrateV22ToV23Sql,
   migrateV26ToV27Sql,
+  migrateV27ToV28Sql,
   migrateV5ToV6Sql,
   migrateV6ToV7Sql,
   migrateV7ToV8Sql,
@@ -42,7 +44,10 @@ export type NewEvent = Omit<AgentEvent, 'seq' | 'createdAt'>
 
 export interface WriteTransaction {
   db: Connection
+  now: string
   appendEvent(event: NewEvent): AgentEvent
+  afterCommit(run: () => void): void
+  abortIcebreakerOwner(ownerId: string): void
 }
 
 export const eventColumns = `
@@ -54,7 +59,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 27
+export const SCHEMA_VERSION = 28
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -159,7 +164,7 @@ async function backupBeforeUpgrade(path: string, directory: string, version: num
   if (!info.isDirectory() || (info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid)) {
     throw new Error('Database backup directory must be private and owned by the daemon user')
   }
-  const target = join(backups, `damiao-v${version}-before-v25-${randomUUID()}.db`)
+  const target = join(backups, `damiao-v${version}-before-v${SCHEMA_VERSION}-${randomUUID()}.db`)
   closeSync(openSync(target, 'wx', 0o600))
   try {
     // The writer holds BEGIN IMMEDIATE; a second connection can copy its committed snapshot including WAL frames.
@@ -251,7 +256,15 @@ function migrateToV24(db: Connection, directory: string, version: number) {
   }
 }
 
-async function openDatabase(path: string, directory: string) {
+function initializeOnboarding(db: Connection, directory: string, version: number, now: string) {
+  if (db.prepare('SELECT 1 FROM onboarding_state WHERE id = 1').get()) return
+  const legacy = db.prepare("SELECT 1 FROM messages WHERE role = 'user' LIMIT 1").get()
+    || hasOnboardingHistory(directory, version !== 0)
+  db.prepare('INSERT INTO onboarding_state (id, status, completed_at, updated_at) VALUES (1, ?, ?, ?)')
+    .run(legacy ? 'completed_legacy' : 'pending', legacy ? now : null, now)
+}
+
+async function openDatabase(path: string, directory: string, now: string) {
   const db = new Database(path)
   try {
     if (db.memory) db.pragma('temp_store = MEMORY')
@@ -269,13 +282,18 @@ async function openDatabase(path: string, directory: string) {
           migrateProactive(db)
         }
         if (version < 26) migrateProactiveAgent(db)
-        db.exec(migrateV26ToV27Sql)
+        if (version < 27) db.exec(migrateV26ToV27Sql)
+        if (version < 28) db.exec(migrateV27ToV28Sql)
+        initializeOnboarding(db, directory, version, now)
         if ((db.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
         }
         db.pragma(`user_version = ${SCHEMA_VERSION}`)
       }
       db.exec('COMMIT')
+    }
+    if (!db.prepare('SELECT 1 FROM onboarding_state WHERE id = 1').get()) {
+      db.transaction(() => initializeOnboarding(db, directory, SCHEMA_VERSION, now)).immediate()
     }
     if (!db.memory) db.pragma('journal_mode = WAL')
     db.pragma('foreign_keys = ON')
@@ -299,6 +317,8 @@ function transactionEffect<Result>(run: () => Result) {
 }
 
 function makeStore(db: Connection, notifications: PubSub.PubSub<void>, fence: AgentHomeLock['Service']) {
+  const icebreakerOwners = new Map<string, AbortController>()
+  const abortIcebreakerOwner = (id: string) => icebreakerOwners.get(id)?.abort()
   const bounds = db.prepare<[], { minSeq: EventSeq | null; maxSeq: EventSeq }>(`
     SELECT (SELECT MIN(seq) FROM events) AS minSeq,
            COALESCE((SELECT MAX(seq) FROM events), 0) AS maxSeq
@@ -315,23 +335,26 @@ function makeStore(db: Connection, notifications: PubSub.PubSub<void>, fence: Ag
   const insertRequest = db.prepare('INSERT INTO client_requests VALUES (?, ?, ?, ?)')
 
   function write<Result>(run: (transaction: WriteTransaction) => Result) {
-    return transactionEffect(() => fence.commit(() => {
+    return Clock.currentTimeMillis.pipe(Effect.flatMap((ms) => transactionEffect(() => fence.commit(() => {
       if (db.inTransaction) throw new Error('A write transaction must start at the store boundary')
       let hasEvents = false
+      const afterCommit: Array<() => void> = []
+      const now = new Date(ms).toISOString()
       const result = db.transaction(() => run({
-        db,
+        db, now, abortIcebreakerOwner,
+        afterCommit: (callback) => { afterCommit.push(callback) },
         appendEvent(event) {
-          const createdAt = new Date().toISOString()
           const { lastInsertRowid } = insertEvent.run(
-            event.type, event.entityId, event.version, JSON.stringify(event.summary), createdAt,
+            event.type, event.entityId, event.version, JSON.stringify(event.summary), now,
           )
           hasEvents = true
-          return { ...event, createdAt, seq: EventSeq.make(Number(lastInsertRowid)) }
+          return { ...event, createdAt: now, seq: EventSeq.make(Number(lastInsertRowid)) }
         },
       })).immediate()
       if (hasEvents) PubSub.publishUnsafe(notifications, undefined)
+      for (const callback of afterCommit) callback()
       return result
-    }))
+    }))))
   }
 
   function command<Result>(operation: string, input: Command, run: (tx: WriteTransaction) => Result) {
@@ -376,6 +399,7 @@ function makeStore(db: Connection, notifications: PubSub.PubSub<void>, fence: Ag
     eventBounds: Effect.sync(() => bounds.get()!),
     eventsAfter: (seq: EventSeq) => Effect.sync(() => eventsAfter(seq)),
     followEvents,
+    icebreakerOwners,
   }
 }
 
@@ -386,9 +410,10 @@ export class SqliteStore extends Context.Service<SqliteStore, ReturnType<typeof 
     const config = yield* DaemonConfig
     const notifications = yield* EventPubSub
     const fence = yield* AgentHomeLock
+    const now = new Date(yield* Clock.currentTimeMillis).toISOString()
     const db = yield* Effect.acquireRelease(
       Effect.promise(() => fence.initialize(() =>
-        openDatabase(config.sqliteInMemory ? ':memory:' : join(config.directory, 'damiao.db'), config.directory))),
+        openDatabase(config.sqliteInMemory ? ':memory:' : join(config.directory, 'damiao.db'), config.directory, now))),
       (connection) => Effect.sync(() => connection.close()),
     )
     return makeStore(db, notifications, fence)

@@ -31,7 +31,7 @@ export class Conversation extends Context.Service<Conversation, {
   brainContext(id: MessageId): Result<TurnContext>
   coordinationContext(id: MessageId): Result<TurnContext>
   acknowledgeMessage(message: Message, options?: { note?: string }): Result<MessageReadReceipt>
-  saveBrainReply(message: Message, reply: BrainTurn): Result<MessageId>
+  saveBrainReply(message: Message, reply: BrainTurn, options?: { countOnboardingTurn?: true }): Result<MessageId>
   saveBrainProposal(message: Message, reply: BrainTurn, proposal: TurnProposal): Result<PendingDecision>
   advanceLastSeen(input: AdvanceLastSeen): Result<LastSeen>
 }>()('@damiao/daemon/Conversation') {}

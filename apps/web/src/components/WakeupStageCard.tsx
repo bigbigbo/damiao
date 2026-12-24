@@ -2,12 +2,13 @@ import type { EffectiveBrainModel } from '@damiao/contracts'
 import { Moon, Settings2 } from 'lucide-react'
 import type { Ref } from 'react'
 import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
+import type { WakeAfterConnection } from '../queries/onboarding.js'
 import { wakeupMode } from '../tea/providerAuth.js'
 import { ProviderAuthPanel } from './ProviderAuthPanel.js'
 import { Button } from './ui/button.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
 
-export function WakeupStageCard({ runtime, model, compact = false, focusRef, onExpand, onDismiss, onSettings }: {
+export function WakeupStageCard({ runtime, model, compact = false, focusRef, onExpand, onDismiss, onSettings, wakeAfterConnection }: {
   readonly runtime: ProviderAuthRuntime
   readonly model: EffectiveBrainModel | null
   readonly compact?: boolean
@@ -15,6 +16,7 @@ export function WakeupStageCard({ runtime, model, compact = false, focusRef, onE
   readonly onExpand?: () => void
   readonly onDismiss?: () => void
   readonly onSettings: () => void
+  readonly wakeAfterConnection?: WakeAfterConnection | undefined
 }) {
   const choose = wakeupMode(model, runtime.providers) === 'choose_model'
   const ready = model?.modelReady === true
@@ -36,7 +38,7 @@ export function WakeupStageCard({ runtime, model, compact = false, focusRef, onE
       </CardHeader>
       <CardContent className="space-y-3">
         <div hidden={compact}>
-          <ProviderAuthPanel runtime={runtime} wakeup={!ready} addMode={ready} effectiveModel={model} />
+          <ProviderAuthPanel runtime={runtime} wakeup={!ready} addMode={ready} effectiveModel={model} wakeAfterConnection={wakeAfterConnection} />
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {compact ? <Button size="xs" onClick={onExpand}>展开连接选项</Button> : null}

@@ -31,6 +31,7 @@ export interface ComposerProps {
   readonly modelChip?: ReactNode
   readonly onConfigureModel?: () => void
   readonly onCompositionChange?: (composing: boolean) => void
+  readonly inputRef?: { current: HTMLTextAreaElement | null }
   readonly quote?: QuoteRef | null
   readonly onClearQuote?: (quote: QuoteRef) => void
   readonly uploadImage?: ApiClient['uploadImage']
@@ -52,6 +53,7 @@ export function Composer({
   modelChip,
   onConfigureModel,
   onCompositionChange,
+  inputRef,
   quote: externalQuote,
   onClearQuote,
   uploadImage,
@@ -175,7 +177,7 @@ export function Composer({
           </ul>
         ) : null}
         <textarea
-          ref={textareaRef}
+          ref={(node) => { textareaRef.current = node; if (inputRef) inputRef.current = node }}
           id={testId ? `${testId}-input` : undefined}
           name={testId ?? 'composer-input'}
           aria-label={ariaLabel}

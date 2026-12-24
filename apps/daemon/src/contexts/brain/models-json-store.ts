@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { getBuiltinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import {
@@ -135,6 +136,12 @@ export function makeModelsJsonStore(
     return deleteAuth(auth, id)
   }
   const deleteAuth = (auth: AuthFile, id: string) => Object.hasOwn(auth, id) && delete auth[id]
+  const savedConfigMatcher = (id: string, provider: JsonObject, expectedAuth: AuthFile[string] | undefined, envName?: string) => {
+    const expectedEnv = envName ? process.env[envName] : undefined
+    return () => isDeepStrictEqual(readModels().data.providers[id], provider)
+      && isDeepStrictEqual(readAuth().data[id], expectedAuth)
+      && (!envName || process.env[envName] === expectedEnv)
+  }
   return {
     readModels, readAuth, recover: tx.recover,
     readModelsForDisplay: () => readConfig(tx.modelsPath, 'models.json', parseModelsForDisplay).data,
@@ -162,8 +169,10 @@ export function makeModelsJsonStore(
         const provider: JsonObject = relayDefinition(runtime, input)
         Object.defineProperty(providers, providerId, { value: provider, enumerable: true, configurable: true, writable: true })
         const authChanged = configureAuth(provider, auth, providerId, mode, value)
+        const id = providerId
         return {
-          value: { provider: providerId, modelId: input.modelId }, authChanged,
+          value: { provider: id, modelId: input.modelId,
+            matchesSavedConfig: savedConfigMatcher(id, provider, auth[id], mode === 'env_var' ? value : undefined) }, authChanged,
           verify: checkModels(providerId, [input.modelId], input.baseUrl, mode),
         }
       })
@@ -187,7 +196,8 @@ export function makeModelsJsonStore(
           models: input.models.map((model) => ({ ...oldModels.get(model.id), ...model, baseUrl: input.baseUrl, api: input.api })),
         }
         Object.defineProperty(providers, id, { value: provider, enumerable: true, configurable: true, writable: true })
-        return { value: id, authChanged: configureAuth(provider, auth, id, mode, value),
+        const authChanged = configureAuth(provider, auth, id, mode, value)
+        return { value: savedConfigMatcher(id, provider, auth[id], mode === 'env_var' ? value : undefined), authChanged,
           verify: checkModels(id, ids, input.baseUrl, mode) }
       })
     },

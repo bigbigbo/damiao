@@ -125,6 +125,7 @@ function SideChatEntry({
 }
 
 export interface SidebarProps {
+  readonly receiptHighlights?: Readonly<Partial<Record<'focus' | 'schedules', number>>>
   readonly streamingStepLabel?: string | null
   readonly assistantName?: string
   readonly assistantMood?: DamiaoMood
@@ -158,6 +159,7 @@ export interface SidebarProps {
 }
 
 export function Sidebar({
+  receiptHighlights,
   streamingStepLabel,
   assistantName = defaultAssistantName,
   assistantMood = 'idle',
@@ -275,10 +277,11 @@ export function Sidebar({
               onClick={onSelectFocus}
               title="在跟的事"
               className={cn(
-                'flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
+                'relative flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
                 iconEntry, isFocusActive ? selectedEntry : idleEntry,
               )}
             >
+              {receiptHighlights?.focus !== undefined && <span key={receiptHighlights.focus} className="damiao-action-highlight" aria-hidden="true" />}
               <span className="flex min-w-0 items-center gap-2">
                 <ListTodo className="h-4 w-4 shrink-0" strokeWidth={1.5} />
                 <span className={collapsed ? 'sr-only' : 'truncate'}>在跟的事</span>
@@ -295,10 +298,11 @@ export function Sidebar({
               aria-label={schedulesLabel}
               aria-current={isSchedulesActive ? 'page' : undefined}
               className={cn(
-                'flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
+                'relative flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
                 iconEntry, isSchedulesActive ? selectedEntry : idleEntry,
               )}
             >
+              {receiptHighlights?.schedules !== undefined && <span key={receiptHighlights.schedules} className="damiao-action-highlight" aria-hidden="true" />}
               <CalendarClock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
               <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-left'}>定时任务</span>
               {!collapsed && openScheduleCount !== undefined ? (

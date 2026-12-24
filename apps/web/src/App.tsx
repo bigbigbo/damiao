@@ -34,6 +34,7 @@ import { useProactivePresence } from './hooks/useProactivePresence.js'
 import { useWorkspaceConnection } from './hooks/useWorkspaceConnection.js'
 import { createComposerSessions } from './machines/composerSessions.js'
 import { workspaceMachine } from './machines/workspaceMachine.js'
+import { useOnboarding, useOnboardingActions } from './queries/onboarding.js'
 import {
   useAbortBrain,
   useAnswerDecision,
@@ -229,6 +230,8 @@ export function App() {
     }
   }, [route, activeThreadOpen, notifications, queriesEnabled, unread])
   const streamingQuery = useStreamingDrafts()
+  const onboarding = useOnboarding()
+  const onboardingActions = useOnboardingActions(api)
   const miniAppUpdatesQuery = useMiniAppUpdates()
   const readReceiptsQuery = useReadReceipts()
   const brainFailuresQuery = useBrainFailures()
@@ -308,6 +311,8 @@ export function App() {
   const effectiveBrainModel = connectionState === 'bootstrapping'
     ? null : brainModelQuery.data?.effectiveBrainModel ?? meta?.effectiveBrainModel ?? null
   const modelReady = effectiveBrainModel?.modelReady === true
+  const isIcebreakerRunning = onboarding.summary?.status === 'icebreaker_generating' || Boolean(onboarding.icebreakerSlot)
+  const isWaitingToWake = onboarding.summary?.status === 'pending' || onboarding.summary?.status === 'icebreaker_failed'
   const brainModels = brainModelQuery.data?.models
   const openModelSettings = () => workspaceSend({ type: 'OPEN_SETTINGS', tab: 'model' })
   const brief = meta?.brief ?? []
@@ -394,10 +399,11 @@ export function App() {
   }
 
   const sidebarProps: SidebarProps = {
-    streamingStepLabel,
+    streamingStepLabel: isIcebreakerRunning ? '正在生成初次问候…' : streamingStepLabel,
     assistantName,
-    assistantMood,
-    modelReady,
+    assistantMood: isIcebreakerRunning ? 'replying' : assistantMood,
+    modelReady: modelReady && !isWaitingToWake,
+    receiptHighlights: onboarding.navigationHighlights,
     liveActivity: liveActivityQuery.data ?? null,
     layoutState,
     activeThreadId,
@@ -429,6 +435,13 @@ export function App() {
       providerRuntime={providerRuntime}
       brainModels={brainModels}
       onOpenModelSettings={openModelSettings}
+      onboarding={onboarding}
+      actionReceipts={[...Object.values(onboarding.actionReceipts), ...(viewingMainHistory ? mainHistory : timelineQuery).actionReceipts]
+        .filter((receipt) => receipt.threadId === null)}
+      onOnboardingAction={(action, rendered) => { void onboardingActions.execute(action, rendered).catch((error) => setNotice(formatApiError(error))) }}
+      onOnboardingError={(error) => setNotice(formatApiError(error))}
+      onOnboardingStep={(step) => workspaceSend({ type: 'OPEN_SETTINGS',
+        tab: step === 'persona' ? 'soul' : step === 'orchestration' ? 'herdr' : 'model' })}
       messages={viewingMainHistory ? mainHistory.messages : timelineQuery.messages}
       readReceipts={viewingMainHistory ? mergeReadReceiptRecords(readReceipts, Object.values(mainHistory.readReceipts)) : readReceipts}
       brainFailures={brainFailures}

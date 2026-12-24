@@ -5,6 +5,7 @@ import {
 } from '@damiao/contracts'
 import { Cause, Clock, Context, Deferred, Effect, Exit, Layer, Scope } from 'effect'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
+import { appendActionReceipt, findActionReceipt, type TurnActionContext } from '../conversation/action-receipts.js'
 import { postOriginReply } from '../conversation/infra.js'
 import { dueScheduleSlot, exactScheduleInstant, nextScheduleFire, scheduleLocalTime } from './clock.js'
 
@@ -133,8 +134,11 @@ export function makeSchedules(store: Store, {
 
   const get = (id: string) => store.read((db) => view(db, getRow(db, id)))
 
-  const create = (input: typeof CreateSchedule.Type) => store.command('schedule.create', input, (tx) => {
+  const create = (input: typeof CreateSchedule.Type, context?: TurnActionContext) => store.command('schedule.create', input, (tx) => {
     if (input.expectedVersion !== 0) throw new ConflictError({ message: '新时间约定的版本必须为 0' })
+    if (context && context.originMessageId !== input.originMessageId) throw new ValidationError({ message: '时间约定与工具回执的来源不一致。' })
+    const saved = context && findActionReceipt(tx.db, context, 'schedule_created')
+    if (saved) return { ...view(tx.db, getRow(tx.db, saved.entityId)), receipt: saved }
     const origin = tx.db.prepare<[string], Pick<Schedule, 'threadId'>>(`SELECT thread_id AS threadId FROM messages WHERE id = ? AND role = 'user'`).get(input.originMessageId)
     if (!origin) throw new ValidationError({ message: '时间约定必须关联真实的用户发起消息' })
     const definition = normalize(input)
@@ -147,7 +151,10 @@ export function makeSchedules(store: Store, {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`)
       .run(id, input.kind, definition.title, definition.messageText, definition.queryPrompt, definition.reportMode, input.originMessageId,
         origin.threadId, definition.focusId, definition.timezone, definition.rule.kind, JSON.stringify(definition.rule), next, stamp, stamp)
-    return view(tx.db, emit(tx, getRow(tx.db, id)))
+    const result = view(tx.db, emit(tx, getRow(tx.db, id)))
+    return context ? { ...result, receipt: appendActionReceipt(tx, context, {
+      actionKind: 'schedule_created', entityId: result.id, title: result.title, nextFireAt: result.nextFireAt,
+    }) } : result
   })
 
   const update = (id: string, input: typeof UpdateSchedule.Type) => store.command(`schedule.update:${id}`, input, (tx) => {

@@ -9,11 +9,15 @@ import { CredentialBadges } from './ProviderSourceBadges.js'
 import { ModelActionFeedback } from './ModelActionFeedback.js'
 import { Button } from './ui/button.js'
 
-export function ProviderModelPicker({ runtime, preferred, initialModel, wakeup, connected }: {
+import { useIcebreakerCandidate, useWakeAfterConnection, type WakeAfterConnection } from '../queries/onboarding.js'
+import { IcebreakerDisclosure } from './OnboardingCards.js'
+
+export function ProviderModelPicker({ runtime, preferred, initialModel, wakeup, connected, wakeAfterConnection }: {
   readonly runtime: ProviderAuthRuntime
   readonly preferred?: string
   readonly initialModel?: string
   readonly wakeup?: boolean
+  readonly wakeAfterConnection?: WakeAfterConnection | undefined
   readonly connected?: boolean
 }) {
   const ready = runtime.providers.filter(providerCanSelect)
@@ -25,12 +29,18 @@ export function ProviderModelPicker({ runtime, preferred, initialModel, wakeup, 
   const selected = modelList.find(({ id }) => id === (selection?.provider === provider?.id ? selection?.modelId : initialModel))
     ?? modelList[0]
   const target = provider && selected ? { provider: provider.id, modelId: selected.id } : null
+  const preview = useIcebreakerCandidate(runtime.api, target, Boolean(wakeup && wakeAfterConnection))
+  const wake = useWakeAfterConnection(runtime.api)
+  const authorized = preview?.fetchBindable ? preview.authorizedTarget : null
   const updateModel = useUpdateBrainModel(runtime.api)
   const action = useModelAction(runtime.api, targetKey(target))
-  const save = (test: boolean) => {
+  const save = (mode: 'save' | 'test' | 'wake') => {
     if (!target) return
-    void action.run({ test, target, save: async () => {
+    void action.run({ test: mode === 'test', target, save: async () => {
       await updateModel.mutateAsync(target)
+      if (mode === 'wake' && authorized && wakeAfterConnection) {
+        void wake(target, wakeAfterConnection, authorized).catch(wakeAfterConnection.reportError)
+      }
       return target
     } })
   }
@@ -60,14 +70,19 @@ export function ProviderModelPicker({ runtime, preferred, initialModel, wakeup, 
       </label>
     </fieldset>
     {models.isError ? <p role="alert">{formatApiError(models.error)}</p> : null}
-    <p className="text-[var(--damiao-text-muted)]">{probeCost}</p>
+    {wakeup && wakeAfterConnection && authorized ? <>
+      <p className="break-all text-[var(--damiao-text-muted)]">{authorized.targetOriginAndPath}</p>
+      <IcebreakerDisclosure preview={preview} />
+    </> : <p className="text-[var(--damiao-text-muted)]">{probeCost}</p>}
     <ModelActionFeedback state={action.state} />
     <div className="flex flex-wrap justify-end gap-2">
-      <Button disabled={!target || action.busy} onClick={() => save(false)}>
-        {wakeup && !connected ? '仅保存模型' : '仅保存配置'}
+      <Button disabled={!target || action.busy} onClick={() => save('save')}>
+        {wakeup && !connected && !authorized ? '仅保存模型' : '仅保存配置'}
       </Button>
-      <Button variant="default" disabled={!target || action.busy} onClick={() => save(true)}>
-        {action.busy ? '正在处理…' : wakeup && !connected ? '保存并测试连通性' : connected ? '连接并测试' : '保存并测试'}
+      <Button variant="default" disabled={!target || action.busy}
+        onClick={() => save(wakeup && wakeAfterConnection && authorized ? 'wake' : 'test')}>
+        {action.busy ? '正在处理…' : wakeup && wakeAfterConnection && authorized ? '连接并唤醒大喵'
+          : wakeup && !connected ? '保存并测试连通性' : connected ? '连接并测试' : '保存并测试'}
       </Button>
     </div>
   </div>

@@ -17,11 +17,11 @@ test('TLA-ts rejects a reachable invariant violation with a counterexample', () 
   assert.match(output, /deliveries = 2/)
 })
 
-function checkAuthMutation(filename, guard, invariant, action) {
+function checkAuthMutation(filename, guard, invariant, action, replacement = '') {
   const tmp = mkdtempDisposableSync(join(tmpdir(), 'damiao-tla-auth-'))
   try {
     const source = readFileSync(new URL(filename, import.meta.url), 'utf8')
-    const mutation = source.replace(guard, '')
+    const mutation = source.replace(guard, replacement)
     assert.notEqual(mutation, source)
     const model = join(tmp.path, filename)
     writeFileSync(model, mutation)
@@ -52,4 +52,17 @@ test('provider auth cache keeps the 404 tombstone when a terminal poll arrives l
 
 test('model probe cleanup cannot clear a newer owner', () => {
   checkAuthMutation('model-action-client.tla.ts', 'if (owner === 1) ', 'currentProbeKeepsOwnership', /<finishFirst/)
+})
+
+test('icebreaker rejects a dispatch whose target has drifted', () => {
+  checkAuthMutation('onboarding-icebreaker.tla.ts', ' || !targetMatches', 'zeroSendWithoutTargetMatch', /<sendUpstream/)
+})
+
+test('icebreaker checks the lease generation even on the same tab', () => {
+  checkAuthMutation('onboarding-icebreaker.tla.ts', '  if (generation !== attempt) return\n', 'staleOwnerZeroMutation', /<lateStaleCallback/)
+})
+
+test('icebreaker rejects an orphan message after a failed final CAS', () => {
+  checkAuthMutation('onboarding-icebreaker.tla.ts', '      // Both inserts roll back.\n', 'noOrphanMessageOnCasMiss', /<commitOrFail/,
+    '      messages += 1\n')
 })

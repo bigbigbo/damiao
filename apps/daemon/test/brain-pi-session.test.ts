@@ -1259,6 +1259,31 @@ test('a persisted Pi turn keeps a real Mini-App proposal and a created side chat
   assert.match(wireText(3, 'tool').join('\n'), /pending_decision[\s\S]*专项讨论/)
 })
 
+test('stopping after a committed todo but before any text preserves its Pi branch and does not count a successful turn', {
+  timeout: 15_000,
+}, async (context) => {
+  const dirs = await fixture(context)
+  const continuation = new EventEmitter()
+  const { provider, wireText } = await loopbackModel(context, dirs.root, [
+    toolCallReply('todo', { action: 'add', title: 'Fixture todo' }),
+    () => { continuation.emit('started') }, textReply('继续。'),
+  ])
+  const { chat, json, settled } = await startLoopbackDaemon(dirs, provider)
+  const started = once(continuation, 'started')
+  const { message } = await chat('记一个测试待办')
+  await started
+  assert.deepEqual(await json('/brain/abort', { messageId: message.id }), { aborted: true, messageId: message.id })
+  const snapshot = await settled(({ readReceipts }) => readReceipts?.some(({ messageId }) => messageId === message.id) === true)
+  assert.deepEqual(snapshot.messages.map(({ role }) => role), ['user'])
+  assert.equal(snapshot.actionReceipts?.[0]?.originMessageId, message.id)
+  assert.equal(snapshot.actionReceipts?.[0]?.title, 'Fixture todo')
+  assert.equal(snapshot.onboarding?.mainTurnCount, 0)
+  await chat('继续对话')
+  const next = await settled(({ messages }) => messages.at(-1)?.content === '继续。')
+  assert.match(wireText(2, 'tool').join('\n'), /Fixture todo/)
+  assert.equal(next.onboarding?.mainTurnCount, 1)
+})
+
 test('tailWithinBudget keeps the newest messages that fit, and tool steps and quoted prompts are described for people', () => {
   const messages = [message(1, 'user', 'a'.repeat(40)), message(2, 'assistant', 'b'.repeat(30)), message(3, 'user', 'c'.repeat(20))]
   const kept = (budget?: number) => tailWithinBudget(messages, budget).map(({ seq }) => seq)

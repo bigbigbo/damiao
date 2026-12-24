@@ -3,6 +3,7 @@ import { ClientRequestId, ScheduleToolInput, ScheduleToolParameters, type JsonVa
 import { Effect, Schema } from 'effect'
 import type { Schedules } from './infra.js'
 import type { BrainTool } from '../brain/domain.js'
+import { turnActionContext } from '../conversation/action-receipts.js'
 
 const decode = Schema.decodeUnknownSync(ScheduleToolInput, { onExcessProperty: 'error' })
 
@@ -23,7 +24,8 @@ export function scheduleTool(service: Schedules['Service'], origin: Message, acc
       const clientRequestId = ClientRequestId.make(`schedule:${origin.id}:${action.action === 'create' ? 'create' : key}`)
       if (action.action === 'create') {
         const { action: _action, ...definition } = action
-        const result = await Effect.runPromise(service.create({ ...definition, originMessageId: origin.id, clientRequestId, expectedVersion: 0 }), { signal })
+        const result = await Effect.runPromise(service.create({ ...definition, originMessageId: origin.id, clientRequestId, expectedVersion: 0 },
+          turnActionContext(origin.id, 'schedule_created', definition)), { signal })
         return result as unknown as JsonValue
       }
       const current = await Effect.runPromise(service.get(action.id), { signal })

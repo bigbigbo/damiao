@@ -14,6 +14,7 @@ import { ModelsJsonStore } from '../contexts/brain/models-json-store.js'
 import { ProviderAuthSessions } from '../contexts/brain/provider-auth-sessions.js'
 import { LocalRuntimesProbe } from '../contexts/brain/local-runtimes-probe.js'
 import { initializeSoul } from '../contexts/brain/soul.js'
+import { OnboardingService } from '../contexts/brain/onboarding-service.js'
 import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { AmbientContextService } from '../contexts/connectors/domain.js'
 import { makeAmbientContextLayer, type AmbientConnectorsOptions } from '../contexts/connectors/index.js'
@@ -86,7 +87,7 @@ export async function createDaemon({
   const modelRuntime = Layer.merge(PiModelRuntime.layer, Pairing.layer).pipe(Layer.provideMerge(withProactive))
   const modelSettings = Layer.mergeAll(BrainModelUpdates.layer, ModelsJsonStore.layer, LocalRuntimesProbe.layer)
     .pipe(Layer.provideMerge(modelRuntime))
-  const modelServices = ProviderAuthSessions.layer.pipe(Layer.provideMerge(modelSettings))
+  const modelServices = Layer.merge(ProviderAuthSessions.layer, OnboardingService.layer).pipe(Layer.provideMerge(modelSettings))
   const daemonLayer = inference
     ? brainLayer({ herdrPollIntervalMs, memoryIntervalMs: memoryClock?.intervalMs, now: memoryClock?.now })
       .pipe(Layer.provide(inference), Layer.provideMerge(modelServices))
@@ -102,6 +103,7 @@ export async function createDaemon({
         localRuntimes: yield* LocalRuntimesProbe,
       }
       const pairing = yield* Pairing
+      const onboarding = yield* OnboardingService
       yield* Effect.promise(() => initializeSoul(directory))
       const proactive = yield* ProactiveService
       yield* proactive.initialize()
@@ -133,7 +135,7 @@ export async function createDaemon({
       if (worker) yield* worker.start()
       return createGateway(runtime, token, brain, {
         directory, home, piAgentDir, lock, models, providers, pairing, schedules, assets, herdr, codingClis, herdrOrchestration,
-        proactive, presence, proactiveRuns: worker?.runs,
+        proactive, presence, proactiveRuns: worker?.runs, onboarding,
       })
     })).pipe(Scope.provide(runtime.scope)))
     return { app, runtime, stop: () => runtime.dispose() }

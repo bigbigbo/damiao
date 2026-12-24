@@ -14,6 +14,7 @@ import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationNotifications } from '../src/services/conversationNotifications.js'
 import { deriveDamiaoScene } from '../src/services/damiaoScene.js'
+import { emptyOnboarding } from '../src/tea/onboarding.js'
 import { fixtureTime, sessionId, authSnapshot, brain, catalog, credential, models, provider, unconfigured } from './onboarding-fixtures.js'
 import { mountDom } from './workspace-dom.js'
 
@@ -72,6 +73,55 @@ async function mount(t: TestContext) {
     text: () => window.document.body.textContent ?? '',
   }
 }
+
+test('ready consent never infers on mount and yields to draft, attachments, a quote, and IME', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const session = createComposerSession()
+  session.actor.start()
+  t.after(() => session.dispose())
+  const action = t.mock.fn()
+  const onboarding = {
+    ...emptyOnboarding(1),
+    summary: {
+      status: 'pending', stateVersion: 1, claimId: null, messageId: null, messageSeq: null, error: null,
+      mainTurnCount: 0, declinedCapabilities: [],
+      railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+      preview: { fetchBindable: true, effectiveMaxTokens: 220, authorizedTarget: {
+        provider: 'fixture', modelId: 'fixture-model', targetOriginAndPath: 'http://127.0.0.1:8080/v1', modelConfigRevision: 'fixture-revision',
+        disclosedPayload: { timeBucket: 'morning', assistantName: '大喵', modelLabel: '当前已连接模型', installedClis: [], enabledSkillsCount: 0 },
+      } },
+    },
+  } as const
+  await ui.render(createElement(MainTimeline, {
+    ...emptyMain, effectiveBrainModel: { ...unconfigured, modelReady: true }, composerSession: session,
+    onboarding, onOnboardingAction: action,
+  }))
+  const ready = () => Boolean(ui.window.document.querySelector('[data-testid=ready-to-wake-card]'))
+  assert.equal(ready(), true)
+  const input = ui.get('textarea')
+  await act(() => input.dispatchEvent(new ui.window.CompositionEvent('compositionstart', { bubbles: true })))
+  assert.equal(ready(), false)
+  await act(() => input.dispatchEvent(new ui.window.CompositionEvent('compositionend', { bubbles: true })))
+  assert.equal(ready(), true)
+  const attachment = { file: new File(['fixture'], 'fixture.png', { type: 'image/png' }), name: 'fixture.png', path: '/fixture/image.png' }
+  await act(() => session.actor.send({ type: 'UPLOAD_SUCCEEDED', attachment }))
+  assert.equal(ready(), false)
+  await act(() => session.actor.send({ type: 'RESET' }))
+  await act(() => session.actor.send({
+    type: 'CHANGE_QUOTE', quote: { kind: 'quote', messageId: MessageId.make('fixture'), role: 'assistant', excerpt: 'quoted' },
+  }))
+  assert.equal(ready(), false)
+  await act(() => session.actor.send({ type: 'CHANGE_QUOTE', quote: null }))
+  await act(() => session.actor.send({ type: 'CHANGE_DRAFT', value: 'draft' }))
+  assert.equal(ready(), false)
+  assert.equal(action.mock.callCount(), 0)
+  assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, 'draft')
+  await act(() => session.actor.send({ type: 'CHANGE_DRAFT', value: '' }))
+  await act(() => ui.button('唤醒大喵打个招呼').click())
+  assert.equal(action.mock.callCount(), 1)
+  assert.deepEqual(action.mock.calls[0]?.arguments, ['start', onboarding])
+})
 
 test('wakeup first run prioritizes probed loopbacks, opens the three-field relay inline, and saves without inferring', async (t) => {
   const ui = await mount(t)

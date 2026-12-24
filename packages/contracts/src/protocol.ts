@@ -1,9 +1,12 @@
 import { Schema } from 'effect'
 import { SourceId } from './connectors-sensors.js'
 import {
-  AmbientFragmentId, ClientRequestId, DecisionId, EventSeq, MessageId, MiniAppId, NonBlank,
-  ThreadId, Version,
+  AmbientFragmentId, AssistantName, ClientRequestId, DecisionId, EventSeq, MessageId, MiniAppId, NonBlank,
+  ThinkingLevel, ThreadId, Version,
 } from './ids.js'
+import { ActionReceiptView, OnboardingBootstrapSummary } from './onboarding.js'
+
+export { ThinkingLevel } from './ids.js'
 
 export const JsonValue = Schema.Json
 export type JsonValue = typeof JsonValue.Type
@@ -26,7 +29,7 @@ export const ImageAttachment = Schema.Struct({
 export type ImageAttachment = typeof ImageAttachment.Type
 export const defaultAssistantName = 'Damiao'
 export const AssistantSoul = Schema.Struct({
-  name: NonBlank.check(Schema.isPattern(/^[^\p{Cc}\u2028\u2029]{1,32}(?![\s\S])/u)),
+  name: AssistantName,
   personality: NonBlank.check(Schema.isPattern(/^[\s\S]{1,12000}(?![\s\S])/)),
 })
 export type AssistantSoul = typeof AssistantSoul.Type
@@ -83,6 +86,7 @@ export type Message = typeof Message.Type
 
 const pageFields = {
   messages: Schema.Array(Message),
+  actionReceipts: Schema.optionalKey(Schema.Array(ActionReceiptView)),
   nextBefore: Schema.NullOr(EventSeq),
   nextAfter: Schema.optionalKey(Schema.NullOr(EventSeq)),
 }
@@ -244,9 +248,6 @@ export const MiniAppSummary = Schema.Struct({
 })
 export type MiniAppSummary = typeof MiniAppSummary.Type
 
-export const ThinkingLevel = Schema.Literals(['minimal', 'low', 'medium', 'high', 'xhigh'])
-export type ThinkingLevel = typeof ThinkingLevel.Type
-
 export const BrainModelConfig = Schema.Struct({
   provider: Schema.NullOr(NonBlank),
   modelId: Schema.NullOr(NonBlank),
@@ -316,6 +317,7 @@ export const Bootstrap = Schema.Struct({
   readReceipts: Schema.optionalKey(Schema.Array(MessageReadReceipt)),
   effectiveBrainModel: Schema.optionalKey(EffectiveBrainModel),
   activeBrainMessages: Schema.optionalKey(Schema.Array(MessageId)),
+  onboarding: Schema.optionalKey(OnboardingBootstrapSummary),
 })
 export type Bootstrap = typeof Bootstrap.Type
 

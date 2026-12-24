@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
-import { ClientRequestId, EventSeq, ScheduleList, ScheduleRule, ValidationError, type Bootstrap, type MessageId, type MessageResult, type Schedule, type Thread } from '@damiao/contracts'
+import { ClientRequestId, EventSeq, ScheduleList, ScheduleRule, ValidationError, type Bootstrap, type MessageId, type MessagePage, type MessageResult, type Schedule, type Thread } from '@damiao/contracts'
 import { Effect, Layer, Schema, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
@@ -330,10 +330,15 @@ test('foreground schedule is always available, persists a reminder once and catc
     return '已约定纯提醒，Asia/Shanghai，2026-11-25 09:00，交周报。'
   }))
   await app.chat('你好')
-  await app.chat('今天九点提醒我交周报')
+  const { message: origin } = await app.chat('今天九点提醒我交周报')
   await eventually(app.messages, (messages) => messages.length === 4)
   const [row] = await app.list()
   assert.ok(row)
+  const page = await app.api<MessagePage>('/messages', 200)
+  const actionReceipts = page.actionReceipts?.filter(({ originMessageId }) => originMessageId === origin.id)
+  assert.equal(actionReceipts?.length, 1)
+  assert.equal(actionReceipts?.[0]?.actionKind, 'schedule_created')
+  assert.equal(actionReceipts?.[0]?.entityId, row.id)
   set('2026-11-25T01:00Z')
   await app.schedules.tick()
   const [finished] = await app.list()

@@ -1,11 +1,13 @@
 import { Cable, SlidersHorizontal } from 'lucide-react'
 import { useState } from 'react'
-import type { CustomProviderApi, CustomProviderAuthMode, EffectiveBrainModel, ProviderCatalogItem } from '@damiao/contracts'
+import type { AuthorizedIcebreakerTarget, CustomProviderApi, CustomProviderAuthMode, EffectiveBrainModel, ProviderCatalogItem } from '@damiao/contracts'
 import { useEndpointForm } from '../hooks/useEndpointForm.js'
+import { useRelayDisclosure, useWakeAfterConnection, type WakeAfterConnection } from '../queries/onboarding.js'
 import { useProviderModels, type ProviderAuthRuntime } from '../queries/providerAuth.js'
 import { formatApiError } from '../services/errors.js'
 import { probeCost, relayIdPreview, sharedCredentialFile, type EndpointDraft } from '../tea/providerAuth.js'
 import { ModelActionFeedback } from './ModelActionFeedback.js'
+import { IcebreakerDisclosure } from './OnboardingCards.js'
 import { Button } from './ui/button.js'
 import { ModalDialog } from './ui/dialog.js'
 
@@ -25,15 +27,34 @@ interface EndpointProps {
   readonly effectiveModel?: EffectiveBrainModel | null
   readonly onClose: () => void
   readonly onSaved?: (providerId: string) => void
+  readonly wakeAfterConnection?: WakeAfterConnection | undefined
 }
 
-export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, effectiveModel, onClose, onSaved }: EndpointProps) {
+export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, effectiveModel, onClose, onSaved, wakeAfterConnection }: EndpointProps) {
   const relay = kind === 'relay'
   const { draft, change, setActivate, saved, validation, feedback, busy, submit, sharedChangeConfirmed, setSharedChangeConfirmed } =
     useEndpointForm(runtime, kind, initial ?? {}, Boolean(wakeup && effectiveModel?.modelReady !== true), editing?.id)
   const [referenceProvider, setReferenceProvider] = useState('')
   const reference = useProviderModels(runtime.api, referenceProvider || undefined)
   const referenceModels = reference.data?.models.filter(({ api }) => APIs.some((value) => value === api)) ?? []
+  const disclosure = useRelayDisclosure(runtime.api, Boolean(wakeup && wakeAfterConnection && draft.activate && !editing && !saved))
+  const wake = useWakeAfterConnection(runtime.api)
+  const wakeEnabled = wakeup && wakeAfterConnection && draft.activate && !editing && !saved && disclosure
+
+  function submitPrimary() {
+    if (!wakeEnabled || !wakeAfterConnection || !disclosure) return submit(true)
+    const onActivate = (target: AuthorizedIcebreakerTarget | null) => {
+      const url = new URL(draft.baseUrl.trim())
+      if (!wakeAfterConnection.canWake()) return
+      if (!target || target.targetOriginAndPath !== `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+        || JSON.stringify(target.disclosedPayload) !== JSON.stringify(disclosure)) {
+        wakeAfterConnection.reportError(new Error('配置已保存，请查看实际连接的外发摘要后再唤醒。'))
+        return
+      }
+      void wake({ provider: target.provider, modelId: target.modelId }, wakeAfterConnection, target).catch(wakeAfterConnection.reportError)
+    }
+    submit(false, onActivate)
+  }
 
   const activationChoice = <label className="flex items-center gap-2">
     <input type="checkbox" checked={draft.activate} onChange={(event) => setActivate(event.target.checked)} />设为当前大脑
@@ -46,7 +67,11 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
     </select>
   </label>
 
-  return <form className="space-y-3 text-xs" onSubmit={(event) => { event.preventDefault(); submit(true) }} autoComplete="off">
+  return <form className="space-y-3 text-xs" onSubmit={(event) => {
+    event.preventDefault()
+    if (wakeEnabled) submit(false)
+    else submitPrimary()
+  }} autoComplete="off">
     {relay ? <div className="damiao-onboarding-note flex gap-2">
       <Cable size={16} strokeWidth={1.5} className="shrink-0" />
       <span>中转使用独立提供方与专用凭据，不会改写内置提供方地址或复用它的凭据。</span>
@@ -123,15 +148,16 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
         确认替换现有配置及可能与 Pi CLI 共享的凭据（{sharedCredentialFile}）。
       </label> : null}
     </fieldset> : <p className="damiao-onboarding-note">已保存：{saved.provider} / {saved.modelId}</p>}
-    <p className="text-[var(--damiao-text-muted)]">{probeCost}</p>
+    {wakeEnabled ? <IcebreakerDisclosure draft={disclosure} /> : <p className="text-[var(--damiao-text-muted)]">{probeCost}</p>}
     {validation ? <p role="alert" className="text-[var(--damiao-danger-text)]">{validation}</p> : null}
     <ModelActionFeedback state={feedback} />
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="ghost" disabled={busy} onClick={onClose}>{saved ? '完成' : '取消'}</Button>
       {!saved ? <Button disabled={busy} onClick={() => submit(false)}>仅保存配置</Button> : null}
       {saved && onSaved ? <Button disabled={busy} onClick={() => onSaved(saved.provider)}>选择生效模型</Button> : null}
-      <Button variant="default" type="submit" disabled={busy}>
-        {busy ? '正在处理…' : saved ? '测试连通性' : draft.activate ? '连接并测试' : '保存并测试'}
+      <Button variant="default" type={wakeEnabled ? 'button' : 'submit'} disabled={busy}
+        onClick={wakeEnabled ? submitPrimary : undefined}>
+        {busy ? '正在处理…' : saved ? '测试连通性' : wakeEnabled ? '连接并唤醒大喵' : draft.activate ? '连接并测试' : '保存并测试'}
       </Button>
     </div>
   </form>

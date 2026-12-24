@@ -5,17 +5,26 @@ import { createServer, type RequestListener } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { ValidationError } from '@damiao/contracts'
+import { ClientRequestId, EventSeq, MessageId, ValidationError, type Bootstrap, type MessagePage, type OnboardingStatus } from '@damiao/contracts'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
-import { Deferred, Effect, Fiber, Layer } from 'effect'
+import { Deferred, Effect, Fiber, Layer, PubSub, Schedule } from 'effect'
 import { TestClock } from 'effect/testing'
 import { EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { testModelConnectivity } from '../src/contexts/brain/connectivity-test.js'
 import { makeModelTransport } from '../src/contexts/brain/model-transport.js'
+import { OnboardingService } from '../src/contexts/brain/onboarding-service.js'
+import {
+  claimIcebreaker, commitIcebreaker, countOnboardingTurn, markRequestDispatched, readOnboardingState, recoverStaleIcebreakerOnBoot,
+  syncPendingOnboardingMessages,
+} from '../src/contexts/brain/onboarding-store.js'
 import { makePiModelRuntime, PiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
 import { validateAndEscapeLiteralSecret, validatePromptText } from '../src/contexts/brain/secret-input-guard.js'
+import { Conversation } from '../src/contexts/conversation/domain.js'
+import { turnActionContext } from '../src/contexts/conversation/action-receipts.js'
+import { ProactiveService } from '../src/contexts/proactive/service.js'
 import { acquireAgentHomeLock } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
+import { SqliteStore } from '../src/platform/sqlite-store.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
 
 const provider = 'fixture-local'
@@ -29,6 +38,12 @@ const modelConfig = (baseUrl: string, apiKey?: string) => ({
   providers: { [provider]: { api: 'openai-completions', baseUrl, apiKey, models: [model] } },
 })
 
+function deferred<Value>() {
+  let resolve!: (value: Value) => void
+  const promise = new Promise<Value>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
 async function localServer(context: TestContext, listener: RequestListener, host = '127.0.0.1') {
   const server = createServer(listener)
   server.listen(0, host)
@@ -41,6 +56,284 @@ async function localServer(context: TestContext, listener: RequestListener, host
   assert.ok(address && typeof address !== 'string')
   return address.port
 }
+
+async function greetingFixture(context: TestContext, listener: RequestListener, clock?: Layer.Layer<never>) {
+  const port = await localServer(context, listener)
+  const directory = await mkdtemp(join(tmpdir(), 'damiao-icebreaker-'))
+  const baseUrl = `http://127.0.0.1:${port}/v1`
+  await writeFile(join(directory, 'models.json'), JSON.stringify(modelConfig(baseUrl, 'fixture-key')))
+  await writeFile(join(directory, 'settings.json'), JSON.stringify({ defaultProvider: provider, defaultModel: modelId }))
+  const token = 'b'.repeat(64)
+  const daemon = await startTestDaemon({
+    port: 0, config: Layer.succeed(DaemonConfig, { directory, token, piAgentDir: directory }), ...(clock && { clock }),
+  })
+  context.after(async () => { await daemon.stop(); await rm(directory, { recursive: true, force: true }) })
+  const address = daemon.server.address()
+  assert.ok(address && typeof address === 'object')
+  const api = (path: string, body?: unknown) => fetch(`http://127.0.0.1:${address.port}/v1${path}`, {
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }),
+  })
+  const status = async () => {
+    const response = await api('/onboarding/status')
+    assert.equal(response.status, 200)
+    return await response.json() as OnboardingStatus
+  }
+  const start = (state: OnboardingStatus, retry = false) => api(`/onboarding/icebreaker/${retry ? 'retry' : 'start'}`, {
+    expectedStateVersion: state.stateVersion, authorizedTarget: state.preview.authorizedTarget,
+  })
+  const store = await daemon.runtime.runPromise(SqliteStore)
+  const onboarding = await daemon.runtime.runPromise(OnboardingService)
+  const terminal = () => daemon.runtime.runPromise(
+    onboarding.status.pipe(Effect.repeat({ until: (state) => state.status !== 'icebreaker_generating', schedule: Schedule.spaced('5 millis') }),
+      Effect.timeout('5 seconds')),
+  )
+  return { directory, baseUrl, daemon, store, api, status, start, onboarding, terminal }
+}
+
+function greetingSse(response: Parameters<RequestListener>[1], finish = 'stop') {
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  for (const [delta, finish_reason] of [[{ content: '你好，' }, null], [{ content: '我在桌边。' }, null], [{}, finish]]) {
+    response.write(`data: ${JSON.stringify({ id: 'fixture', model: modelId, choices: [{ index: 0, delta, finish_reason }] })}\n\n`)
+  }
+  response.end('data: [DONE]\n\n')
+}
+
+test('explicit authorization streams one greeting through real Pi and commits one anchored message without deliveries', async (context) => {
+  const requests: Array<Record<string, unknown>> = []
+  const fixture = await greetingFixture(context, async (request, response) => {
+    assert.equal(request.url, '/v1/chat/completions')
+    let raw = ''
+    for await (const chunk of request) raw += chunk
+    requests.push(JSON.parse(raw))
+    greetingSse(response)
+  })
+  await writeFile(join(fixture.directory, 'SOUL.md'), '# 小猫\n\nfixture-persona-private-body')
+  const state = await fixture.status()
+  assert.equal(state.status, 'pending')
+  assert.equal(state.preview.fetchBindable, true)
+  const bootstrap = await (await fixture.api('/bootstrap')).json() as Bootstrap
+  assert.ok(bootstrap.onboarding)
+  assert.deepEqual(bootstrap.onboarding.preview, state.preview)
+  const candidate = await fixture.api(`/onboarding/icebreaker/preview?provider=${provider}&modelId=${modelId}`)
+  assert.deepEqual(await candidate.json(), state.preview)
+  assert.equal(requests.length, 0)
+  const invalid = await fixture.api('/onboarding/icebreaker/start', {
+    expectedStateVersion: state.stateVersion, authorizedTarget: { ...state.preview.authorizedTarget, extra: 'not permitted' },
+  })
+  assert.equal(invalid.status, 400)
+  const { sent, deltas } = await fixture.daemon.runtime.runPromise(Effect.scoped(Effect.gen(function* () {
+    const subscription = yield* PubSub.subscribe(fixture.onboarding.deltas)
+    const contenders = yield* Effect.promise(() => Promise.all([fixture.start(state), fixture.start(state)]))
+    assert.deepEqual(contenders.map(({ status }) => status).sort(), [202, 409])
+    const sent = yield* Effect.promise(fixture.terminal)
+    const deltas = yield* PubSub.takeUpTo(subscription, 10)
+    return { sent, deltas }
+  })))
+  assert.equal(sent.status, 'icebreaker_sent')
+  assert.equal(requests.length, 1)
+  assert.equal(deltas.map(({ text }) => text).join(''), '你好，我在桌边。')
+  assert.ok(deltas.every(({ messageId, purpose, onboardingStateVersion }) =>
+    messageId === sent.claimId && purpose === 'onboarding_icebreaker' && onboardingStateVersion === state.stateVersion + 1))
+  const body = requests[0]!
+  assert.equal(body.stream, true)
+  assert.equal(body.max_tokens ?? body.max_completion_tokens, state.preview.effectiveMaxTokens)
+  assert.ok(!JSON.stringify(body).includes('fixture-persona-private-body'))
+  const messages = body.messages as { role: string; content: string }[]
+  assert.equal(messages.length, 2)
+  const disclosed = state.preview.authorizedTarget!.disclosedPayload
+  assert.deepEqual(JSON.parse(messages[1]!.content), disclosed)
+  assert.equal(disclosed.modelLabel, '当前已连接模型')
+  const page = await (await fixture.api(`/messages?aroundSeq=${sent.messageSeq}`)).json() as MessagePage
+  const message = page.messages.find((entry) => entry.id === sent.claimId)
+  assert.ok(message)
+  assert.equal(message.content, '你好，我在桌边。')
+  assert.deepEqual(message.refs.map((ref) => (ref as { kind: string }).kind), ['onboarding_radar', 'onboarding_branches'])
+  const events = await fixture.daemon.runtime.runPromise(fixture.store.eventsAfter(EventSeq.make(0)))
+  assert.equal(events.find((event) => event.type === 'message.created' && event.entityId === sent.claimId)?.seq, sent.messageSeq)
+  const synced: string[] = []
+  const sync = syncPendingOnboardingMessages(fixture.store, async ({ id }) => { synced.push(id); return true })
+  await fixture.daemon.runtime.runPromise(sync)
+  await fixture.daemon.runtime.runPromise(sync)
+  assert.deepEqual(synced, [sent.claimId])
+  assert.equal(await fixture.daemon.runtime.runPromise(fixture.store.read((db) =>
+    db.prepare('SELECT COUNT(*) AS n FROM deliveries').pluck().get())), 0)
+})
+
+test('greeting blocks credential rotation and auth URL drift before dispatch, rejects redirects and non-stop output', async (context) => {
+  let incorrect = 0
+  const other = await localServer(context, (_request, response) => { incorrect++; response.end() })
+  let desired = 0
+  let redirect: number | null = 301
+  const fixture = await greetingFixture(context, (_request, response) => {
+    desired++
+    if (redirect !== null) response.writeHead(redirect, { Location: `http://127.0.0.1:${other}/v1/chat/completions` }).end()
+    else greetingSse(response, 'length')
+  })
+  const initial = await fixture.status()
+  const runtime = await fixture.daemon.runtime.runPromise(PiModelRuntime).then((model) => model.getRuntime())
+  const getAuth = runtime.getAuth.bind(runtime)
+  let change = true
+  runtime.getAuth = async (...args) => {
+    const [target, options] = args
+    const resolved = await (typeof target === 'string' ? getAuth(target, options) : getAuth(target, options))
+    if (!resolved || !change || typeof args[0] === 'string') return resolved
+    await writeFile(join(fixture.directory, 'models.json'), JSON.stringify(modelConfig(fixture.baseUrl, 'replacement-key')))
+    return resolved
+  }
+  assert.equal((await fixture.start(initial)).status, 202)
+  let state = await fixture.terminal()
+  assert.equal(state.error?.code, 'target_changed')
+  assert.equal(state.requestDispatchedAt, null)
+  assert.notEqual(state.preview.authorizedTarget?.modelConfigRevision, initial.preview.authorizedTarget?.modelConfigRevision)
+  assert.equal(desired, 0)
+  change = false
+  runtime.getAuth = async (...args) => {
+    const [target, options] = args
+    const resolved = await (typeof target === 'string' ? getAuth(target, options) : getAuth(target, options))
+    return resolved && { ...resolved, auth: { ...resolved.auth, baseUrl: `http://127.0.0.1:${other}/v1` } }
+  }
+  assert.equal((await fixture.start(state, true)).status, 202)
+  state = await fixture.terminal()
+  assert.equal(state.error?.code, 'target_changed')
+  assert.equal(state.requestDispatchedAt, null)
+  assert.equal(incorrect, 0)
+  runtime.getAuth = getAuth
+  for (redirect of [301, 302, 307, 308, null]) {
+    assert.equal((await fixture.start(state, true)).status, 202)
+    state = await fixture.terminal()
+    assert.equal(state.status, 'icebreaker_failed')
+    assert.equal(state.messageSeq, null)
+    if (redirect === null) assert.equal(state.error?.code, 'truncated')
+    assert.equal(incorrect, 0)
+  }
+  assert.equal(desired, 5)
+  assert.equal((await fixture.daemon.runtime.runPromise(fixture.store.read(readOnboardingState))).icebreaker_message_id, null)
+})
+
+test('a main user write preempts the exact owner before any request can dispatch', async (context) => {
+  let requests = 0
+  const fixture = await greetingFixture(context, (_request, response) => { requests++; greetingSse(response) })
+  const state = await fixture.status()
+  const runtime = await fixture.daemon.runtime.runPromise(PiModelRuntime).then((model) => model.getRuntime())
+  const getAuth = runtime.getAuth.bind(runtime)
+  const entering = deferred<AbortSignal>()
+  const blocked = deferred<void>()
+  runtime.getAuth = async (...args) => {
+    entering.resolve(args[1]?.signal!)
+    await blocked.promise
+    const [target, options] = args
+    return typeof target === 'string' ? getAuth(target, options) : getAuth(target, options)
+  }
+  try {
+    assert.equal((await fixture.start(state)).status, 202)
+    const signal = await entering.promise
+    const conversation = await fixture.daemon.runtime.runPromise(Conversation)
+    await fixture.daemon.runtime.runPromise(conversation.postMessage({
+      content: 'fixture question', clientRequestId: ClientRequestId.make('icebreaker-preempt'), expectedVersion: 0,
+    }))
+    assert.equal(signal.aborted, true)
+    assert.equal((await fixture.status()).status, 'skipped')
+  } finally {
+    blocked.resolve()
+    runtime.getAuth = getAuth
+  }
+  assert.equal(requests, 0)
+})
+
+test('first-text timeout publishes failure and releases the lease while credential cleanup is still blocked', async (context) => {
+  const started = deferred<void>()
+  const fixture = await greetingFixture(context, (_request, _response) => started.resolve(), TestClock.layer())
+  const run = fixture.daemon.runtime.runPromise
+  const runtime = await run(PiModelRuntime).then((model) => model.getRuntime())
+  const settle = runtime.settleCredentialWrites.bind(runtime)
+  const cleanupStarted = deferred<void>()
+  const cleanup = deferred<void>()
+  runtime.settleCredentialWrites = () => { cleanupStarted.resolve(); return cleanup.promise }
+  try {
+    const state = await fixture.status()
+    assert.equal((await fixture.start(state)).status, 202)
+    await started.promise
+    await run(TestClock.adjust(9999))
+    assert.equal((await fixture.status()).status, 'icebreaker_generating')
+    await run(TestClock.adjust(1))
+    await cleanupStarted.promise
+    assert.equal((await fixture.status()).error?.code, 'timeout')
+    assert.equal(fixture.store.icebreakerOwners.size, 0)
+    await run(TestClock.adjust(5000))
+  } finally {
+    cleanup.resolve()
+    runtime.settleCredentialWrites = settle
+  }
+})
+
+test('a final CAS miss rolls back the message and its event, and recovery never resumes a dispatched attempt', async (context) => {
+  let requests = 0
+  const fixture = await greetingFixture(context, (_request, response) => { requests++; greetingSse(response) })
+  const run = fixture.daemon.runtime.runPromise
+  const lease = { ownerId: 'owner', claimId: MessageId.make('claim'), revision: 'revision', deadline: '2099-01-01T00:00:00.000Z' }
+  const state = await fixture.status()
+  await run(fixture.store.write((tx) => {
+    claimIcebreaker(tx, lease, state.stateVersion, false)
+    assert.equal(markRequestDispatched(tx, lease), true)
+    tx.db.exec(`CREATE TRIGGER force_final_cas_miss BEFORE UPDATE ON onboarding_state
+      WHEN NEW.status = 'icebreaker_sent' BEGIN SELECT RAISE(IGNORE); END`)
+  }))
+  const after = await run(fixture.store.eventBounds)
+  await assert.rejects(run(fixture.store.write((tx) => commitIcebreaker(tx, lease, 'fixture greeting', []))))
+  assert.deepEqual(await run(fixture.store.eventBounds), after)
+  assert.equal(await run(fixture.store.read((db) => db.prepare("SELECT id FROM messages WHERE id = 'claim'").get())), undefined)
+  await run(fixture.store.write(recoverStaleIcebreakerOnBoot))
+  const failed = await fixture.status()
+  assert.equal(failed.error?.code, 'interrupted')
+  assert.equal(requests, 0)
+  await run(fixture.store.write((tx) => claimIcebreaker(tx, { ...lease, ownerId: 'second-owner' }, failed.stateVersion, true)))
+  await run(fixture.store.write(recoverStaleIcebreakerOnBoot))
+  assert.equal((await fixture.status()).status, 'pending')
+  assert.equal(requests, 0)
+})
+
+test('only distinct successful turn origins count to five', async (context) => {
+  const fixture = await greetingFixture(context, (_request, response) => greetingSse(response))
+  const initial = await fixture.status()
+  const skipped = await fixture.api('/onboarding/icebreaker/skip', { expectedStateVersion: initial.stateVersion, claimId: null })
+  assert.equal(skipped.status, 200)
+  const run = fixture.daemon.runtime.runPromise
+  for (const n of [1, 2, 2, 3, 4]) {
+    await run(fixture.store.write((tx) => countOnboardingTurn(tx, MessageId.make(`fixture-${n}`))))
+  }
+  assert.equal((await fixture.status()).mainTurnCount, 4)
+  await run(fixture.store.write((tx) => countOnboardingTurn(tx, MessageId.make('fixture-5'))))
+  assert.equal((await fixture.status()).status, 'completed')
+})
+
+test('tool receipts are atomically deduplicated and visible on the origin page without an assistant reply', async (context) => {
+  const fixture = await greetingFixture(context, (_request, response) => greetingSse(response))
+  const run = fixture.daemon.runtime.runPromise
+  const conversation = await run(Conversation)
+  const proactive = await run(ProactiveService)
+  const { message } = await run(conversation.postMessage({
+    content: 'fixture note', clientRequestId: ClientRequestId.make('note'), expectedVersion: 0,
+  }))
+  const input = { title: 'fixture todo' }
+  const provenance = turnActionContext(message.id, 'todo_created', input)
+  const [first, second] = await Promise.all([
+    run(proactive.createTodo(input, 'fixture', provenance)), run(proactive.createTodo(input, 'fixture', provenance)),
+  ])
+  assert.equal(first.id, second.id)
+  const page = await run(conversation.messages({}))
+  assert.equal(page.actionReceipts?.length, 1)
+  assert.equal(page.actionReceipts[0]?.entityId, first.id)
+  assert.equal(page.actionReceipts[0]?.originMessageId, message.id)
+  assert.equal((await run(conversation.bootstrap({}))).actionReceipts?.[0]?.id, page.actionReceipts[0]?.id)
+  await assert.rejects(run(proactive.createTodo({ title: 'invalid origin' }, 'fixture', {
+    ...provenance, originMessageId: MessageId.make('missing'),
+  })))
+  const events = await run(fixture.store.eventsAfter(EventSeq.make(0)))
+  assert.equal(events.filter(({ type }) => type === 'action.receipt_created').length, 1)
+  const projection = await run(proactive.state())
+  assert.deepEqual(projection.todos.map(({ id }) => id), [first.id])
+})
 
 test('literal secret guards reject commands and control characters and round trip 11 cases with real Pi auth', async () => {
   for (const raw of ['', ' ', '!printf denied', '  !printf denied ', '\nkey', 'key\r', 'key\0x', 'key\t', 'key\x7f', 'key\u0085']) {
@@ -189,6 +482,19 @@ test('all loopback hosts and real Pi connectivity bypass environment proxies', a
   })
   assert.equal(result.stopReason, 'stop')
   assert.equal(guardCalls, 1)
+  await singleton.configStore.setConfig(input)
+  const onboarding = await daemon.runtime.runPromise(OnboardingService)
+  const consent = await daemon.runtime.runPromise(onboarding.status)
+  assert.ok(consent.preview.authorizedTarget)
+  await daemon.runtime.runPromise(onboarding.start({
+    expectedStateVersion: consent.stateVersion, authorizedTarget: consent.preview.authorizedTarget,
+  }, false))
+  const settled = await daemon.runtime.runPromise(onboarding.status.pipe(
+    Effect.repeat({ until: (state) => state.status !== 'icebreaker_generating', schedule: Schedule.spaced('5 millis') }),
+    Effect.timeout('5 seconds'),
+  ))
+  assert.equal(settled.status, 'icebreaker_sent')
+  assert.equal(requests.length, 3)
   assert.equal(proxied, 0)
 })
 

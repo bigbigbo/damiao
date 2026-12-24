@@ -227,6 +227,8 @@ test('a version 5 database migrates to the current schema, exporting connector c
 
   const migrated = await start(root)
   const fresh = await start(join(root, 'fresh'))
+  assert.equal(await migrated.read((db) => db.prepare('SELECT status FROM onboarding_state').pluck().get()), 'completed_legacy')
+  assert.equal(await fresh.read((db) => db.prepare('SELECT status FROM onboarding_state').pluck().get()), 'pending')
   assert.equal(await fresh.read((db) => db.pragma('user_version', { simple: true })), SCHEMA_VERSION)
   assert.deepEqual(await migrated.read(schemaOf), await fresh.read(schemaOf))
 
@@ -308,6 +310,37 @@ test('a version 5 database migrates to the current schema, exporting connector c
   const reopened = await start(root)
   assert.equal(await reopened.read((db) => db.pragma('user_version', { simple: true })), SCHEMA_VERSION)
   assert.equal((await reopened.api<Bootstrap>('/bootstrap', 200)).cursorSeq, 6)
+})
+
+test('v27 system-only history remains eligible; migration backs up under v28 and reopening is idempotent', async (context) => {
+  const { root, start } = await fixture(context)
+  const path = join(root, 'damiao.db')
+  await (await start(root)).stop()
+  const legacy = new Database(path)
+  legacy.exec(`
+    DROP TABLE turn_action_receipts;
+    DROP TABLE onboarding_state;
+    PRAGMA user_version = 27;
+    INSERT INTO events(type, entity_id, version, summary_json, created_at)
+      VALUES ('message.created', 'fixture-system', 1, '{}', '${at(1)}');
+    INSERT INTO messages(id, seq, role, content, refs_json, created_at)
+      VALUES ('fixture-system', 1, 'system', 'fixture system message', '[]', '${at(1)}');
+  `)
+  legacy.close()
+  const app = await start(root)
+  const state = await app.read((db) => db.prepare('SELECT * FROM onboarding_state').get())
+  assert.equal((state as { status: string }).status, 'pending')
+  assert.equal(await app.read((db) => db.pragma('user_version', { simple: true })), 28)
+  await app.stop()
+  const directory = join(root, 'migration-backups')
+  const backups = await readdir(directory)
+  assert.equal(backups.length, 1)
+  assert.match(backups[0]!, /^damiao-v27-before-v28-.*\.db$/)
+  const backup = new Database(join(directory, backups[0]!), { readonly: true })
+  try { assert.equal(backup.pragma('user_version', { simple: true }), 27) } finally { backup.close() }
+  const reopened = await start(root)
+  assert.deepEqual(await reopened.read((db) => db.prepare('SELECT * FROM onboarding_state').get()), state)
+  assert.deepEqual(await readdir(directory), backups)
 })
 
 test('a database with any unsupported schema version is rejected and left untouched', async (context) => {
@@ -1158,7 +1191,10 @@ test('cold overflow cannot evict visible feeds or renew expiry on replay', async
   const recent = { ...future, timestamp: '2026-12-16T00:00:00Z', content: 'recent' }
   const stale = { ...future, timestamp: '2026-12-10T00:00:00Z', content: 'stale' }
   await app.write((db) => {
-    const tx = { db, appendEvent: () => { throw new Error('unexpected event') } }
+    const tx = {
+      db, now: now.toISOString(), afterCommit: () => {}, abortIcebreakerOwner: () => {},
+      appendEvent: () => { throw new Error('unexpected event') },
+    }
     const first = ingestAmbientFragmentsInTx(tx, [future, recent, stale], 1, now,
       { sensorId: 's1', connectorId: 'c1', baseline: true })
     assert.deepEqual([first.totalFragments, first.evictedCount], [2, 1])

@@ -4,6 +4,8 @@ import {
   AssetRecord,
   AssistantSoul,
   Bootstrap,
+  IcebreakerDisclosedPayload, IcebreakerPreview, OnboardingStatus, OnboardingUpdatedSummary, type OnboardingModelPreviewQuery,
+  type SkipIcebreakerInput, type StartOrRetryIcebreakerInput,
   BrainModelUpdateResult,
   BrainModelSettings,
   AIConversationSearchResult,
@@ -19,6 +21,7 @@ import {
   Decision,
   DeleteComposioAccountResult,
   CreateIsolatedRelayProviderResult,
+  UpsertCustomProviderResult,
   LocalRuntimesProbeSnapshot,
   ProviderAuthSessionList,
   ProviderAuthSessionSnapshot,
@@ -348,11 +351,13 @@ export function createApiClient(config: ApiClientConfig) {
     logoutProviderAuth(providerId: string, confirmShared: boolean) {
       return requestJson(`/v1/system/providers/${encodeURIComponent(providerId)}/auth${confirmShared ? '?confirmShared=1' : ''}`, BrainModelUpdateResult, { method: 'DELETE' })
     },
-    createRelayProvider(input: CreateIsolatedRelayProviderInput) {
-      return requestJson('/v1/system/relay-providers', CreateIsolatedRelayProviderResult, { method: 'POST', body: input })
+    createRelayProvider(input: CreateIsolatedRelayProviderInput, previewIcebreaker = false) {
+      return requestJson(`/v1/system/relay-providers${previewIcebreaker ? '?previewIcebreaker=1' : ''}`,
+        CreateIsolatedRelayProviderResult, { method: 'POST', body: input })
     },
-    upsertCustomProvider(providerId: string, input: UpsertCustomProviderInput) {
-      return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}`, ProviderCatalogItem, { method: 'PUT', body: input })
+    upsertCustomProvider(providerId: string, input: UpsertCustomProviderInput, previewIcebreaker = false) {
+      return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}${previewIcebreaker ? '?previewIcebreaker=1' : ''}`,
+        UpsertCustomProviderResult, { method: 'PUT', body: input })
     },
     deleteCustomProvider(providerId: string) {
       return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}`, BrainModelUpdateResult, { method: 'DELETE' })
@@ -362,6 +367,26 @@ export function createApiClient(config: ApiClientConfig) {
     },
     bootstrap(query?: { limit?: number; before?: EventSeq }, signal?: AbortSignal) {
       return requestJson(`/v1/bootstrap${buildPageQuery(query)}`, Bootstrap, { signal })
+    },
+
+    onboardingStatus(signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/status', OnboardingStatus, { signal })
+    },
+    icebreakerPreview(target: OnboardingModelPreviewQuery, signal?: AbortSignal) {
+      return requestJson(`/v1/onboarding/icebreaker/preview?${new URLSearchParams(target)}`, IcebreakerPreview, { signal })
+    },
+    icebreakerRelayDisclosure(signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/icebreaker/relay-disclosure', Schema.NullOr(IcebreakerDisclosedPayload), { signal })
+    },
+    startIcebreaker(input: StartOrRetryIcebreakerInput, retry = false, signal?: AbortSignal) {
+      return requestJson(`/v1/onboarding/icebreaker/${retry ? 'retry' : 'start'}`, OnboardingUpdatedSummary,
+        { method: 'POST', body: input, signal })
+    },
+    skipIcebreaker(input: SkipIcebreakerInput, signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/icebreaker/skip', OnboardingUpdatedSummary, { method: 'POST', body: input, signal })
+    },
+    dismissOnboardingRail(signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/rail/dismiss', OnboardingUpdatedSummary, { method: 'POST', body: {}, signal })
     },
 
     getMessages(query?: MessagePageQuery, signal?: AbortSignal) {

@@ -88,11 +88,12 @@ function LocalCandidate({ candidate, onConnect }: {
   </div>
 }
 
-export function ProviderAuthPanel({ runtime, wakeup = false, addMode = false, effectiveModel = null }: {
+export function ProviderAuthPanel({ runtime, wakeup = false, addMode = false, effectiveModel = null, wakeAfterConnection }: {
   readonly runtime: ProviderAuthRuntime
   readonly wakeup?: boolean
   readonly addMode?: boolean
   readonly effectiveModel?: EffectiveBrainModel | null
+  readonly wakeAfterConnection?: import('../queries/onboarding.js').WakeAfterConnection | undefined
 }) {
   const panel = useProviderPanel(runtime)
   const { state, view, navigate, dispatch } = panel
@@ -145,13 +146,15 @@ export function ProviderAuthPanel({ runtime, wakeup = false, addMode = false, ef
       </Button> : null}
       {session.status === 'succeeded' || session.status === 'synced_with_warning' ?
         <ProviderModelPicker key={session.sessionId} runtime={runtime} preferred={session.providerId}
-          initialModel={session.autoSelectedModel?.modelId} wakeup={onboarding} connected /> : null}
+          initialModel={session.autoSelectedModel?.modelId} wakeup={onboarding} connected wakeAfterConnection={onboarding ? wakeAfterConnection : undefined} /> : null}
     </> : <p role="status">该授权会话已不可用，请返回后重新发起。</p> : null}
-    {view.type === 'models' ? <ProviderModelPicker key={view.providerId} runtime={runtime} preferred={view.providerId} wakeup={onboarding} /> : null}
+    {view.type === 'models' ? <ProviderModelPicker key={view.providerId} runtime={runtime} preferred={view.providerId} wakeup={onboarding}
+      wakeAfterConnection={onboarding ? wakeAfterConnection : undefined} /> : null}
     {endpointOpen ? (
       endpointInline
         ? <ProviderEndpointForm key={view.type} kind={view.type} runtime={runtime} initial={local}
-          wakeup={onboarding} effectiveModel={effectiveModel} onClose={home} onSaved={onSaved} />
+          wakeup={onboarding} effectiveModel={effectiveModel} onClose={home} onSaved={onSaved}
+          wakeAfterConnection={onboarding ? wakeAfterConnection : undefined} />
         : <CustomProviderDialog kind={view.type} runtime={runtime} editing={view.type === 'custom' ? view.provider : undefined}
           effectiveModel={effectiveModel} onClose={home} onSaved={onSaved} />
     ) : null}
@@ -162,7 +165,7 @@ export function ProviderAuthPanel({ runtime, wakeup = false, addMode = false, ef
           {item.providerId} · {item.method === 'oauth' ? 'OAuth' : 'API Key'}
         </Button>)}
       </div> : null}
-      {pendingChoice ? <ProviderModelPicker runtime={runtime} wakeup /> : null}
+      {pendingChoice ? <ProviderModelPicker runtime={runtime} wakeup wakeAfterConnection={wakeAfterConnection} /> : null}
       {showDiscovery ? <>
         {probes.data?.candidates.length ? <div className="space-y-2">
           <h3 className="font-semibold">桌边发现的本机服务</h3>

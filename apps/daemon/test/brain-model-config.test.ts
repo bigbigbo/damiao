@@ -169,9 +169,11 @@ test('GET /v1/system/brain-model lists models with the saved and effective choic
     effectiveBrainModel: configured,
   })
   const events = await runtime.runPromise(SqliteStore.use((store) => store.eventsAfter(cursor)))
-  assert.deepEqual(events.map(({ type, entityId, summary }) => ({ type, entityId, summary })), [
-    { type: 'brain.model_updated', entityId: 'brain-model', summary: saved },
+  assert.deepEqual(events.map(({ type, entityId }) => [type, entityId]), [
+    ['brain.model_updated', 'brain-model'], ['onboarding.updated', 'onboarding'],
   ])
+  assert.deepEqual(events[0]?.summary, saved)
+  assert.equal((events[1]?.summary as Bootstrap['onboarding'])?.railSteps.brainConnected, true)
   const current = await request<BrainModelSettings>('/system/brain-model', 200)
   assert.deepEqual([current.brainConfig, current.effectiveBrainModel], [saved.brainConfig, configured])
   assert.deepEqual((await request<Bootstrap>('/bootstrap', 200)).effectiveBrainModel, configured)

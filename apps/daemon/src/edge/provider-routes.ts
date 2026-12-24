@@ -8,6 +8,7 @@ import type { BrainModelUpdates } from '../contexts/brain/brain-model-updates.js
 import { InferenceError } from '../contexts/brain/domain.js'
 import type { LocalRuntimesProbe } from '../contexts/brain/local-runtimes-probe.js'
 import { customAuthMode, type ModelsJsonStore } from '../contexts/brain/models-json-store.js'
+import type { OnboardingService } from '../contexts/brain/onboarding-service.js'
 import type { PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
 import type { ProviderAuthSessions } from '../contexts/brain/provider-auth-sessions.js'
 import { makeProviderCatalog } from '../contexts/brain/provider-catalog.js'
@@ -39,8 +40,13 @@ export function mountProviderRoutes(
   run: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>,
   models: PiModelRuntime['Service'],
   { sessions, files, updates, localRuntimes }: ProviderRoutes,
+  onboarding?: OnboardingService['Service'],
 ) {
   const catalog = makeProviderCatalog(models, files)
+  const savedPreview = (target: { provider: string; modelId: string }, matches: () => boolean) => Effect.gen(function* () {
+    const preview = onboarding ? yield* onboarding.previewFor(target) : undefined
+    if (preview?.fetchBindable && (yield* check(matches).pipe(Effect.orElseSucceed(() => false)))) return preview
+  })
   app.get('/system/providers', async (context) => {
     context.header('Cache-Control', 'no-store')
     return context.json(await run(Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -99,11 +105,14 @@ export function mountProviderRoutes(
   app.post('/system/relay-providers', async (context) => {
     const input = await run(privateBody(jsonBody(context, CreateIsolatedRelayProviderInput, true)))
     const result = await run(sessions.exclusive(Effect.gen(function* () {
-      const target = yield* io(() => files.createRelay(input, sessions.assertInactive))
+      const { matchesSavedConfig, ...target } = yield* io(() => files.createRelay(input, sessions.assertInactive))
       const brain = yield* (input.selectAsActiveBrain ? updates.select(target) : updates.publish)
       const now = yield* Clock.currentTimeMillis
+      const icebreakerPreview = input.selectAsActiveBrain && context.req.query('previewIcebreaker') === '1'
+        ? yield* savedPreview(target, matchesSavedConfig) : undefined
       return { providerId: target.provider, modelId: target.modelId, ...brain,
-        provider: yield* io(() => catalog.provider(target.provider, now)) }
+        provider: yield* io(() => catalog.provider(target.provider, now)),
+        ...(icebreakerPreview && { icebreakerPreview }) }
     }).pipe(Effect.uninterruptible)))
     return context.json(result, 201)
   })
@@ -112,10 +121,13 @@ export function mountProviderRoutes(
     const input = await run(privateBody(jsonBody(context, UpsertCustomProviderInput, true)))
     return context.json(await run(sessions.exclusive(Effect.gen(function* () {
       yield* check(() => sessions.assertInactive(id))
-      yield* io(() => files.upsert(id, input))
+      const matches = yield* io(() => files.upsert(id, input))
       yield* updates.publish
       const now = yield* Clock.currentTimeMillis
-      return yield* io(() => catalog.provider(id, now))
+      const entry = yield* io(() => catalog.provider(id, now))
+      const icebreakerPreview = context.req.query('previewIcebreaker') === '1'
+        ? yield* savedPreview({ provider: id, modelId: input.models[0]!.id }, matches) : undefined
+      return { ...entry, ...(icebreakerPreview && { icebreakerPreview }) }
     }).pipe(Effect.uninterruptible))))
   })
   app.delete('/system/custom-providers/:providerId', async (context) => {

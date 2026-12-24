@@ -25,6 +25,9 @@ import {
 } from '../queries/hooks.js'
 import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import { mergeReadReceiptRecords } from '../queries/sync.js'
+import { useOnboarding } from '../queries/onboarding.js'
+import { actionReceiptHosts } from '../tea/onboarding.js'
+import { ActionReceiptBar } from './OnboardingCards.js'
 import type { ApiClient } from '../services/api.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
@@ -106,6 +109,7 @@ export function ThreadPanel({
   const fetchingOlder = browsingHistory ? history.isFetchingPreviousPage : threadQuery.isFetchingNextPage
   const threadAssets = useChatAssets(api, Boolean(onOpenAsset), threadId)
   const globalReadReceiptsQuery = useReadReceipts()
+  const onboarding = useOnboarding()
   const replyMutation = useReplyThread(api, threadId)
   const session = useResolvedComposerSession(composerSession, threadId)
   const mergedReadReceipts = mergeReadReceiptRecords(
@@ -158,6 +162,9 @@ export function ThreadPanel({
 
   const hasContent = messages.length > 0 || threadDecisions.length > 0
   const assetsByReply = mapAssetsToReplies(messages, threadAssets)
+  const receiptsByHost = actionReceiptHosts(messages, threadDecisions, [
+    ...Object.values(onboarding.actionReceipts), ...(browsingHistory ? history : threadQuery).actionReceipts,
+  ].filter((receipt) => receipt.threadId === threadId))
 
   return (
     <section
@@ -201,8 +208,7 @@ export function ThreadPanel({
           {messages.map((message) => {
             const id = extractMessageMeta(message, decisionById).linkedDecisionId
             const failure = brainFailures?.[message.id]
-            return <MessageItem
-              key={message.id}
+            return <div key={message.id}><MessageItem
               message={message}
               assistantName={assistantName}
               readReceipt={mergedReadReceipts[message.id]}
@@ -220,7 +226,7 @@ export function ThreadPanel({
               onOpenThreadById={onOpenThread}
               onReply={showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
               onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
-            />
+            /><ActionReceiptBar receipts={receiptsByHost.get(message.id)} /></div>
           })}
 
           {showLiveActivity && (streamingDrafts.length > 0 ? (
@@ -242,12 +248,11 @@ export function ThreadPanel({
           ) : null)}
 
           {threadDecisions.filter((decision) => !hasProposalCard(decision)).map((decision) => (
-            <DecisionCard
-              key={decision.id}
+            <div key={decision.id}><DecisionCard
               decision={decision}
               onAnswer={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
-            />
+            /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} /></div>
           ))}
 
           <div ref={bottomRef} />

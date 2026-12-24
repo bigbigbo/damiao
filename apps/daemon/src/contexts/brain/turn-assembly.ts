@@ -139,7 +139,8 @@ export function makeTurnAssembler({
         threadId: message.threadId, messageId: review ? null : message.id,
       }, { canCurate: !review }))
       if (proactive && isMain && message.role === 'user') {
-        tools.push(...proactiveTools(proactive, review ? `review:${review.runId}` : `message:${message.id}`, isAccepting, Boolean(review))
+        tools.push(...proactiveTools(proactive, review ? `review:${review.runId}` : `message:${message.id}`,
+          isAccepting, Boolean(review), review ? undefined : message.id)
           .map((item) => item.name !== 'focus' ? item : {
             ...item,
             async execute(input: unknown, signal?: AbortSignal) {

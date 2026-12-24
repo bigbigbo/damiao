@@ -61,6 +61,7 @@ export const queryKeys = {
   conversationSearch: ['conversationSearch'] as const,
   decisions: ['decisions'] as const,
   streaming: ['streaming'] as const,
+  onboarding: ['onboarding'] as const,
   miniAppUi: (appId: string) => ['miniAppUi', appId] as const,
   miniAppUpdates: ['miniAppUpdates'] as const,
   readReceipts: ['readReceipts'] as const,

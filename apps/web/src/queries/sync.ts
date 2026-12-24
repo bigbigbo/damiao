@@ -26,6 +26,10 @@ import {
 } from '../services/payloads.js'
 import type { BrainDeltaFrame } from '../services/sse.js'
 import {
+  applyActionReceiptEvent, applyActionReceipts, applyIcebreakerDelta, applyOnboardingEvent, applyOnboardingSummary,
+  promoteIcebreaker, resetOnboarding, workspaceGeneration,
+} from './onboarding.js'
+import {
   queryKeys,
   type MiniAppUpdateNotice,
   type StreamingDraft,
@@ -187,6 +191,7 @@ export function applyBootstrapSnapshot(
   snapshot: Bootstrap,
   activeThreadId: ThreadId | null = null,
 ): void {
+  resetOnboarding(queryClient, snapshot)
   const meta: WorkspaceMetaSnapshot = {
     cursorSeq: snapshot.cursorSeq,
     lastSeen: snapshot.lastSeen,
@@ -198,7 +203,8 @@ export function applyBootstrapSnapshot(
 
   queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, meta)
   queryClient.setQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(queryKeys.timeline, {
-    pages: [{ messages: snapshot.messages, nextBefore: snapshot.nextBefore }],
+    pages: [{ messages: snapshot.messages, nextBefore: snapshot.nextBefore,
+      ...(snapshot.actionReceipts && { actionReceipts: snapshot.actionReceipts }) }],
     pageParams: [undefined],
   })
   queryClient.setQueryData<ReadonlyArray<Decision>>(queryKeys.decisions, snapshot.pendingDecisions)
@@ -239,6 +245,7 @@ export function appendMainMessage(queryClient: QueryClient, message: Message): v
 }
 
 export function mergeLatestTimelinePage(queryClient: QueryClient, page: MessagePage): void {
+  applyActionReceipts(queryClient, page.actionReceipts)
   upsertReadReceipts(queryClient, extractReplyReadReceipts(page.messages, queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions)))
   queryClient.setQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(
     queryKeys.timeline,
@@ -280,6 +287,7 @@ export function mergeLatestThreadPage(
   threadId: ThreadId,
   page: ThreadPage,
 ): void {
+  applyActionReceipts(queryClient, page.actionReceipts)
   const derivedReceipts = extractReplyReadReceipts(page.messages, queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions))
   upsertReadReceipts(queryClient, [...derivedReceipts, ...(page.readReceipts ?? [])])
   queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(
@@ -320,8 +328,15 @@ export async function refreshWorkspaceMeta(
   api: ApiClient,
   signal?: AbortSignal,
 ): Promise<void> {
+  const generation = workspaceGeneration(queryClient)
   try {
     const snapshot = await Effect.runPromise(api.bootstrap({ limit: 1 }, signal))
+    if (signal?.aborted || generation !== workspaceGeneration(queryClient)) return
+    if (snapshot.onboarding) {
+      applyOnboardingSummary(queryClient, snapshot.onboarding, 'snapshot')
+      void promoteIcebreaker(queryClient, api, (page) => mergeLatestTimelinePage(queryClient, page), signal)
+    }
+    applyActionReceipts(queryClient, snapshot.actionReceipts)
     const previous = queryClient.getQueryData<WorkspaceMetaSnapshot>(queryKeys.meta)
     const activity = snapshot.activeBrainMessages
     if (activity && (!previous || previous.cursorSeq <= snapshot.cursorSeq)) {
@@ -353,6 +368,10 @@ export function applyBrainDelta(
   queryClient: QueryClient,
   delta: BrainDeltaFrame,
 ): void {
+  if (delta.purpose === 'onboarding_icebreaker') {
+    applyIcebreakerDelta(queryClient, delta)
+    return
+  }
   if (!hasDeltaPayload(delta)) return
   const updatedAt = new Date(Effect.runSync(Clock.currentTimeMillis)).toISOString()
   queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev = {}) =>
@@ -376,12 +395,22 @@ export async function applySseEvent(
   event: AgentEvent,
   activeThreadId: ThreadId | null = null,
 ): Promise<void> {
+  const generation = workspaceGeneration(queryClient)
   if (shouldInvalidateLiveActivity(event.type)) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
   }
   const summary = parseEventSummary(event)
   const completedMessageId = completedSource(event, summary)
   queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectEventMeta(prev, event, summary))
+  if (event.type === 'onboarding.updated') {
+    applyOnboardingEvent(queryClient, event)
+    await promoteIcebreaker(queryClient, api, (page) => mergeLatestTimelinePage(queryClient, page))
+    return
+  }
+  if (event.type === 'action.receipt_created') {
+    applyActionReceiptEvent(queryClient, event)
+    return
+  }
 
   if (completedMessageId) {
     queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, (prev) =>
@@ -431,13 +460,15 @@ export async function applySseEvent(
     applyBrainModelUpdate(queryClient, parsed)
     void queryClient.invalidateQueries({ queryKey: queryKeys.brainModelSettings })
     void queryClient.invalidateQueries({ queryKey: queryKeys.providers })
-    if (!parsed.effectiveBrainModel) {
+    if (queryClient.getQueryData(queryKeys.onboarding) || !parsed.effectiveBrainModel) {
       await refreshWorkspaceMeta(queryClient, api)
     }
     return
   }
 
   if (event.type === 'message.created') {
+    if (event.summary && typeof event.summary === 'object' && 'purpose' in event.summary
+      && event.summary.purpose === 'onboarding_icebreaker') return
     // A reply is the first moment an artifact written during that turn can be shown to the user.
     if (summary.role === 'assistant') {
       void queryClient.invalidateQueries({ queryKey: queryKeys.assets })
@@ -449,9 +480,9 @@ export async function applySseEvent(
       if (!hasMessageInCache(timeline, event.entityId)) {
         try {
           const latestPage = await Effect.runPromise(api.getMessages({ limit: 50 }))
-          mergeLatestTimelinePage(queryClient, latestPage)
+          if (generation === workspaceGeneration(queryClient)) mergeLatestTimelinePage(queryClient, latestPage)
         } catch {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.timeline })
+          if (generation === workspaceGeneration(queryClient)) void queryClient.invalidateQueries({ queryKey: queryKeys.timeline })
         }
       }
     } else {
@@ -488,9 +519,9 @@ export async function applySseEvent(
       if (shouldFetch) {
         try {
           const latestThreadPage = await Effect.runPromise(api.getThread(threadId, { limit: 50 }))
-          mergeLatestThreadPage(queryClient, threadId, latestThreadPage)
+          if (generation === workspaceGeneration(queryClient)) mergeLatestThreadPage(queryClient, threadId, latestThreadPage)
         } catch {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.thread(threadId) })
+          if (generation === workspaceGeneration(queryClient)) void queryClient.invalidateQueries({ queryKey: queryKeys.thread(threadId) })
         }
       }
     }

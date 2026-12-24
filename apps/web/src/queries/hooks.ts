@@ -448,7 +448,7 @@ export function useTimelineMessages(api: ApiClient, enabled: boolean) {
   })
 
   const messages = query.data ? flattenTimelinePages(query.data.pages) : []
-  return { ...query, messages }
+  return { ...query, messages, actionReceipts: query.data?.pages.flatMap((page) => page.actionReceipts ?? []) ?? [] }
 }
 
 export function useConversationHistory(api: ApiClient, threadId: ThreadId | null, aroundSeq?: EventSeq) {
@@ -497,8 +497,8 @@ export function useThreadMessages(api: ApiClient, threadId: ThreadId | null) {
     staleTime: Infinity,
   })
 
-  const { messages, readReceipts } = useMemo(() => selectConversationPages(query.data?.pages, undefined, true), [query.data])
-  return { ...query, thread: query.data?.pages[0]?.thread ?? null, messages, readReceipts }
+  const { messages, readReceipts, actionReceipts } = useMemo(() => selectConversationPages(query.data?.pages, undefined, true), [query.data])
+  return { ...query, thread: query.data?.pages[0]?.thread ?? null, messages, readReceipts, actionReceipts }
 }
 
 export function useReadReceipts() {
