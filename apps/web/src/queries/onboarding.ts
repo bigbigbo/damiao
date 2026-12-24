@@ -1,7 +1,7 @@
 import {
   ActionReceiptView, OnboardingUpdatedSummary, type ActionReceiptView as Receipt, type AgentEvent,
   type AuthorizedIcebreakerTarget, type Bootstrap, type BrainDeltaFrame, type EventSeq,
-  type MessagePage, type OnboardingBootstrapSummary, type OnboardingModelPreviewQuery,
+  type DeclinableCapability, type MessagePage, type OnboardingBootstrapSummary, type OnboardingModelPreviewQuery,
 } from '@damiao/contracts'
 import { useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 import { Effect, Schema } from 'effect'
@@ -20,6 +20,11 @@ const read = (client: QueryClient) => client.getQueryData<OnboardingState>(query
 const write = (client: QueryClient, reduce: (state: OnboardingState) => OnboardingState) =>
   client.setQueryData<OnboardingState>(queryKeys.onboarding, (current) => reduce(current ?? empty))
 export const workspaceGeneration = (client: QueryClient) => read(client).workspaceGeneration
+
+export function suspendCapabilitySuggestions(client: QueryClient) {
+  write(client, (state) => state.summary?.capabilitySuggestionsEnabled
+    ? { ...state, summary: { ...state.summary, capabilitySuggestionsEnabled: false } } : state)
+}
 
 export function resetOnboarding(client: QueryClient, snapshot?: Bootstrap) {
   const state = emptyOnboarding(workspaceGeneration(client) + 1, snapshot?.cursorSeq)
@@ -101,6 +106,11 @@ export function useOnboarding() {
 export function useOnboardingActions(api: ApiClient) {
   const client = useQueryClient()
   return {
+    async decline(capability: DeclinableCapability, generation: number) {
+      if (generation !== workspaceGeneration(client)) return
+      const next = await Effect.runPromise(api.declineCapability({ capability }))
+      if (generation === workspaceGeneration(client)) applyOnboardingSummary(client, next, 'response')
+    },
     async execute(action: 'start' | 'retry' | 'skip' | 'dismiss', rendered = read(client)) {
       const { summary, workspaceGeneration: generation } = rendered
       if (generation !== workspaceGeneration(client)) return

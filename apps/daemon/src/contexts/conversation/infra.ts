@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { countOnboardingTurn, onboardingSummary, readOnboardingState, skipIcebreaker } from '../brain/onboarding-store.js'
+import { canPersistCapabilitySuggestion } from '../brain/capability-suggestions.js'
 import { pageActionReceipts } from './action-receipts.js'
 import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, isQuoteCandidate, quoteExcerpt, threadListLimit,
   type AdvanceLastSeen, type AgentEvent, type AnswerDecision, type Bootstrap, type BriefingCategory, type BriefingItem,
-  type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
+  type CapabilitySuggestionRef, type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
   type JsonValue, type LastSeen, type Message, type MessagePage, type MessageReadReceipt, type PageQuery, type Thread, type ThreadStatus,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
@@ -454,11 +455,13 @@ function brainContext(db: Connection, id: MessageId): TurnContext {
   }
 }
 
-function brainReply(tx: WriteTransaction, source: Message, reply: BrainTurn) {
+function brainReply(tx: WriteTransaction, source: Message, reply: BrainTurn, candidate?: CapabilitySuggestionRef) {
   const thread = source.threadId === null ? null : getThread(tx.db, source.threadId)
+  const refs = reply.refs.filter((ref) => !(ref && typeof ref === 'object' && 'kind' in ref && ref.kind === 'capability_suggestion'))
+  if (!thread && source.role === 'user' && candidate && canPersistCapabilitySuggestion(tx.db, candidate)) refs.push(candidate)
   return persistMessage(tx, {
     role: 'assistant',
-    content: reply.content, refs: [...reply.refs, { kind: 'reply_to', messageId: source.id }],
+    content: reply.content, refs: [...refs, { kind: 'reply_to', messageId: source.id }],
   }, thread, { replyTo: source.id }).message
 }
 
@@ -549,7 +552,7 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
     saveBrainReply(source, reply, options) {
       const clientRequestId = ClientRequestId.make(`brain:${source.id}`)
       return store.command('brain.reply', { clientRequestId, expectedVersion: 0 }, (tx) => {
-        const message = brainReply(tx, source, reply)
+        const message = brainReply(tx, source, reply, options?.capabilitySuggestion)
         if (source.threadId === null && source.role === 'user' && options?.countOnboardingTurn) countOnboardingTurn(tx, source.id)
         return message.id
       })

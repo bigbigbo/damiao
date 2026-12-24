@@ -6,6 +6,7 @@ import { Schema } from 'effect'
 import fc from 'fast-check'
 import {
   agentPatrolSystemPrompt, agentPatrolUserPrompt, brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt,
+  capabilityGapHintPrompt,
   herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt,
   orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt, proactiveBriefingPrompt,
   proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
@@ -17,6 +18,10 @@ const fixtures = {
   'brain.persona': { name: 'Fixture Assistant', personality: 'Speak plainly.', instructions: 'Fixture instructions.' },
   'brain.user-turn': { content: 'Current fixture', quotedMessage: { role: 'assistant', content: 'Earlier fixture' } },
   'brain.pacing-nudge': { completedToolCalls: 10 },
+  'brain.capability-gap-hint': {
+    enabledConnectorsCount: 0, enabledSensorsCount: 0, herdrState: 'ready', discoveredSkillsCount: 3,
+    declinedCapabilities: ['connectors'],
+  },
   'brain.standing-context': {
     directory: '/tmp/example-state', sections: [{ label: 'USER.md', text: 'Example preference.', truncated: true }],
     proactiveIndex: '{"todos":[]}', warnings: [{ file: 'USER.md', size: 1025, limit: 1024, bytes: false }],
@@ -72,6 +77,22 @@ const fixtures = {
 function renderFixture(prompt: RegisteredPrompt, input: unknown = fixtures[prompt.id]): string {
   return (prompt.render as (input: unknown) => string)(input)
 }
+
+test('capability guidance suggests only live, non-declined gaps without vendor names', () => {
+  const input = fixtures['brain.capability-gap-hint']
+  const text = capabilityGapHintPrompt.render(input)
+  assert.match(text, /未就绪类别：sensors。已拒绝类别：connectors。/u)
+  assert.match(text, /严禁.*提及或建议配置/u)
+  assert.match(text, /寒暄.*不要重复.*每回合最多一次/u)
+  assert.equal(capabilityGapHintPrompt.render({ ...input, enabledSensorsCount: 1 }), '')
+  assert.equal(capabilityGapHintPrompt.render({ ...input, declinedCapabilities: ['connectors', 'sensors'] }), '')
+  assert.equal(capabilityGapHintPrompt.render({ ...input, declinedCapabilities: [], enabledConnectorsCount: 1, enabledSensorsCount: 1 }), '')
+  assert.throws(() => capabilityGapHintPrompt.render({ ...input, enabledConnectorsCount: -1 }), Schema.isSchemaError)
+  const source = readFileSync(new URL('../src/capability-gap.ts', import.meta.url), 'utf8')
+  for (const value of [text, source]) {
+    assert.doesNotMatch(value, /\b(?:github|gitlab|jira|slack|gmail|outlook|qq|discord|notion|composio|linear)\b/iu)
+  }
+})
 
 for (const prompt of PROMPT_REGISTRY) {
   test(`${prompt.id} validates input and renders deterministically`, () => {

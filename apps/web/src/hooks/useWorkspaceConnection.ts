@@ -6,7 +6,7 @@ import { Effect } from 'effect'
 import { useCallback, useMemo, useRef } from 'react'
 import { connectionMachine, type ConnectionMachineInput } from '../machines/connectionMachine.js'
 import { queryKeys } from '../queries/keys.js'
-import { promoteIcebreaker, resetOnboarding } from '../queries/onboarding.js'
+import { promoteIcebreaker, resetOnboarding, suspendCapabilitySuggestions } from '../queries/onboarding.js'
 import { applyBootstrapSnapshot, applyBrainDelta, applySseEvent, getCachedThread, mergeLatestTimelinePage, refreshWorkspaceMeta } from '../queries/sync.js'
 import { getWorkspaceCanvas } from '../router.js'
 import { createApiClient } from '../services/api.js'
@@ -50,6 +50,7 @@ export function useWorkspaceConnection(
       return Effect.runPromise(api.streamEvents({
         after, signal, onEvent, onDelta,
         onOpen: () => {
+          if (attempt > 1) suspendCapabilitySuggestions(queryClient)
           onOpen()
           if (attempt > 1) {
             void refreshWorkspaceMeta(queryClient, api, signal)

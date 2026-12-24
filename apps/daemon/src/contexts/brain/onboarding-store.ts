@@ -1,5 +1,5 @@
 import {
-  ConflictError, type EventSeq, type IcebreakerErrorCode, type InlineWidgetRef, type MessageId,
+  ConflictError, type DeclinableCapability, type EventSeq, type IcebreakerErrorCode, type InlineWidgetRef, type MessageId,
   type OnboardingUpdatedSummary, type SkipIcebreakerInput,
 } from '@damiao/contracts'
 import { Effect } from 'effect'
@@ -44,6 +44,16 @@ export function readOnboardingState(db: Connection) {
     LEFT JOIN messages m ON m.id = s.icebreaker_message_id WHERE s.id = 1`).get()!
 }
 
+function decodeDeclinedCapabilities(json: string): readonly DeclinableCapability[] {
+  return JSON.parse(json)
+}
+
+export function readDeclinedCapabilities(db: Connection) {
+  return decodeDeclinedCapabilities(db.prepare<[], State['declined_capabilities_json']>(
+    'SELECT declined_capabilities_json FROM onboarding_state WHERE id = 1',
+  ).pluck().get()!)
+}
+
 export function onboardingSummary(state: State): OnboardingUpdatedSummary {
   return {
     status: state.status, stateVersion: state.state_version, claimId: state.icebreaker_claim_id,
@@ -56,7 +66,7 @@ export function onboardingSummary(state: State): OnboardingUpdatedSummary {
       personaConfigured: Boolean(state.persona_configured), orchestrationConfigured: Boolean(state.orchestration_configured),
       railDismissed: Boolean(state.rail_dismissed),
     },
-    mainTurnCount: state.main_turn_count, declinedCapabilities: JSON.parse(state.declined_capabilities_json),
+    mainTurnCount: state.main_turn_count, declinedCapabilities: decodeDeclinedCapabilities(state.declined_capabilities_json),
   }
 }
 
@@ -66,6 +76,15 @@ function publish(tx: WriteTransaction) {
   return summary
 }
 
+export function declineCapability(tx: WriteTransaction, capability: DeclinableCapability) {
+  const state = readOnboardingState(tx.db)
+  const declined = decodeDeclinedCapabilities(state.declined_capabilities_json)
+  if (declined.includes(capability)) return onboardingSummary(state)
+  const next = [...new Set([...declined, capability])].sort()
+  tx.db.prepare(`UPDATE onboarding_state SET declined_capabilities_json = ?,
+    state_version = state_version + 1, updated_at = ? WHERE id = 1`).run(JSON.stringify(next), tx.now)
+  return publish(tx)
+}
 const mainEmpty = `NOT EXISTS (SELECT 1 FROM messages WHERE thread_id IS NULL AND role IN ('user', 'assistant'))`
 const ownsLease = `id = 1 AND status = 'icebreaker_generating' AND icebreaker_claim_id = ?
   AND icebreaker_owner_id = ? AND icebreaker_model_version = ?`

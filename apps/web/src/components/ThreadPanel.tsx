@@ -9,7 +9,7 @@ import {
   type ThreadId,
 } from '@damiao/contracts'
 import { Archive, ChevronUp } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
@@ -63,6 +63,7 @@ export interface ThreadPanelProps {
   readonly isStoppingBrain?: boolean
   readonly onStopBrain?: () => void
   readonly onOpenThread: (threadId: ThreadId) => void
+  readonly returnToMainLink?: ReactNode
   readonly onOpenAsset?: (assetId: string) => void
   readonly bookmarks?: MessageItemProps['bookmarks']
   readonly composerSession?: ComposerSession
@@ -95,6 +96,7 @@ export function ThreadPanel({
   isStoppingBrain = false,
   onStopBrain,
   onOpenThread,
+  returnToMainLink,
   onOpenAsset,
   bookmarks,
   composerSession,
@@ -201,9 +203,10 @@ export function ThreadPanel({
 
           {!browsingHistory && !hasContent && !threadQuery.isLoading ? (
             <div className="py-8 text-center text-xs text-[var(--damiao-text-muted)]">
-              {isArchived
+              <p>{isArchived
                 ? '该归档旁聊暂无历史消息。'
-                : '独立旁聊已就绪，此处的讨论与主对话严格隔离，写下第一句即可开始。'}
+                : '独立旁聊已就绪，此处的讨论与主对话严格隔离，写下第一句即可开始。'}</p>
+              {!isArchived ? returnToMainLink : null}
             </div>
           ) : null}
 

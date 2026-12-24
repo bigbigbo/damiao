@@ -1,15 +1,17 @@
 import { Dialog } from '@base-ui/react/dialog'
 import {
   defaultAssistantName,
+  type CapabilitySuggestionRef,
   type ClientRequestId,
   type ConversationSearchHit,
   type Decision,
   type JsonValue,
+  type MessageId,
   type ThreadId,
   type Thread,
 } from '@damiao/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { useRouter, useRouterState } from '@tanstack/react-router'
+import { Link, useRouter, useRouterState } from '@tanstack/react-router'
 import { useActor } from '@xstate/react'
 import { Effect } from 'effect'
 import { X } from 'lucide-react'
@@ -33,7 +35,7 @@ import type { ComposerSubmission } from './components/Composer.js'
 import { useDisposeOnUnmount } from './hooks/useDisposeOnUnmount.js'
 import { useProactivePresence } from './hooks/useProactivePresence.js'
 import { useWorkspaceConnection } from './hooks/useWorkspaceConnection.js'
-import { createComposerSessions } from './machines/composerSessions.js'
+import { createComposerSessions, prefillEmptyComposer } from './machines/composerSessions.js'
 import { workspaceMachine } from './machines/workspaceMachine.js'
 import { useOnboarding, useOnboardingActions } from './queries/onboarding.js'
 import {
@@ -76,6 +78,7 @@ import { formatApiError } from './services/errors.js'
 import { createClientRequestId } from './services/api.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
 import type { ReceiptNavigation } from './tea/onboarding.js'
+import { selectSettingsNavigation, type SettingsNavigation } from './tea/settingsNavigation.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
   selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
@@ -93,7 +96,7 @@ export function App() {
     layoutState, activeThreadId, aroundSeq, activeMiniAppId, isMiniAppSplit, previewAssetId,
     showFocusView, showSchedulesView, showLibraryView, showMainColumn, showThreadCanvas,
   } = route
-  const openMain = useCallback(() => void router.navigate({ to: '/' }), [router])
+  const openMain = useCallback(() => void router.navigate({ to: '/', search: {} }), [router])
   const openSchedules = useCallback(() => void router.navigate({ to: '/schedules' }), [router])
   const openThread = useCallback((threadId: ThreadId) => {
     void router.navigate({ to: '/threads/$threadId', params: { threadId } })
@@ -404,6 +407,20 @@ export function App() {
   }
 
   const showMiniApp = activeMiniAppId !== null
+  const openMainWithPrompt = (prompt: string) => {
+    prefillEmptyComposer(composerSessions.get('main'), prompt)
+    openMain()
+  }
+  const openSettings = (navigation: SettingsNavigation) =>
+    workspaceSend({ type: 'OPEN_SETTINGS', ...selectSettingsNavigation(navigation) })
+  const hideSuggestion = (messageId: MessageId) => workspaceSend({ type: 'HIDE_CAPABILITY_SUGGESTION', messageId })
+  const openSuggestionSettings = (id: MessageId, suggestion: CapabilitySuggestionRef) => {
+    hideSuggestion(id)
+    openSettings({
+      type: 'capabilitySuggestion', tab: suggestion.targetTab,
+      ...(suggestion.focusConnectorId !== undefined ? { focusConnectorId: suggestion.focusConnectorId } : {}),
+    })
+  }
   const closeMobileSidebar = () => workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
   const selectFocus = () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) }
   const selectSchedules = () => { closeMobileSidebar(); openSchedules() }
@@ -452,6 +469,10 @@ export function App() {
       brainModels={brainModels}
       onOpenModelSettings={openModelSettings}
       onboarding={onboarding}
+      capabilitySuggestions={context.connected ? {
+        hidden: workspaceSnapshot.context.hiddenCapabilitySuggestions, onSkip: hideSuggestion, onSettings: openSuggestionSettings,
+        onDecline: (category) => onboardingActions.decline(category, onboarding.workspaceGeneration),
+      } : undefined}
       actionReceipts={[...Object.values(onboarding.actionReceipts), ...(viewingMainHistory ? mainHistory : timelineQuery).actionReceipts]
         .filter((receipt) => receipt.threadId === null)}
       onViewActionReceipt={viewActionReceipt}
@@ -573,11 +594,14 @@ export function App() {
               brief={brief}
               onOpenThread={openThread}
               onOpenMiniApp={openMiniApp}
+              onStartTodo={() => openMainWithPrompt('帮我记下一件正在跟的事：')}
+              onOpenSensorSettings={() => openSettings({ type: 'tabSelected', tab: 'sensors' })}
             />
           ) : null}
 
           {showSchedulesView ? (
-            <SchedulesView api={api} queriesEnabled={queriesEnabled} schedules={schedules} />
+            <SchedulesView api={api} queriesEnabled={queriesEnabled} schedules={schedules}
+              onStartReminder={() => openMainWithPrompt('请提醒我：')} />
           ) : null}
 
           {showLibraryView ? (
@@ -587,6 +611,7 @@ export function App() {
               selectedAssetId={previewAssetId}
               onSelectAsset={openAsset}
               onOpenThread={openThread}
+              onStartArtifact={() => openMainWithPrompt('请帮我生成一份可保存到资料库的产出，主题是：')}
             />
           ) : null}
 
@@ -631,6 +656,9 @@ export function App() {
               threadId={activeThread.id}
               listedThread={activeThread}
               onReopenThread={reopenThreadMutation.mutateAsync}
+              returnToMainLink={<Link to="/" search={{}} className="mt-2 inline-block text-[var(--damiao-text-secondary)] underline underline-offset-4">
+                返回主对话
+              </Link>}
               aroundSeq={aroundSeq}
               jumpVersion={searchJumpVersion}
               onExitHistory={() => {
@@ -704,6 +732,7 @@ export function App() {
         open={workspaceSnapshot.matches({ overlay: 'settingsModal' })}
         assistantName={assistantName}
         activeTab={workspaceSnapshot.context.settingsTab}
+        focusConnectorId={workspaceSnapshot.context.settingsConnectorFocus}
         api={api}
         connectionState={connectionState}
         cursorSeq={context.cursorSeq}
@@ -716,12 +745,13 @@ export function App() {
         onOpenChange={(open) => {
           if (!open) workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}
-        onSelectTab={(tab) => workspaceSend({ type: 'SELECT_SETTINGS_TAB', tab })}
+        onSelectTab={(tab, focusConnectorId) => workspaceSend({ type: 'SELECT_SETTINGS_TAB', tab, focusConnectorId: focusConnectorId ?? null })}
         onUpdateToken={(token) => {
           submitHostToken(token)
           workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}
         onClearToken={() => {
+          workspaceSend({ type: 'CLEAR_CAPABILITY_SUGGESTIONS' })
           dispatch({ type: 'clearToken' })
           connection.clearToken()
           composerSessions.dispose()

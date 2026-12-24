@@ -30,3 +30,14 @@ test('promotion still works for an empty or covering homepage, an existing draft
   assert.equal(projectOnboardingSummary(generating, sent, 'snapshot', EventSeq.make(60)).icebreakerSlot?.phase, 'promoting')
   assert.equal(projectOnboardingSummary(emptyOnboarding(), sent, 'event', EventSeq.make(60)).icebreakerSlot?.phase, 'promoting')
 })
+
+test('a rollback snapshot hides capability cards without rewinding a newer decline event', () => {
+  const state = projectOnboardingSummary(emptyOnboarding(), { ...sent, capabilitySuggestionsEnabled: true }, 'snapshot')
+  const declined = projectOnboardingSummary(state, {
+    ...sent, stateVersion: 5, declinedCapabilities: ['sensors'],
+  }, 'event')
+  const rolledBack = projectOnboardingSummary(declined, { ...sent, capabilitySuggestionsEnabled: false }, 'snapshot')
+  assert.equal(rolledBack.summary?.capabilitySuggestionsEnabled, false)
+  assert.equal(rolledBack.summary?.stateVersion, 5)
+  assert.deepEqual(rolledBack.summary?.declinedCapabilities, ['sensors'])
+})

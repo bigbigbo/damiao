@@ -44,7 +44,11 @@ export function projectOnboardingSummary(
   oldestLiveMessageSeq?: EventSeq,
 ): OnboardingState {
   const previous = state.summary
-  if (previous && previous.stateVersion > summary.stateVersion) return state
+  if (previous && previous.stateVersion > summary.stateVersion) {
+    const enabled = summary.capabilitySuggestionsEnabled
+    return source === 'snapshot' && enabled !== undefined && previous.capabilitySuggestionsEnabled !== enabled
+      ? { ...state, summary: { ...previous, capabilitySuggestionsEnabled: enabled } } : state
+  }
   const { status, claimId, stateVersion } = summary
   const { preview: _preview, ...withoutPreview } = previous ?? {}
   const refreshPreview = source === 'event' && (status === 'pending' || status === 'icebreaker_failed')

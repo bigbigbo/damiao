@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Message } from '@damiao/contracts'
-import { brainSystemPrompt, brainUserPrompt, standingContextPrompt } from '@damiao/prompts'
+import type { DeclinableCapability } from '@damiao/contracts'
+import { brainSystemPrompt, brainUserPrompt, capabilityGapHintPrompt, standingContextPrompt, type CapabilityGapSnapshot } from '@damiao/prompts'
 import { proactivePreferencesFile, readProactivePreferencesFile } from '../proactive/preference-file.js'
 import type { HerdrPromptEnvironment, TurnContext } from './domain.js'
 import { standingMarkdownLimits } from './memory-files.js'
@@ -28,6 +29,14 @@ export function tailWithinBudget(messages: readonly Message[], tailCharBudget = 
 
 export function herdrReady(environment?: HerdrPromptEnvironment) {
   return environment?.skillEnabled === true && environment.state === 'ready'
+}
+
+export function renderCapabilityGapHint({
+  enabledConnectorsCount, enabledSensorsCount, herdrState, discoveredSkillsCount,
+}: Omit<CapabilityGapSnapshot, 'declinedCapabilities'>, declinedCapabilities: readonly DeclinableCapability[]) {
+  return capabilityGapHintPrompt.render({
+    enabledConnectorsCount, enabledSensorsCount, herdrState, discoveredSkillsCount, declinedCapabilities,
+  })
 }
 
 export function buildSystemPrompt(scope: 'main' | 'side_chat', environment?: HerdrPromptEnvironment): string {

@@ -99,7 +99,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       }
       const isAccepting = () => accepting && !completed && !activeRun.userAborted
 
-      const assembled = yield* assembleTurn(message, {
+      const { capabilitySuggestion, ...assembled } = yield* assembleTurn(message, {
         isAccepting, refs, sideChatRefs,
         miniAppGate: {
           recordRef: (ref) => { refs.push(ref) },
@@ -147,7 +147,12 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
           Effect.flatMap((content) => Effect.gen(function* () {
             if (completed) return completed
             if (activeRun.userAborted) return yield* settleUserAbort()
-            const messageId = yield* conversation.saveBrainReply(message, { content, refs }, { countOnboardingTurn: true })
+            accepting = false
+            const suggestion = capabilitySuggestion ? yield* Effect.promise(capabilitySuggestion.forReply) : undefined
+            if (activeRun.userAborted) return yield* settleUserAbort()
+            const messageId = yield* conversation.saveBrainReply(message, { content, refs }, {
+              countOnboardingTurn: true, capabilitySuggestion: suggestion,
+            })
             completed = { status: 'answered', messageId }
             return completed
           })),

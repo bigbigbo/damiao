@@ -46,6 +46,7 @@ import {
 } from '../tea/library.js'
 import { AssetKindIcon, assetKindDescription } from './AssetCapsule.js'
 import { AssetLightbox } from './AssetLightbox.js'
+import { EmptyStateAction } from './EmptyStateAction.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
@@ -315,6 +316,7 @@ export interface LibraryViewProps {
   readonly selectedAssetId: string | null
   readonly onSelectAsset: (assetId: string | null) => void
   readonly onOpenThread: (threadId: ThreadId) => void
+  readonly onStartArtifact?: () => void
 }
 
 export function LibraryView({
@@ -323,6 +325,7 @@ export function LibraryView({
   selectedAssetId,
   onSelectAsset,
   onOpenThread,
+  onStartArtifact,
 }: LibraryViewProps) {
   const [state, dispatch] = useReducer(updateLibrary, initialLibraryState)
   const { searchInput, query, scope, kind, notice } = state
@@ -564,9 +567,10 @@ export function LibraryView({
           ) : listQuery.isError ? (
             <p role="alert" className="py-12 text-center text-xs text-[var(--damiao-danger-text)]">{formatApiError(listQuery.error)}</p>
           ) : listQuery.items.length === 0 ? (
-            <p data-testid="library-empty" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">
-              {query.trim() ? `没有匹配「${query.trim()}」的资料。` : '这里还空着。大喵写出的产出会自动落在这里，你也可以上传自己的资料。'}
-            </p>
+            <div data-testid="library-empty" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">
+              <p>{query.trim() ? `没有匹配「${query.trim()}」的资料。` : '这里还空着。大喵写出的产出会自动落在这里，你也可以上传自己的资料。'}</p>
+              {!query.trim() ? <EmptyStateAction onClick={onStartArtifact}>回主对话生成第一份产出</EmptyStateAction> : null}
+            </div>
           ) : (
             <ul className="flex flex-col gap-2">
               {listQuery.items.map((asset) => {

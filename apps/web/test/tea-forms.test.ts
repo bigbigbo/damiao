@@ -96,6 +96,11 @@ test('settings panel selection gates authenticated content, and tab selection dr
   assertProperty(fc.property(tabs, fc.boolean(), fc.boolean(), schemaArbitrary(SourceId), (tab, open, token, connectorId) => {
     const jump = selectSettingsNavigation({ type: 'connectorJump', tab: 'sensors', connectorId })
     assert.equal(jump.focusConnectorId, connectorId)
+    for (const target of ['connectors', 'sensors', 'herdr', 'skills'] as const) {
+      assert.deepEqual(selectSettingsNavigation({ type: 'capabilitySuggestion', tab: target, focusConnectorId: connectorId }), {
+        tab: target, focusConnectorId: target === 'connectors' ? connectorId : null,
+      })
+    }
     assert.equal(selectSettingsNavigation({ type: 'tabSelected', tab }).focusConnectorId, null)
     const content = selectSettingsContent(open, token, tab)
     if (!open) assert.equal(content.activePanel, null)

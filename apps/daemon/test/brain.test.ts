@@ -224,7 +224,7 @@ test('a turn streams activity and text deltas over SSE before the reply is saved
   assert.equal(final.seq, posted.message.seq + 2)
   assert.deepEqual(toolLists, [[
     'search_conversations', 'schedule', 'asset_path', 'asset', 'todo', 'focus', 'world_fact', 'proactive_preferences',
-    'create_side_chat', 'propose_profile_update', 'propose_orchestration_setup',
+    'create_side_chat', 'suggest_capability_setup', 'propose_profile_update', 'propose_orchestration_setup',
   ]])
   const snapshot = await daemon.json<Bootstrap>('/bootstrap', 200)
   const saved = snapshot.messages.at(-1)

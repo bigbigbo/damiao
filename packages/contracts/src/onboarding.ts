@@ -1,8 +1,9 @@
 import { Schema, SchemaGetter } from 'effect'
 import { AssistantName, EventSeq, MessageId, NonBlank, ProviderId, ThinkingLevel, ThreadId, Timestamp, Version } from './ids.js'
 import { PairCode } from './local-pairing.js'
+import { DeclinableCapability } from './inline-widgets.js'
 
-export { InlineWidgetRef } from './inline-widgets.js'
+export { CapabilitySuggestionRef, DeclinableCapability, InlineWidgetRef } from './inline-widgets.js'
 
 const authorities = Schema.Literals(['localhost', '127.0.0.1', '[::1]', 'example.invalid'])
 const urlSamples = Schema.Struct({
@@ -101,6 +102,8 @@ export const SkipIcebreakerInput = Schema.Struct({
 })
 export type SkipIcebreakerInput = typeof SkipIcebreakerInput.Type
 export const DismissOnboardingRailInput = Schema.Struct({})
+export const DeclineCapabilityInput = Schema.Struct({ capability: DeclinableCapability })
+export type DeclineCapabilityInput = typeof DeclineCapabilityInput.Type
 
 export const OnboardingRailSteps = Schema.Struct({
   brainConnected: Schema.Boolean,
@@ -123,7 +126,7 @@ export const OnboardingUpdatedSummary = Schema.Struct({
   messageSeq: Schema.NullOr(EventSeq),
   error: Schema.NullOr(Schema.Struct({ code: IcebreakerErrorCode, message: Schema.String })),
   railSteps: OnboardingRailSteps,
-  declinedCapabilities: Schema.Array(Schema.Literals(['connectors', 'sensors', 'herdr', 'skills'])),
+  declinedCapabilities: Schema.Array(DeclinableCapability),
   mainTurnCount: Version,
 })
 export type OnboardingUpdatedSummary = typeof OnboardingUpdatedSummary.Type
@@ -136,6 +139,7 @@ export const IcebreakerPreview = Schema.Struct({
 export const OnboardingBootstrapSummary = Schema.Struct({
   ...OnboardingUpdatedSummary.fields,
   preview: Schema.optionalKey(IcebreakerPreview),
+  capabilitySuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
 })
 export type OnboardingBootstrapSummary = typeof OnboardingBootstrapSummary.Type
 export const OnboardingStatus = Schema.Struct({

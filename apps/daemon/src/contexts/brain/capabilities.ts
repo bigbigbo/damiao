@@ -102,6 +102,10 @@ export class CapabilitySettings {
     return [...this.scanSkills().values()].filter(({ enabled }) => enabled).map(({ skill }) => skill)
   }
 
+  discoveredSkillsCount() {
+    return this.scanSkills().size
+  }
+
   private localMcpFiles() {
     return [...new Set([join(this.piDir, 'mcp.json'), join(this.home, '.pi/agent/mcp.json'),
       join(this.home, '.cursor/mcp.json'), join(this.home, '.gemini/settings.json'), join(this.home, '.claude.json')])]

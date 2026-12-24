@@ -21,7 +21,7 @@ import {
   Reply,
   Share2,
 } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Schema } from 'effect'
 import { isWorldFactStatus } from '../lib/share-card.js'
 import type { MessageBookmarks } from '../queries/hooks.js'
@@ -64,6 +64,7 @@ function renderUserPlainTextWithLinks(content: string) {
 export interface MessageItemProps {
   readonly assistantName?: string
   readonly message: Message
+  readonly afterAssistantBubble?: ReactNode
   readonly readReceipt?: MessageReadReceipt
   readonly brainFailure?: string
   readonly onConfigureModel?: () => void
@@ -95,6 +96,7 @@ export interface MessageItemProps {
 export function MessageItem({
   assistantName = defaultAssistantName,
   message,
+  afterAssistantBubble,
   readReceipt,
   brainFailure,
   onConfigureModel,
@@ -415,6 +417,7 @@ export function MessageItem({
         ) : null}
       </div>
 
+      {afterAssistantBubble}
       <div className="w-full min-w-0 max-w-[92%] sm:max-w-[88%]">
         {assets && assets.length > 0 && onOpenAsset ? (
           <AssetCapsules assets={assets} api={assetApi} onOpenAsset={onOpenAsset} />

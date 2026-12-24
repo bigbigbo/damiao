@@ -3,7 +3,20 @@ import { SourceId } from './connectors-sensors.js'
 import { NonBlank, Timestamp } from './ids.js'
 
 const text = (max: number) => NonBlank.check(Schema.isMaxLength(max))
-const capability = Schema.Literals(['connectors', 'sensors', 'herdr', 'skills'])
+export const DeclinableCapability = Schema.Literals(['connectors', 'sensors', 'herdr', 'skills'])
+export type DeclinableCapability = typeof DeclinableCapability.Type
+
+export const SuggestCapabilitySetupInput = Schema.Struct({
+  category: DeclinableCapability,
+  targetTab: DeclinableCapability,
+  focusConnectorId: Schema.optionalKey(SourceId),
+  reasonSummary: text(200),
+})
+export const CapabilitySuggestionRef = Schema.Struct({
+  kind: Schema.Literal('capability_suggestion'),
+  ...SuggestCapabilitySetupInput.fields,
+})
+export type CapabilitySuggestionRef = typeof CapabilitySuggestionRef.Type
 
 // Read only. Do not use this schema to accept refs on message write endpoints.
 export const InlineWidgetRef = Schema.Union([
@@ -25,10 +38,6 @@ export const InlineWidgetRef = Schema.Union([
     })).check(Schema.isBetweenLength(1, 4)),
   }),
   Schema.Struct({ kind: Schema.Literal('action_receipt'), receiptId: text(128) }),
-  Schema.Struct({
-    kind: Schema.Literal('capability_suggestion'),
-    category: capability, targetTab: capability,
-    focusConnectorId: Schema.optionalKey(SourceId), reasonSummary: text(200),
-  }),
+  CapabilitySuggestionRef,
 ])
 export type InlineWidgetRef = typeof InlineWidgetRef.Type

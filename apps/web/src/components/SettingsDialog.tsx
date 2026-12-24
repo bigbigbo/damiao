@@ -67,6 +67,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.js'
 export interface SettingsDialogProps {
   readonly open: boolean
   readonly activeTab: SettingsTab
+  readonly focusConnectorId?: SourceId | null
   readonly api: ApiClient
   readonly connectionState: string
   readonly cursorSeq: EventSeq | null
@@ -76,7 +77,7 @@ export interface SettingsDialogProps {
   readonly providerRuntime?: ProviderAuthRuntime
   readonly notifications: ConversationNotifications
   readonly onOpenChange: (open: boolean) => void
-  readonly onSelectTab: (tab: SettingsTab) => void
+  readonly onSelectTab: (tab: SettingsTab, focusConnectorId?: SourceId | null) => void
   readonly onUpdateToken: (token: string) => void
   readonly onClearToken: () => void
   readonly onForceResync: () => void
@@ -474,6 +475,7 @@ export function SettingsDialog({
   effectiveBrainModel = null,
   providerRuntime,
   notifications,
+  focusConnectorId: controlledFocus,
   onOpenChange,
   onSelectTab,
   onUpdateToken,
@@ -483,14 +485,18 @@ export function SettingsDialog({
   onReopenThread,
 }: SettingsDialogProps) {
   const { queriesEnabled, activePanel } = selectSettingsContent(open, hasToken, activeTab)
-  const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
-
-  if (!open && focusConnectorId !== null) setFocusConnectorId(null)
+  const [localFocus, setLocalFocus] = useState<SourceId | null>(null)
+  const focusConnectorId = controlledFocus === undefined ? localFocus : controlledFocus
+  if (!open && localFocus !== null) setLocalFocus(null)
 
   function navigate(msg: SettingsNavigation) {
     const destination = selectSettingsNavigation(msg)
-    setFocusConnectorId(destination.focusConnectorId)
-    onSelectTab(destination.tab)
+    if (controlledFocus === undefined) {
+      setLocalFocus(destination.focusConnectorId)
+      onSelectTab(destination.tab)
+    } else {
+      onSelectTab(destination.tab, destination.focusConnectorId)
+    }
   }
 
   return (

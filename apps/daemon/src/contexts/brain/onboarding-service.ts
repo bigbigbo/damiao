@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import {
   AuthorizedIcebreakerTarget, ConflictError, MessageId, type BrainDeltaFrame, type IcebreakerErrorCode,
-  type InlineWidgetRef, type OnboardingModelPreviewQuery, type OnboardingStatus, type SkipIcebreakerInput, type StartOrRetryIcebreakerInput,
+  type DeclineCapabilityInput, type InlineWidgetRef, type OnboardingModelPreviewQuery, type OnboardingStatus, type SkipIcebreakerInput, type StartOrRetryIcebreakerInput,
 } from '@damiao/contracts'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { Clock, Context, Deferred, Effect, Layer, Option, PubSub, Random, Schema, Scope } from 'effect'
@@ -16,7 +16,7 @@ import {
 } from './onboarding-icebreaker.js'
 import {
   claimIcebreaker, commitIcebreaker, failIcebreaker, markRequestDispatched, onboardingSummary,
-  readOnboardingState, recoverStaleIcebreakerOnBoot, skipIcebreaker, updateOnboardingRail, type IcebreakerLease,
+  declineCapability, readOnboardingState, recoverStaleIcebreakerOnBoot, skipIcebreaker, updateOnboardingRail, type IcebreakerLease,
 } from './onboarding-store.js'
 import { PiModelRuntime } from './pi-model-runtime.js'
 import { defaultSoul, readSoul } from './soul.js'
@@ -240,6 +240,7 @@ const make = Effect.gen(function* () {
     deltas, preview, previewFor, relayDisclosure, status, start,
     skip: (input: SkipIcebreakerInput) => store.write((tx) => skipIcebreaker(tx, input)),
     rail: (step: Parameters<typeof updateOnboardingRail>[1]) => store.write((tx) => updateOnboardingRail(tx, step)),
+    decline: ({ capability }: DeclineCapabilityInput) => store.write((tx) => declineCapability(tx, capability)),
   }
 })
 

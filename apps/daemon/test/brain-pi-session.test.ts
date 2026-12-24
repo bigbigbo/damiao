@@ -962,8 +962,10 @@ test('real Stage 2 Pi shares main tools, MCP, skills and standing context, write
   assert.equal(await readFile(artifact!, 'utf8'), 'Verified draft')
   const [foreground, background] = scripted.requests
   const names = (request: typeof foreground) => request!.tools!.map(({ function: tool }) => tool.name).sort()
+  const foregroundOnly = ['propose_profile_update', 'propose_orchestration_setup', 'suggest_capability_setup']
+  assert.ok(names(foreground).includes('suggest_capability_setup'))
   assert.deepEqual(names(background), [
-    ...names(foreground).filter((name) => name !== 'propose_profile_update' && name !== 'propose_orchestration_setup'),
+    ...names(foreground).filter((name) => !foregroundOnly.includes(name)),
     'proactive_checkpoint_note',
   ].sort())
   for (const name of [...nativeTools, 'schedule', 'todo', 'focus', 'world_fact', 'proactive_preferences', 'search_conversations', 'asset_path', 'asset', connectorTool]) {

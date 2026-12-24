@@ -2,10 +2,12 @@ import {
   defaultAssistantName,
   type ActionReceiptView,
   type AssetRecord,
+  type CapabilitySuggestionRef,
   type Decision,
   type EffectiveBrainModel,
   type JsonValue,
   type Message,
+  type MessageId,
   type MessageReadReceipt,
   type Thread,
   type ThreadId,
@@ -21,10 +23,12 @@ import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
+import { visibleCapabilitySuggestion } from '../tea/capabilitySuggestions.js'
 import { hasProtectedComposerInput, isActiveSession } from '../tea/providerAuth.js'
 import { actionReceiptHosts, onboardingWidgets, prefillDraft, showOnboardingRail, type OnboardingState, type ReceiptNavigation } from '../tea/onboarding.js'
 import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
+import { CapabilitySuggestionCard } from './CapabilitySuggestionCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls, type ConversationHistory } from './ConversationHistoryControls.js'
 import { DecisionCard, type DecisionCardProps } from './DecisionCard.js'
@@ -43,6 +47,12 @@ export interface MainTimelineProps {
   readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
   readonly onOpenModelSettings?: () => void
   readonly onboarding?: OnboardingState
+  readonly capabilitySuggestions?: {
+    readonly hidden: ReadonlySet<MessageId>
+    readonly onSkip: (id: MessageId) => void
+    readonly onSettings: (id: MessageId, suggestion: CapabilitySuggestionRef) => void
+    readonly onDecline: (category: CapabilitySuggestionRef['category']) => Promise<void>
+  } | undefined
   readonly actionReceipts?: readonly ActionReceiptView[]
   readonly onViewActionReceipt?: (destination: ReceiptNavigation) => void
   readonly onOnboardingAction?: (action: 'start' | 'retry' | 'skip' | 'dismiss', rendered?: OnboardingState) => void
@@ -91,6 +101,7 @@ export function MainTimeline({
   brainModels = [],
   onOpenModelSettings,
   onboarding,
+  capabilitySuggestions,
   actionReceipts = [],
   onViewActionReceipt,
   onOnboardingAction,
@@ -225,8 +236,12 @@ export function MainTimeline({
     const meta = extractMessageMeta(message, decisionById)
     const linkedDecision = meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined
     const linkedThreadId = meta.linkedThreadId ?? linkedDecision?.threadId ?? undefined
-    return { message, linkedThreadId, linkedDecision }
+    const suggestion = capabilitySuggestions && visibleCapabilitySuggestion(
+      onboardingSummary, capabilitySuggestions.hidden, message.id, meta.capabilitySuggestion,
+    )
+    return { message, linkedThreadId, linkedDecision, suggestion }
   })
+  const activeSuggestion = renderedRows.findLast(({ message }) => message.role === 'assistant')?.suggestion
 
   const standaloneMainDecisions = pendingDecisions.filter((decision) => !hasProposalCard(decision))
 
@@ -297,10 +312,16 @@ export function MainTimeline({
             </div>
           ) : null}
 
-          {renderedRows.map(({ message, linkedThreadId, linkedDecision }) => (
+          {renderedRows.map(({ message, linkedThreadId, linkedDecision, suggestion }) => (
             <div key={message.id}>
             <MessageItem
               message={message}
+              afterAssistantBubble={suggestion && capabilitySuggestions ? <CapabilitySuggestionCard
+                suggestion={suggestion}
+                onSettings={() => capabilitySuggestions.onSettings(message.id, suggestion)}
+                onSkip={() => capabilitySuggestions.onSkip(message.id)}
+                onDecline={() => capabilitySuggestions.onDecline(suggestion.category)}
+              /> : null}
               assistantName={assistantName}
               readReceipt={readReceipts[message.id]}
               brainFailure={brainFailures[message.id]}
@@ -386,7 +407,7 @@ export function MainTimeline({
             <Button size="xs" variant="ghost" onClick={() => setPendingPrefill(null)}>保留</Button>
           </div> : null}
           {canShowOnboarding && !showWakeup && !recoveringIcebreaker && !readyToWake && !slot && !branches
-            && !pendingDecisions.length && showOnboardingRail(onboardingSummary, hasInput) && onboardingSummary
+            && !activeSuggestion && !pendingDecisions.length && showOnboardingRail(onboardingSummary, hasInput) && onboardingSummary
             ? <OnboardingRail steps={onboardingSummary.railSteps} onStep={(step) => onOnboardingStep?.(step)}
               onDismiss={() => onOnboardingAction?.('dismiss')} /> : null}
           {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer

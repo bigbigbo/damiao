@@ -5,7 +5,7 @@ import {
   AssistantSoul,
   Bootstrap,
   IcebreakerDisclosedPayload, IcebreakerPreview, OnboardingStatus, OnboardingUpdatedSummary, type OnboardingModelPreviewQuery,
-  type SkipIcebreakerInput, type StartOrRetryIcebreakerInput,
+  type DeclineCapabilityInput, type SkipIcebreakerInput, type StartOrRetryIcebreakerInput,
   BrainModelUpdateResult,
   BrainModelSettings,
   AIConversationSearchResult,
@@ -395,6 +395,9 @@ export function createApiClient(config: ApiClientConfig) {
     },
     dismissOnboardingRail(signal?: AbortSignal) {
       return requestJson('/v1/onboarding/rail/dismiss', OnboardingUpdatedSummary, { method: 'POST', body: {}, signal })
+    },
+    declineCapability(input: DeclineCapabilityInput, signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/decline', OnboardingUpdatedSummary, { method: 'POST', body: input, signal })
     },
 
     getMessages(query?: MessagePageQuery, signal?: AbortSignal) {

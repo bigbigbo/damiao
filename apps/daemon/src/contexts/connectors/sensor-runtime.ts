@@ -311,6 +311,18 @@ export class SensorRuntime {
     return [...this.plugins.values()].map(toSensorDescriptor)
   }
 
+  async enabledCount() {
+    const file = await readSensorConfigFile(this.directory)
+    let count = 0
+    for (const id of this.plugins.keys()) {
+      if (file.invalidRawSensors && id in file.invalidRawSensors) {
+        throw new ValidationError({ message: `Stored configuration for sensor "${id}" is invalid.` })
+      }
+      if (file.sensors[id]?.enabled) count++
+    }
+    return count
+  }
+
   async getMaxFragments(): Promise<number> {
     const file = await readSensorConfigFile(this.directory)
     return file.maxFragments

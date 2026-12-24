@@ -13,7 +13,7 @@ import {
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
   AgentHomeUnavailable, BrainModelConnectivityInput, BrainModelSelectionError,
-  DismissOnboardingRailInput, OnboardingModelPreviewQuery, SkipIcebreakerInput, StartOrRetryIcebreakerInput,
+  DeclineCapabilityInput, DismissOnboardingRailInput, OnboardingModelPreviewQuery, SkipIcebreakerInput, StartOrRetryIcebreakerInput,
   OnboardingDecisionKind, RetryDecisionExecutionInput,
 } from '@damiao/contracts'
 import { Cause, Clock, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
@@ -29,6 +29,7 @@ import { OrchestrationPreferences, probeHerdrEnvironment } from '../contexts/bra
 import type { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { readSoul, writeSoul } from '../contexts/brain/soul.js'
 import type { OnboardingService } from '../contexts/brain/onboarding-service.js'
+import { capabilitySuggestionsEnabled } from '../contexts/brain/capability-suggestions.js'
 import type { DecisionExecutionService } from '../contexts/brain/decision-execution.js'
 import {
   AmbientConnectorError, AmbientContextService, AmbientReadOnlyViolationError, SensorReadOnlyViolationError,
@@ -278,6 +279,7 @@ export function createGateway(
       effectiveBrainModel,
       ...(onboarding && { onboarding: {
         ...onboarding, ...(preview && { preview }),
+        capabilitySuggestionsEnabled: capabilitySuggestionsEnabled(),
         railSteps: { ...onboarding.railSteps, brainConnected: Boolean(effectiveBrainModel.modelReady || onboarding.railSteps.brainConnected) },
       } }),
       ...(brain ? { activeBrainMessages: brain.activeMessages() } : {}),
@@ -310,6 +312,9 @@ export function createGateway(
     )))
     app.post('/onboarding/rail/dismiss', async (context) => context.json(await runtime.runPromise(
       optionalJsonBody(context, DismissOnboardingRailInput, true).pipe(Effect.andThen(onboarding.rail('dismiss'))),
+    )))
+    app.post('/onboarding/decline', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, DeclineCapabilityInput, true).pipe(Effect.flatMap(onboarding.decline)),
     )))
   }
 

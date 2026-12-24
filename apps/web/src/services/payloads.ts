@@ -1,5 +1,6 @@
 import {
   BrainModelConfig,
+  CapabilitySuggestionRef,
   DecisionId,
   EffectiveBrainModel,
   InlineWidgetRef,
@@ -48,10 +49,12 @@ export interface ExtractedMessageMeta {
   readonly replyToMessageId?: string
   readonly linkedThreadId?: ThreadId
   readonly linkedDecisionId?: DecisionId
+  readonly capabilitySuggestion?: CapabilitySuggestionRef
   readonly historicalNotes: ReadonlyArray<string>
 }
 
 export const decodeInlineWidgetRef = Schema.decodeUnknownOption(InlineWidgetRef, { onExcessProperty: 'error' })
+const decodeCapabilitySuggestion = Schema.decodeUnknownOption(CapabilitySuggestionRef, { onExcessProperty: 'error' })
 
 export function extractInlineWidgetRefs(message: Message): readonly InlineWidgetRef[] {
   if (message.role !== 'assistant') return []
@@ -113,6 +116,7 @@ export function replayMessage(message: Message) {
 export function extractMessageMeta(message: Message, decisions?: ReadonlyMap<DecisionId, Decision>): ExtractedMessageMeta {
   let replyToMessageId: string | undefined
   let linkedThreadId: ThreadId | undefined
+  let capabilitySuggestion: CapabilitySuggestionRef | undefined
   const historicalNotes: string[] = []
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
   let body: string | undefined
@@ -129,6 +133,10 @@ export function extractMessageMeta(message: Message, decisions?: ReadonlyMap<Dec
     if (!obj) continue
 
     const kind = asString(obj.kind)
+    if (kind === 'capability_suggestion' && !capabilitySuggestion && message.role === 'assistant' && message.threadId === null) {
+      const result = decodeCapabilitySuggestion(item)
+      if (Option.isSome(result) && result.value.category === result.value.targetTab) capabilitySuggestion = result.value
+    }
     if (kind === 'attention_card') {
       addHistoricalNote(obj.receipt)
       addHistoricalNote(obj.prep)
@@ -164,6 +172,7 @@ export function extractMessageMeta(message: Message, decisions?: ReadonlyMap<Dec
     ...(replyToMessageId ? { replyToMessageId } : {}),
     linkedThreadId,
     linkedDecisionId: linkedProposalId(message, decisions),
+    ...(capabilitySuggestion ? { capabilitySuggestion } : {}),
     historicalNotes,
   }
 }
