@@ -481,7 +481,7 @@ export function useThreadMessages(api: ApiClient, threadId: ThreadId | null) {
     initialPageParam: undefined as EventSeq | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const page = await Effect.runPromise(api.getThread(threadId!, { limit: 50, before: pageParam }, signal))
-      const derived = extractReplyReadReceipts(page.messages)
+      const derived = extractReplyReadReceipts(page.messages, queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions))
       const combined = [...derived, ...(page.readReceipts ?? [])]
       if (combined.length > 0) {
         upsertReadReceipts(queryClient, combined)
@@ -754,7 +754,8 @@ export function useUpdateBrainModel(api: ApiClient) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (input: UpdateBrainModelConfig) => Effect.runPromise(api.updateBrainModel(input)),
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.brainModelSettings })
       applyBrainModelUpdate(queryClient, {
         brainConfig: result.brainConfig,
         effectiveBrainModel: result.effectiveBrainModel,

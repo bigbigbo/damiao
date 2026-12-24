@@ -1,5 +1,6 @@
 import { Schema, SchemaGetter } from 'effect'
 import { HttpUrl, NonBlank, Timestamp } from './ids.js'
+import { BrainModelConfig, EffectiveBrainModel } from './protocol.js'
 import { ProviderBaseUrl } from './onboarding.js'
 import { isLoopbackHostname } from './local-pairing.js'
 
@@ -133,6 +134,7 @@ export const ProviderAuthSessionSnapshot = Schema.Struct({
   createdAt: timestamp, expiresAt: timestamp, finishedAt: Schema.NullOr(timestamp),
 })
 export type ProviderAuthSessionSnapshot = typeof ProviderAuthSessionSnapshot.Type
+export const ProviderAuthSessionList = Schema.Array(ProviderAuthSessionSnapshot)
 export const StartProviderAuthInput = Schema.Struct({
   providerId: ProviderId, method: AuthMethod, confirmOverwrite: Schema.optionalKey(Schema.Boolean),
 })
@@ -165,6 +167,13 @@ export const CreateIsolatedRelayProviderInput = Schema.Struct({
   if (value.baseModelRef === null && value.explicitApi === undefined) return '未指定基准模型时必须指定 API 协议。'
 }))
 export type CreateIsolatedRelayProviderInput = typeof CreateIsolatedRelayProviderInput.Type
+export const BrainModelUpdateResult = Schema.Struct({
+  brainConfig: BrainModelConfig,
+  effectiveBrainModel: EffectiveBrainModel,
+})
+export const CreateIsolatedRelayProviderResult = BrainModelUpdateResult.mapFields((fields) => ({
+  ...fields, providerId: ProviderId, modelId, provider: ProviderCatalogItem,
+}))
 
 const customProvider = {
   providerId: Schema.optionalKey(ProviderId),

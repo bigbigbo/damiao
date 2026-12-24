@@ -4,7 +4,7 @@ import {
   AssetRecord,
   AssistantSoul,
   Bootstrap,
-  BrainModelConfig,
+  BrainModelUpdateResult,
   BrainModelSettings,
   AIConversationSearchResult,
   ConversationSearchResult,
@@ -18,7 +18,17 @@ import {
   ConnectorStatusSnapshot,
   Decision,
   DeleteComposioAccountResult,
-  EffectiveBrainModel,
+  CreateIsolatedRelayProviderResult,
+  LocalRuntimesProbeSnapshot,
+  ProviderAuthSessionList,
+  ProviderAuthSessionSnapshot,
+  ProviderCatalogItem,
+  ProviderCatalogSnapshot,
+  ProviderModelsSnapshot,
+  type CreateIsolatedRelayProviderInput,
+  type RespondProviderAuthInput,
+  type StartProviderAuthInput,
+  type UpsertCustomProviderInput,
   PairExchangeResult,
   BrainModelConnectivityResult,
   type BrainModelConnectivityInput,
@@ -107,10 +117,7 @@ export const MiniAppUiPayload = Schema.Struct({
 })
 export type MiniAppUiPayload = typeof MiniAppUiPayload.Type
 
-export const BrainModelUpdateResultPayload = Schema.Struct({
-  brainConfig: BrainModelConfig,
-  effectiveBrainModel: EffectiveBrainModel,
-})
+export const BrainModelUpdateResultPayload = BrainModelUpdateResult
 export type BrainModelUpdateResultPayload = typeof BrainModelUpdateResultPayload.Type
 
 export const AbortBrainResultPayload = Schema.Struct({
@@ -316,6 +323,42 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson('/v1/system/brain-model/test', BrainModelConnectivityResult, {
         method: 'POST', body: input, signal,
       })
+    },
+    getProviders(options?: { readonly refresh?: boolean }, signal?: AbortSignal) {
+      return requestJson(`/v1/system/providers${options?.refresh ? '?refresh=1' : ''}`, ProviderCatalogSnapshot, { signal })
+    },
+    getProviderModels(providerId: string, signal?: AbortSignal) {
+      return requestJson(`/v1/system/providers/${encodeURIComponent(providerId)}/models`, ProviderModelsSnapshot, { signal })
+    },
+    listProviderAuthSessions(signal?: AbortSignal) {
+      return requestJson('/v1/system/provider-auth/sessions', ProviderAuthSessionList, { signal })
+    },
+    getProviderAuthSession(id: string, signal?: AbortSignal) {
+      return requestJson(`/v1/system/provider-auth/sessions/${encodeURIComponent(id)}`, ProviderAuthSessionSnapshot, { signal })
+    },
+    startProviderAuthSession(input: StartProviderAuthInput) {
+      return requestJson('/v1/system/provider-auth/sessions', ProviderAuthSessionSnapshot, { method: 'POST', body: input })
+    },
+    respondProviderAuthSession(id: string, input: RespondProviderAuthInput) {
+      return requestJson(`/v1/system/provider-auth/sessions/${encodeURIComponent(id)}/respond`, ProviderAuthSessionSnapshot, { method: 'POST', body: input })
+    },
+    cancelProviderAuthSession(id: string) {
+      return requestJson(`/v1/system/provider-auth/sessions/${encodeURIComponent(id)}/cancel`, ProviderAuthSessionSnapshot, { method: 'POST' })
+    },
+    logoutProviderAuth(providerId: string, confirmShared: boolean) {
+      return requestJson(`/v1/system/providers/${encodeURIComponent(providerId)}/auth${confirmShared ? '?confirmShared=1' : ''}`, BrainModelUpdateResult, { method: 'DELETE' })
+    },
+    createRelayProvider(input: CreateIsolatedRelayProviderInput) {
+      return requestJson('/v1/system/relay-providers', CreateIsolatedRelayProviderResult, { method: 'POST', body: input })
+    },
+    upsertCustomProvider(providerId: string, input: UpsertCustomProviderInput) {
+      return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}`, ProviderCatalogItem, { method: 'PUT', body: input })
+    },
+    deleteCustomProvider(providerId: string) {
+      return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}`, BrainModelUpdateResult, { method: 'DELETE' })
+    },
+    probeLocalRuntimes(signal?: AbortSignal) {
+      return requestJson('/v1/system/local-runtimes/probe', LocalRuntimesProbeSnapshot, { signal })
     },
     bootstrap(query?: { limit?: number; before?: EventSeq }, signal?: AbortSignal) {
       return requestJson(`/v1/bootstrap${buildPageQuery(query)}`, Bootstrap, { signal })

@@ -12,6 +12,7 @@ import { damiaoMoodLabel, type DamiaoMood } from '../services/assistantMood.js'
 import { cn } from './ui/cn.js'
 import { StatusDot, type StatusDotTone } from './ui/status-dot.js'
 import { DamiaoLiveDesk } from './DamiaoLiveDesk.js'
+import { deriveDamiaoScene } from '../services/damiaoScene.js'
 
 const selectedEntry = 'bg-[var(--damiao-surface-active-pill)] text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-pill)] ring-1 ring-[var(--damiao-border-hairline)]'
 const idleEntry = 'text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]'
@@ -127,6 +128,7 @@ export interface SidebarProps {
   readonly streamingStepLabel?: string | null
   readonly assistantName?: string
   readonly assistantMood?: DamiaoMood
+  readonly modelReady?: boolean
   readonly liveActivity?: LiveActivitySnapshot | null
   readonly collapsed?: boolean
   readonly className?: string
@@ -159,6 +161,7 @@ export function Sidebar({
   streamingStepLabel,
   assistantName = defaultAssistantName,
   assistantMood = 'idle',
+  modelReady,
   liveActivity = null,
   collapsed = false,
   className,
@@ -218,6 +221,10 @@ export function Sidebar({
     }
   }
 
+  const scene = deriveDamiaoScene({ mood: assistantMood, modelReady })
+  const waitingForModel = scene.label === '小憩待唤醒'
+  const sidebarTone = waitingForModel ? 'neutral' : connectionTone
+
   return (
     <aside data-collapsed={collapsed} className={cn('damiao-sidebar flex h-full shrink-0 flex-col border-r border-[var(--damiao-border-hairline)] bg-[var(--damiao-bg-sidebar)] select-none', mobile ? 'damiao-safe-inline damiao-safe-top damiao-safe-bottom w-full shadow-xl [&_nav_button]:min-h-10' : collapsed ? 'w-[64px]' : 'w-[212px]', className)}>
       <div className={cn('flex h-[70px] shrink-0 gap-1 pt-4', collapsed ? 'flex-col-reverse items-center justify-end px-1 pb-1' : 'items-start justify-between px-4 pb-3')}>
@@ -225,9 +232,9 @@ export function Sidebar({
           <div className={cn('truncate text-[15px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', collapsed && 'sr-only')} title={assistantName}>
             {assistantName}
           </div>
-          <span role="status" className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--damiao-text-secondary)]" title={connectionLabel}>
-            <StatusDot tone={connectionTone} className={connectionTone === 'active' ? 'shadow-[0_0_0_3px_rgba(16,185,129,0.16)]' : undefined} />
-            <span className={collapsed ? 'sr-only' : 'truncate'}>{assistantMood === 'resting' ? connectionLabel : damiaoMoodLabel[assistantMood]}</span>
+          <span role="status" className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--damiao-text-secondary)]" title={waitingForModel ? scene.subtitle : connectionLabel}>
+            <StatusDot tone={sidebarTone} className={sidebarTone === 'active' ? 'shadow-[0_0_0_3px_rgba(16,185,129,0.16)]' : undefined} />
+            <span className={collapsed ? 'sr-only' : 'truncate'}>{waitingForModel ? scene.label : assistantMood === 'resting' ? connectionLabel : damiaoMoodLabel[assistantMood]}</span>
           </span>
         </div>
         {mobile ? (
@@ -391,7 +398,7 @@ export function Sidebar({
             </form>
           ) : null}
 
-          {threads.length === 0 ? (!collapsed ? (
+          {threads.length === 0 ? (!collapsed && modelReady !== false ? (
             <div className="px-2.5 py-1.5 text-[11px] text-[var(--damiao-text-muted)]">
               尚无独立旁聊 · 点击右上角新建
             </div>
@@ -420,7 +427,7 @@ export function Sidebar({
           <div className={cn('px-2.5 pb-1 text-[11px] font-medium tracking-wider text-[var(--damiao-text-muted)]', collapsed && 'sr-only')}>
             我的应用
           </div>
-          {miniApps.length === 0 ? (!collapsed ? (
+          {miniApps.length === 0 ? (!collapsed && modelReady !== false ? (
             <div className="px-2.5 py-1.5 text-[11px] text-[var(--damiao-text-muted)]">
               尚无常驻小应用
             </div>
@@ -454,7 +461,7 @@ export function Sidebar({
         </div>
       </nav>
 
-      <DamiaoLiveDesk streamingStepLabel={streamingStepLabel} onOpenFocus={onSelectFocus} assistantName={assistantName} mood={assistantMood} liveActivity={liveActivity}
+      <DamiaoLiveDesk streamingStepLabel={streamingStepLabel} onOpenFocus={onSelectFocus} assistantName={assistantName} mood={assistantMood} liveActivity={liveActivity} modelReady={modelReady}
         unreadTotal={Object.values(unreadCounts).reduce<number>((total, count) => total + (count ?? 0), 0)}
         collapsed={collapsed} mobile={mobile} />
       <div className={cn('flex shrink-0 items-center gap-0.5 border-t border-[var(--damiao-border-hairline)] px-2.5 py-1', collapsed && 'flex-col px-2')}>

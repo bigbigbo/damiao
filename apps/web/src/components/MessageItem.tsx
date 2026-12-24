@@ -14,7 +14,6 @@ import {
   Bookmark,
   Check,
   CheckCheck,
-  CircleX,
   Copy,
   CornerDownRight,
   Layers,
@@ -34,6 +33,7 @@ import {
   formatShortTime,
 } from '../services/payloads.js'
 import { AssetCapsules } from './AssetCapsule.js'
+import { BrainFailureRecoveryCard } from './BrainFailureRecoveryCard.js'
 import { DecisionCard } from './DecisionCard.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { Badge } from './ui/badge.js'
@@ -66,6 +66,9 @@ export interface MessageItemProps {
   readonly message: Message
   readonly readReceipt?: MessageReadReceipt
   readonly brainFailure?: string
+  readonly onConfigureModel?: () => void
+  readonly onRetry?: () => Promise<unknown>
+  readonly retryDisabled?: boolean
   readonly linkedThreadId?: ThreadId
   /** Live title of `linkedThreadId` from the threads cache, overriding the historical snapshot in `message.refs`. */
   readonly linkedThreadTitle?: string
@@ -92,6 +95,9 @@ export function MessageItem({
   message,
   readReceipt,
   brainFailure,
+  onConfigureModel,
+  onRetry,
+  retryDisabled,
   linkedThreadId,
   linkedThreadTitle,
   linkedDecision,
@@ -314,24 +320,17 @@ export function MessageItem({
               <CheckCheck className="h-3.5 w-3.5 text-emerald-600/90 dark:text-emerald-400/90" strokeWidth={1.75} />
               <span>{readLabel}</span>
             </span>
-          ) : brainFailure ? (
-            <span
-              data-testid={`message-brain-failure-${message.id}`}
-              title={brainFailure}
-              className="inline-flex max-w-full items-center gap-1 truncate text-[11px] text-[var(--damiao-danger-text)] sm:max-w-[360px]"
-            >
-              <CircleX className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">回复失败 · {brainFailure}</span>
-            </span>
-          ) : (
+          ) : !brainFailure ? (
             <span
               data-testid={`message-sent-status-${message.id}`}
               className="text-[11px] text-[var(--damiao-text-muted)]"
             >
               已发送
             </span>
-          )}
+          ) : null}
         </div>
+        {brainFailure ? <BrainFailureRecoveryCard reason={brainFailure} messageId={message.id}
+          onSettings={onConfigureModel} onRetry={onRetry} retryDisabled={retryDisabled} /> : null}
       </article>
     )
   }

@@ -64,7 +64,7 @@ const MessageWriteRefs = Schema.Array(JsonValue).check(Schema.makeFilter((refs) 
   const quotes = refs.filter(isQuoteCandidate)
   return quotes.length <= 1 && quotes.every(isQuoteRef) ? undefined : 'Expected at most one valid quote reference'
 }))
-const DecisionKind = Schema.Literals(['external_write', 'app_enable'])
+export const DecisionKind = Schema.Literals(['external_write', 'app_enable'])
 const DecisionAnswer = Schema.Literals(['approved', 'rejected'])
 const commandFields = { clientRequestId: ClientRequestId, expectedVersion: Version }
 export const Command = Schema.Struct(commandFields)
@@ -159,7 +159,7 @@ export const AIConversationSearchResult = Schema.Struct({
 export type AIConversationSearchResult = typeof AIConversationSearchResult.Type
 
 export const Decision = Schema.Struct({
-  id: DecisionId, threadId: Schema.NullOr(ThreadId), kind: DecisionKind, proposal: JsonValue, answer: JsonValue,
+  id: DecisionId, threadId: Schema.NullOr(ThreadId), kind: NonBlank, proposal: JsonValue, answer: JsonValue,
   status: Schema.Literals(['pending', 'approved', 'rejected']),
   expiresAt: Schema.NullOr(Timestamp), version: Version, createdAt: Timestamp,
 })

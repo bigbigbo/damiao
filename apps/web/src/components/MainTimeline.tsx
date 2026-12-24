@@ -2,6 +2,7 @@ import {
   defaultAssistantName,
   type AssetRecord,
   type Decision,
+  type EffectiveBrainModel,
   type JsonValue,
   type Message,
   type MessageReadReceipt,
@@ -9,14 +10,18 @@ import {
   type ThreadId,
 } from '@damiao/contracts'
 import { ChevronUp } from 'lucide-react'
+import { useSelector } from '@xstate/react'
 import { useRef, useState } from 'react'
 import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
+import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import { mapAssetsToReplies } from '../services/assets.js'
-import { extractMessageMeta } from '../services/payloads.js'
+import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
+import { hasProtectedComposerInput, isActiveSession } from '../tea/providerAuth.js'
+import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls, type ConversationHistory } from './ConversationHistoryControls.js'
@@ -24,10 +29,15 @@ import { DecisionCard } from './DecisionCard.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
+import { WakeupStageCard } from './WakeupStageCard.js'
 import { Button } from './ui/button.js'
 
 export interface MainTimelineProps {
   readonly assistantName?: string
+  readonly effectiveBrainModel?: EffectiveBrainModel | null
+  readonly providerRuntime?: ProviderAuthRuntime
+  readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
+  readonly onOpenModelSettings?: () => void
   readonly messages: ReadonlyArray<Message>
   readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
   readonly brainFailures?: Readonly<Record<string, string>>
@@ -63,6 +73,10 @@ export interface MainTimelineProps {
 
 export function MainTimeline({
   assistantName = defaultAssistantName,
+  effectiveBrainModel = null,
+  providerRuntime,
+  brainModels = [],
+  onOpenModelSettings,
   messages,
   readReceipts = {},
   brainFailures = {},
@@ -94,6 +108,34 @@ export function MainTimeline({
   const shareId = useRef(0)
   const [share, setShare] = useState<ShareCardSelection | null>(null)
   const session = useResolvedComposerSession(composerSession)
+  const protectedInput = useSelector(session.actor, ({ context }) => hasProtectedComposerInput(context))
+  const [composing, setComposing] = useState(false)
+  const [showSetup, setShowSetup] = useState(false)
+  const [seenRecovery, setSeenRecovery] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const wakeTarget = useRef<HTMLDivElement | null>(null)
+  const focusOnMount = useRef(false)
+  const needsModel = effectiveBrainModel?.modelReady === false
+  const recovering = providerRuntime?.sessions.some(isActiveSession) ?? false
+  const showWakeup = Boolean(!history && !isLoading && providerRuntime && onOpenModelSettings && (needsModel || showSetup))
+  if (!history && !isLoading && needsModel && !showSetup) setShowSetup(true)
+  if (!history && !isLoading && recovering && !seenRecovery) {
+    setSeenRecovery(true)
+    setShowSetup(true)
+  } else if (!recovering && seenRecovery) {
+    setSeenRecovery(false)
+  }
+
+  function focusWakeup() {
+    setShowSetup(true)
+    setExpanded(true)
+    if (wakeTarget.current) {
+      wakeTarget.current.scrollIntoView?.({ block: 'nearest' })
+      wakeTarget.current.focus({ preventScroll: true })
+    } else {
+      focusOnMount.current = true
+    }
+  }
   const {
     scrollRef,
     contentRef,
@@ -113,16 +155,14 @@ export function MainTimeline({
 
   const assetsByReply = mapAssetsToReplies(messages, assets)
   const decisionById = new Map(pendingDecisions.map((decision) => [decision.id, decision]))
-  const attachedDecisionIds = new Set<string>()
   const renderedRows = messages.map((message) => {
-    const meta = extractMessageMeta(message)
+    const meta = extractMessageMeta(message, decisionById)
     const linkedDecision = meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined
     const linkedThreadId = meta.linkedThreadId ?? linkedDecision?.threadId ?? undefined
-    if (linkedDecision) attachedDecisionIds.add(linkedDecision.id)
     return { message, linkedThreadId, linkedDecision }
   })
 
-  const standaloneMainDecisions = pendingDecisions.filter((decision) => !attachedDecisionIds.has(decision.id))
+  const standaloneMainDecisions = pendingDecisions.filter((decision) => !hasProposalCard(decision))
 
   return (
     <div data-conversation-lane="main" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
@@ -153,7 +193,22 @@ export function MainTimeline({
             </div>
           ) : null}
 
-          {!history && !isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
+          {showWakeup && providerRuntime && onOpenModelSettings ? <WakeupStageCard
+            runtime={providerRuntime} model={effectiveBrainModel}
+            compact={!expanded && (protectedInput || composing)}
+            focusRef={(node) => {
+              wakeTarget.current = node
+              if (node && focusOnMount.current) {
+                focusOnMount.current = false
+                node.scrollIntoView?.({ block: 'nearest' })
+                node.focus({ preventScroll: true })
+              }
+            }}
+            onExpand={focusWakeup} onDismiss={() => { setShowSetup(false); setExpanded(false) }}
+            onSettings={onOpenModelSettings}
+          /> : null}
+
+          {!showWakeup && !history && !isLoading && messages.length === 0 && standaloneMainDecisions.length === 0 ? (
             <div className="mx-auto my-8 flex w-full max-w-xl flex-col items-center rounded-3xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]/65 px-6 py-12 text-center shadow-[var(--damiao-shadow-card)]">
               <span className="mb-3 grid size-16 place-items-center rounded-full bg-[radial-gradient(ellipse_at_50%_70%,#f5af3247,transparent_72%)]">
                 <img src="/favicon-192x192.png" alt="" draggable={false} className="size-12 rounded-2xl object-cover shadow-sm" />
@@ -172,6 +227,9 @@ export function MainTimeline({
               assistantName={assistantName}
               readReceipt={readReceipts[message.id]}
               brainFailure={brainFailures[message.id]}
+              onConfigureModel={needsModel && showWakeup ? focusWakeup : onOpenModelSettings}
+              onRetry={!history && brainFailures[message.id] ? () => onSendMessage(replayMessage(message)) : undefined}
+              retryDisabled={needsModel || isBrainRunning}
               linkedThreadId={linkedThreadId}
               linkedThreadTitle={linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined}
               linkedDecision={linkedDecision}
@@ -240,6 +298,12 @@ export function MainTimeline({
             assistantName={assistantName}
             session={session}
             presence={presence}
+            modelReady={effectiveBrainModel?.modelReady}
+            onCompositionChange={setComposing}
+            onConfigureModel={showWakeup ? focusWakeup : onOpenModelSettings}
+            modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
+              model={effectiveBrainModel} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings} onAdd={focusWakeup}
+            /> : undefined}
             uploadImage={uploadImage}
             onSubmit={onSendMessage}
           />}

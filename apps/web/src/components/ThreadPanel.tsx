@@ -1,6 +1,7 @@
 import {
   defaultAssistantName,
   type Decision,
+  type EffectiveBrainModel,
   type EventSeq,
   type JsonValue,
   type MessageReadReceipt,
@@ -15,15 +16,19 @@ import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import {
+  useBrainFailures,
   useChatAssets,
   useConversationHistory,
   useReadReceipts,
   useReplyThread,
   useThreadMessages,
 } from '../queries/hooks.js'
+import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import { mergeReadReceiptRecords } from '../queries/sync.js'
 import type { ApiClient } from '../services/api.js'
 import { mapAssetsToReplies } from '../services/assets.js'
+import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
+import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls } from './ConversationHistoryControls.js'
@@ -36,6 +41,10 @@ import { Button } from './ui/button.js'
 
 export interface ThreadPanelProps {
   readonly assistantName?: string
+  readonly effectiveBrainModel?: EffectiveBrainModel | null
+  readonly providerRuntime?: ProviderAuthRuntime
+  readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
+  readonly onOpenModelSettings?: () => void
   readonly api: ApiClient
   readonly threadId: ThreadId
   readonly listedThread?: Thread
@@ -63,6 +72,10 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({
   assistantName = defaultAssistantName,
+  effectiveBrainModel = null,
+  providerRuntime,
+  brainModels = [],
+  onOpenModelSettings,
   api,
   threadId,
   listedThread,
@@ -84,6 +97,7 @@ export function ThreadPanel({
   onLoadAppPreview,
 }: ThreadPanelProps) {
   const threadQuery = useThreadMessages(api, threadId)
+  const brainFailures = useBrainFailures().data
   const history = useConversationHistory(api, threadId, aroundSeq)
   const browsingHistory = aroundSeq !== undefined
   const messages = browsingHistory ? history.messages : threadQuery.messages
@@ -126,6 +140,9 @@ export function ThreadPanel({
   const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
   const showLiveActivity = !browsingHistory && !isArchived
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
+  const decisionById = new Map(threadDecisions.map((decision) => [decision.id, decision]))
+  const needsModel = effectiveBrainModel?.modelReady === false
+  const isBrainRunning = streamingDrafts.length > 0 || replyMutation.isPending || Boolean(pendingSource)
   async function handleReply(payload: ComposerSubmission) {
     if (!currentThread || currentThread.status === 'closed') {
       throw new Error('该旁聊已归档，无法发送消息。')
@@ -180,12 +197,21 @@ export function ThreadPanel({
             </div>
           ) : null}
 
-          {messages.map((message) => (
-            <MessageItem
+          {messages.map((message) => {
+            const id = extractMessageMeta(message, decisionById).linkedDecisionId
+            const failure = brainFailures?.[message.id]
+            return <MessageItem
               key={message.id}
               message={message}
               assistantName={assistantName}
               readReceipt={mergedReadReceipts[message.id]}
+              brainFailure={failure}
+              linkedDecision={id ? decisionById.get(id) : undefined}
+              onAnswerDecision={onAnswerDecision}
+              onLoadAppPreview={onLoadAppPreview}
+              onConfigureModel={onOpenModelSettings}
+              onRetry={failure && showLiveActivity ? () => handleReply(replayMessage(message)) : undefined}
+              retryDisabled={needsModel || isBrainRunning}
               assets={assetsByReply.get(message.id)}
               assetApi={api}
               bookmarks={bookmarks}
@@ -194,7 +220,7 @@ export function ThreadPanel({
               onReply={showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
               onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
             />
-          ))}
+          })}
 
           {showLiveActivity && (streamingDrafts.length > 0 ? (
             streamingDrafts.map((draft) => (
@@ -214,7 +240,7 @@ export function ThreadPanel({
             />
           ) : null)}
 
-          {threadDecisions.map((decision) => (
+          {threadDecisions.filter((decision) => !hasProposalCard(decision)).map((decision) => (
             <DecisionCard
               key={decision.id}
               decision={decision}
@@ -251,16 +277,17 @@ export function ThreadPanel({
               key={threadId}
               placeholder="在当前话题中回复..."
               disabled={!thread}
-              isRunning={
-                streamingDrafts.length > 0
-                || replyMutation.isPending
-                || Boolean(pendingSource)
-              }
+              isRunning={isBrainRunning}
               isStopping={isStoppingBrain}
               onStop={onStopBrain}
               testId="thread-composer"
               assistantName={assistantName}
               session={session}
+              modelReady={effectiveBrainModel?.modelReady}
+              onConfigureModel={onOpenModelSettings}
+              modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
+                model={effectiveBrainModel} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}
+              /> : undefined}
               uploadImage={api.uploadImage}
               onSubmit={handleReply}
             />

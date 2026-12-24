@@ -204,7 +204,7 @@ export function applyBootstrapSnapshot(
   queryClient.setQueryData<ReadonlyArray<Decision>>(queryKeys.decisions, snapshot.pendingDecisions)
   queryClient.setQueryData<Record<string, StreamingDraft>>(queryKeys.streaming, {})
 
-  const fallbackReceipts = extractReplyReadReceipts(snapshot.messages)
+  const fallbackReceipts = extractReplyReadReceipts(snapshot.messages, snapshot.pendingDecisions)
   const initialReceipts = mergeReadReceiptRecords(
     mergeReadReceiptRecords({}, fallbackReceipts),
     snapshot.readReceipts ?? [],
@@ -231,7 +231,7 @@ export function markPendingBrainMessage(
 }
 
 export function appendMainMessage(queryClient: QueryClient, message: Message): void {
-  upsertReadReceipts(queryClient, extractReplyReadReceipts([message]))
+  upsertReadReceipts(queryClient, extractReplyReadReceipts([message], queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions)))
   queryClient.setQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(
     queryKeys.timeline,
     (prev) => appendTimelineMessage(prev, message),
@@ -239,7 +239,7 @@ export function appendMainMessage(queryClient: QueryClient, message: Message): v
 }
 
 export function mergeLatestTimelinePage(queryClient: QueryClient, page: MessagePage): void {
-  upsertReadReceipts(queryClient, extractReplyReadReceipts(page.messages))
+  upsertReadReceipts(queryClient, extractReplyReadReceipts(page.messages, queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions)))
   queryClient.setQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(
     queryKeys.timeline,
     (prev) => projectLatestTimelinePage(prev, page),
@@ -252,7 +252,7 @@ export function appendThreadMessage(
   message: Message,
   threadVersion: number | null,
 ): void {
-  upsertReadReceipts(queryClient, extractReplyReadReceipts([message]))
+  upsertReadReceipts(queryClient, extractReplyReadReceipts([message], queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions)))
   const derivedTitle =
     message.role === 'user'
       ? message.content.trim().split('\n')[0]?.trim().slice(0, 48) || null
@@ -280,7 +280,7 @@ export function mergeLatestThreadPage(
   threadId: ThreadId,
   page: ThreadPage,
 ): void {
-  const derivedReceipts = extractReplyReadReceipts(page.messages)
+  const derivedReceipts = extractReplyReadReceipts(page.messages, queryClient.getQueryData<readonly Decision[]>(queryKeys.decisions))
   upsertReadReceipts(queryClient, [...derivedReceipts, ...(page.readReceipts ?? [])])
   queryClient.setQueryData<InfiniteData<ThreadPage, EventSeq | undefined>>(
     queryKeys.thread(threadId),

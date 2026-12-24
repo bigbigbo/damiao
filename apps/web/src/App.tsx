@@ -40,6 +40,7 @@ import {
   useArchivedThreads,
   useAssistantSoul,
   useBrainFailures,
+  useBrainModelSettings,
   useChatAssets,
   useConversationHistory,
   useLiveActivity,
@@ -60,6 +61,7 @@ import {
   useWorkspaceMeta,
 } from './queries/hooks.js'
 import { mergeReadReceiptRecords } from './queries/conversationProjection.js'
+import { useProviderAuthRuntime } from './queries/providerAuth.js'
 import { selectKnownThreads } from './queries/threadProjection.js'
 import { getWorkspaceCanvas } from './router.js'
 import { createConversationNotifications, isConversationForeground } from './services/conversationNotifications.js'
@@ -230,6 +232,8 @@ export function App() {
   const miniAppUpdatesQuery = useMiniAppUpdates()
   const readReceiptsQuery = useReadReceipts()
   const brainFailuresQuery = useBrainFailures()
+  const brainModelQuery = useBrainModelSettings(api, queriesEnabled)
+  const providerRuntime = useProviderAuthRuntime(api, queriesEnabled)
   const mainChatAssets = useChatAssets(
     api,
     queriesEnabled && (layoutState === 'mainOnly' || layoutState === 'mainWithMiniApp'),
@@ -301,6 +305,9 @@ export function App() {
   }
 
   const meta = metaQuery.data
+  const effectiveBrainModel = brainModelQuery.data?.effectiveBrainModel ?? meta?.effectiveBrainModel ?? null
+  const brainModels = brainModelQuery.data?.models
+  const openModelSettings = () => workspaceSend({ type: 'OPEN_SETTINGS', tab: 'model' })
   const brief = meta?.brief ?? []
   const enabledMiniApps = meta?.enabledMiniApps ?? []
   const pendingDecisions = decisionsQuery.decisions
@@ -387,6 +394,7 @@ export function App() {
     streamingStepLabel,
     assistantName,
     assistantMood,
+    modelReady: effectiveBrainModel?.modelReady,
     liveActivity: liveActivityQuery.data ?? null,
     layoutState,
     activeThreadId,
@@ -414,6 +422,10 @@ export function App() {
   const mainTimelineNode = (
     <MainTimeline
       assistantName={assistantName}
+      effectiveBrainModel={effectiveBrainModel}
+      providerRuntime={providerRuntime}
+      brainModels={brainModels}
+      onOpenModelSettings={openModelSettings}
       messages={viewingMainHistory ? mainHistory.messages : timelineQuery.messages}
       readReceipts={viewingMainHistory ? mergeReadReceiptRecords(readReceipts, Object.values(mainHistory.readReceipts)) : readReceipts}
       brainFailures={brainFailures}
@@ -575,6 +587,10 @@ export function App() {
               key={activeThread.id}
               api={api}
               assistantName={assistantName}
+              effectiveBrainModel={effectiveBrainModel}
+              providerRuntime={providerRuntime}
+              brainModels={brainModels}
+              onOpenModelSettings={openModelSettings}
               threadId={activeThread.id}
               listedThread={activeThread}
               onReopenThread={reopenThreadMutation.mutateAsync}
@@ -655,7 +671,8 @@ export function App() {
         connectionState={connectionState}
         cursorSeq={context.cursorSeq}
         hasToken={Boolean(context.token)}
-        effectiveBrainModel={meta?.effectiveBrainModel ?? null}
+        effectiveBrainModel={effectiveBrainModel}
+        providerRuntime={providerRuntime}
         notifications={notifications}
         onOpenThread={openThread}
         onReopenThread={reopenThreadMutation.mutateAsync}

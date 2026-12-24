@@ -1,4 +1,5 @@
-import type { Decision, JsonValue, ThreadId } from '@damiao/contracts'
+import { DecisionKind, type Decision, type JsonValue, type ThreadId } from '@damiao/contracts'
+import { Schema } from 'effect'
 import { AppWindow, ArrowUpRight, Eye, Send } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { formatApiError } from '../services/errors.js'
@@ -49,6 +50,13 @@ export function DecisionCard({
   const previewNonce = useMemo(() => createSandboxNonce(), [decision.id])
 
   const disabled = busy || isSubmitting || decision.status !== 'pending'
+
+  if (!Schema.is(DecisionKind)(decision.kind)) return (
+    <div className="damiao-onboarding-note space-y-1 text-xs" data-testid="unknown-decision-card">
+      <p className="font-semibold">此版本暂不支持处理这项决策</p>
+      <p className="wrap-anywhere text-[var(--damiao-text-muted)]">{decision.kind} · 只读</p>
+    </div>
+  )
 
   async function submit(status: 'approved' | 'rejected', answer?: JsonValue) {
     setLocalError(null)

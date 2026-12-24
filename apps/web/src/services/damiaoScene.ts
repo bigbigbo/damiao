@@ -82,6 +82,7 @@ export const DAMIAO_SCENES: Readonly<Record<DamiaoSceneId, DamiaoSceneDefinition
 
 export interface DeriveDamiaoSceneInput {
   readonly mood: DamiaoMood
+  readonly modelReady?: boolean
   readonly streamingStepLabel?: string | null
   readonly liveActivity?: LiveActivitySnapshot | null
   readonly unreadTotal?: number
@@ -94,6 +95,7 @@ export interface DerivedDamiaoScene extends DamiaoSceneDefinition {
 function deriveLiveScene(input: DeriveDamiaoSceneInput): {
   readonly id: DamiaoSceneId
   readonly subtitle: string
+  readonly label?: string
 } {
   const { mood, streamingStepLabel, liveActivity } = input
   const unreadTotal = Math.max(0, Math.floor(input.unreadTotal ?? 0))
@@ -112,6 +114,10 @@ function deriveLiveScene(input: DeriveDamiaoSceneInput): {
   // Disconnected/resting overrides stale cached telemetry so we don't show outdated alerts/watches
   if (mood === 'resting') {
     return { id: 'sleeping', subtitle: '等待连接' }
+  }
+
+  if (input.modelReady === false) {
+    return { id: 'sleeping', label: '小憩待唤醒', subtitle: '等待唤醒 · 先连上大脑' }
   }
 
   const pendingAttentionCount = Math.max(0, Math.floor(liveActivity?.pendingAttentionCount ?? 0))
@@ -170,6 +176,7 @@ export function deriveDamiaoScene(input: DeriveDamiaoSceneInput): DerivedDamiaoS
   const live = deriveLiveScene(input)
   return {
     ...DAMIAO_SCENES[live.id],
+    ...(live.label ? { label: live.label } : {}),
     subtitle: live.subtitle,
   }
 }

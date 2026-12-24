@@ -2,8 +2,11 @@ import {
   BrainModelConfig,
   DecisionId,
   EffectiveBrainModel,
+  InlineWidgetRef,
   MessageId,
   MessageReadReceipt,
+  NonBlank,
+  QuoteRef,
   ThreadId,
   type AgentEvent,
   type BriefingItem,
@@ -45,10 +48,54 @@ export interface ExtractedMessageMeta {
   readonly historicalNotes: ReadonlyArray<string>
 }
 
-export function extractMessageMeta(message: Message): ExtractedMessageMeta {
+export const decodeInlineWidgetRef = Schema.decodeUnknownOption(InlineWidgetRef, { onExcessProperty: 'error' })
+
+export function extractInlineWidgetRefs(message: Message): readonly InlineWidgetRef[] {
+  if (message.role !== 'assistant') return []
+  return message.refs.flatMap((ref) => {
+    const value = decodeInlineWidgetRef(ref)
+    return Option.isSome(value) ? [value.value] : []
+  })
+}
+
+const decodeProposalLink = Schema.decodeUnknownOption(Schema.Struct({
+  kind: NonBlank, decisionId: DecisionId,
+}), { onExcessProperty: 'error' })
+
+export function hasProposalCard(decision: Decision): boolean {
+  const proposal = asRecord(decision.proposal)
+  return proposal !== null && Object.hasOwn(proposal, 'cardMessageId')
+}
+
+export function matchesProposalCard(decision: Decision, message: Message, ref: JsonValue): boolean {
+  if (message.role !== 'assistant' || decision.threadId !== message.threadId
+    || asRecord(decision.proposal)?.cardMessageId !== message.id) return false
+  const link = decodeProposalLink(ref)
+  return Option.isSome(link) && link.value.decisionId === decision.id && link.value.kind === decision.kind
+}
+
+function linkedProposalId(message: Message, decisions: ReadonlyMap<DecisionId, Decision> | undefined): DecisionId | undefined {
+  if (!decisions?.size || message.role !== 'assistant') return undefined
+  for (const ref of message.refs) {
+    const link = decodeProposalLink(ref)
+    if (Option.isNone(link)) continue
+    const decision = decisions.get(link.value.decisionId)
+    if (decision && matchesProposalCard(decision, message, ref)) return decision.id
+  }
+  return undefined
+}
+
+export function replayMessage(message: Message) {
+  for (const ref of message.refs) {
+    const quote = Schema.decodeUnknownOption(QuoteRef)(ref)
+    if (Option.isSome(quote)) return { content: message.content, quote: quote.value }
+  }
+  return { content: message.content }
+}
+
+export function extractMessageMeta(message: Message, decisions?: ReadonlyMap<DecisionId, Decision>): ExtractedMessageMeta {
   let replyToMessageId: string | undefined
   let linkedThreadId: ThreadId | undefined
-  let linkedDecisionId: DecisionId | undefined
   const historicalNotes: string[] = []
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
   let body: string | undefined
@@ -91,11 +138,6 @@ export function extractMessageMeta(message: Message): ExtractedMessageMeta {
       linkedThreadId = ThreadId.make(threadId)
     }
 
-    const decisionId = asString(obj.decisionId)
-    if (decisionId && !linkedDecisionId) {
-      linkedDecisionId = DecisionId.make(decisionId)
-    }
-
     if (kind === 'reply_to') {
       replyToMessageId = asString(obj.messageId)
     }
@@ -104,7 +146,7 @@ export function extractMessageMeta(message: Message): ExtractedMessageMeta {
   return {
     ...(replyToMessageId ? { replyToMessageId } : {}),
     linkedThreadId,
-    linkedDecisionId,
+    linkedDecisionId: linkedProposalId(message, decisions),
     historicalNotes,
   }
 }
@@ -270,18 +312,15 @@ const decodeReadReceiptOption = Schema.decodeUnknownOption(MessageReadReceipt)
 const decodeBrainConfigOption = Schema.decodeUnknownOption(BrainModelConfig)
 const decodeEffectiveBrainModelOption = Schema.decodeUnknownOption(EffectiveBrainModel)
 
-export function extractReplyReadReceipts(messages: ReadonlyArray<Message>): ReadonlyArray<MessageReadReceipt> {
+export function extractReplyReadReceipts(messages: ReadonlyArray<Message>, decisions: ReadonlyArray<Decision> = []): ReadonlyArray<MessageReadReceipt> {
   const receipts: MessageReadReceipt[] = []
+  const decisionById = new Map(decisions.map((decision) => [decision.id, decision]))
   for (const message of messages) {
     if (message.role !== 'assistant') continue
-    let hasProposal = false
     const replies: { messageId: MessageId; threadId: ThreadId | null }[] = []
     for (const ref of message.refs) {
       const obj = asRecord(ref)
       if (!obj) continue
-      if (asString(obj.decisionId)) {
-        hasProposal = true
-      }
       if (asString(obj.kind) === 'reply_to') {
         const targetId = asString(obj.messageId)
         const sourceThreadId = asString(obj.threadId)
@@ -291,7 +330,7 @@ export function extractReplyReadReceipts(messages: ReadonlyArray<Message>): Read
         })
       }
     }
-    const mode: MessageReadMode = hasProposal ? 'proposed' : 'replied'
+    const mode: MessageReadMode = linkedProposalId(message, decisionById) ? 'proposed' : 'replied'
     for (const reply of replies) {
       receipts.push({
         ...reply,
