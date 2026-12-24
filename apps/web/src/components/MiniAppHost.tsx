@@ -172,12 +172,12 @@ export function MiniAppHost({
   return (
     <section
       data-testid="mini-app-host"
-      className="damiao-safe-bottom flex h-full w-full min-h-0 min-w-0 flex-col bg-[var(--damiao-surface-card)] wrap-anywhere"
+      className="damiao-miniapp-host flex h-full w-full min-h-0 min-w-0 flex-col bg-[var(--damiao-surface-card)] wrap-anywhere"
     >
       {versionSlot ? createPortal(<>
           {activeVersion ? (
-            <Badge variant="outline" className="border-[var(--damiao-border-hairline)] font-mono">
-              {activeVersion}
+            <Badge variant="outline" className="min-w-0 border-[var(--damiao-border-hairline)] font-mono" title={activeVersion}>
+              <span className="truncate">{activeVersion}</span>
             </Badge>
           ) : null}
           {refreshStatus?.lastRefreshedAt ? (
@@ -212,7 +212,7 @@ export function MiniAppHost({
             }}
             aria-label="刷新小应用"
             title="刷新小应用"
-            className="size-7 rounded-full text-[var(--damiao-text-secondary)]"
+            className="size-10 rounded-full text-[var(--damiao-text-secondary)] md:size-7"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshMutation.isPending ? 'animate-spin' : ''}`} strokeWidth={1.5} />
           </Button>

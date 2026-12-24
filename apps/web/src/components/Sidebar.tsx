@@ -219,7 +219,7 @@ export function Sidebar({
   }
 
   return (
-    <aside data-collapsed={collapsed} className={cn('damiao-sidebar flex h-full shrink-0 flex-col border-r border-[var(--damiao-border-hairline)] bg-[var(--damiao-bg-sidebar)] select-none', mobile ? 'damiao-safe-inline damiao-safe-top damiao-safe-bottom w-full shadow-xl [&_nav_button]:min-h-10' : collapsed ? 'w-[64px]' : 'w-[212px]', className)}>
+    <aside data-collapsed={collapsed} className={cn('damiao-sidebar damiao-chrome-glass flex shrink-0 flex-col rounded-[22px] select-none', mobile && 'h-full w-full [&_nav_button]:min-h-10', className)}>
       <div className={cn('flex h-[70px] shrink-0 gap-1 pt-4', collapsed ? 'flex-col-reverse items-center justify-end px-1 pb-1' : 'items-start justify-between px-4 pb-3')}>
         <div className="min-w-0">
           <div className={cn('truncate text-[15px] font-semibold tracking-tight text-[var(--damiao-text-primary)]', collapsed && 'sr-only')} title={assistantName}>

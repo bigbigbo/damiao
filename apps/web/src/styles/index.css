@@ -2,6 +2,8 @@
 @import "yet-another-react-lightbox/styles.css";
 @import "yet-another-react-lightbox/plugins/counter.css";
 @import "./damiao.css";
+@import "./chat-ambient.css";
+@import "./floating-chrome.css";
 @import "./liquid-glass.css";
 @import "./rich-message.css";
 @import "./share-card.css";
@@ -26,27 +28,9 @@
   inherits: false;
 }
 
-@property --damiao-src-x {
-  syntax: "<percentage>";
-  initial-value: 32%;
-  inherits: true;
-}
-
-@property --damiao-cone-angle {
+@property --damiao-aura-phase {
   syntax: "<angle>";
-  initial-value: 146deg;
-  inherits: true;
-}
-
-@property --damiao-cone-spread {
-  syntax: "<angle>";
-  initial-value: 24deg;
-  inherits: true;
-}
-
-@property --damiao-cone-reach {
-  syntax: "<percentage>";
-  initial-value: 76%;
+  initial-value: 0deg;
   inherits: true;
 }
 
@@ -63,8 +47,6 @@
   --damiao-surface-chip: rgba(236, 243, 255, 0.86);
   --damiao-surface-assistant: rgba(255, 255, 255, 0.82);
   --damiao-surface-glass: rgba(247, 251, 255, 0.68);
-  --damiao-surface-composer: rgba(255, 255, 255, 0.86);
-  --damiao-surface-composer-focus: rgba(255, 255, 255, 0.96);
   --damiao-surface-subtle: #edf4fe;
   --damiao-surface-subtle-hover: #e2edfc;
   --damiao-surface-hover: rgba(30, 64, 124, 0.055);
@@ -148,14 +130,6 @@
     0 1px 2px rgba(30, 58, 108, 0.04),
     0 8px 24px -8px rgba(48, 96, 176, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.86);
-  --damiao-shadow-composer:
-    0 2px 6px rgba(30, 58, 108, 0.045),
-    0 12px 32px -8px rgba(56, 114, 204, 0.10),
-    inset 0 1px 0 rgba(255, 255, 255, 0.94);
-  --damiao-shadow-composer-focus:
-    0 4px 12px rgba(30, 58, 108, 0.06),
-    0 16px 38px -8px rgba(110, 140, 232, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.98);
 
   --damiao-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --damiao-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
@@ -174,8 +148,6 @@
   --damiao-surface-chip: #312d28;
   --damiao-surface-assistant: rgba(34, 32, 29, 0.92);
   --damiao-surface-glass: rgba(22, 21, 20, 0.84);
-  --damiao-surface-composer: rgba(31, 29, 27, 0.92);
-  --damiao-surface-composer-focus: rgba(38, 35, 32, 0.97);
   --damiao-surface-subtle: #1e1c1a;
   --damiao-surface-subtle-hover: #2a2724;
   --damiao-surface-hover: rgba(245, 240, 232, 0.06);
@@ -253,14 +225,6 @@
     0 1px 2px rgba(0, 0, 0, 0.28),
     0 8px 22px -6px rgba(0, 0, 0, 0.44),
     inset 0 1px 0 rgba(255, 248, 238, 0.055);
-  --damiao-shadow-composer:
-    0 2px 8px rgba(0, 0, 0, 0.34),
-    0 14px 36px -8px rgba(0, 0, 0, 0.56),
-    inset 0 1px 0 rgba(255, 248, 238, 0.08);
-  --damiao-shadow-composer-focus:
-    0 4px 14px rgba(0, 0, 0, 0.38),
-    0 18px 42px -8px rgba(155, 138, 251, 0.20),
-    inset 0 1px 0 rgba(255, 248, 238, 0.11);
 }
 
 @layer base {

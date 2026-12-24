@@ -14,7 +14,7 @@ export function ConversationHistoryControls({ history, onLatest }: {
     : history.error ? formatApiError(history.error) : null
 
   return (
-    <div className="flex flex-wrap items-center justify-center gap-2 py-2 text-xs text-[var(--damiao-text-muted)]">
+    <div className="damiao-chrome-glass flex flex-wrap items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-xs text-[var(--damiao-text-secondary)]">
       {error ? <span role="alert">{error}</span> : (
         <span role="status">{history.isLoading ? '正在定位历史消息…' : '正在查看历史消息'}</span>
       )}

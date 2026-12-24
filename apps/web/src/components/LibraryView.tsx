@@ -357,12 +357,9 @@ export function LibraryView({
 
   if (selectedAssetId !== null) {
     return (
-      <section data-testid="library-view" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
-        <div
-          data-testid="library-detail-header"
-          className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 py-2.5 sm:px-5"
-        >
-          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2">
+      <section key={`detail:${selectedAssetId}`} data-testid="library-view" className="damiao-canvas-glow damiao-page-scroll damiao-library-scroll flex min-h-0 min-w-0 flex-1 flex-col">
+        <div data-testid="library-detail-header" className="damiao-library-toolbar">
+          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-border-hairline)] py-2.5">
             <Button
               variant="ghost"
               size="sm"
@@ -422,10 +419,10 @@ export function LibraryView({
           </div>
         </div>
 
-        {noticeBanner}
+        <div className="damiao-library-body min-h-0 flex-1 overflow-y-auto">
+          {noticeBanner}
 
-        <div data-testid="library-detail-view" className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-5">
-          <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+          <div data-testid="library-detail-view" className="mx-auto flex w-full max-w-4xl flex-col gap-4 py-5">
             {selected ? (
               <>
                 <div className="space-y-1.5">
@@ -481,9 +478,9 @@ export function LibraryView({
   }
 
   return (
-    <section data-testid="library-view" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="shrink-0 border-b border-[var(--damiao-border-hairline)] px-3 py-3 sm:px-5">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+    <section key="list" data-testid="library-view" className="damiao-canvas-glow damiao-page-scroll damiao-library-scroll flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="damiao-library-toolbar">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 border-b border-[var(--damiao-border-hairline)] py-3">
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative flex min-w-0 flex-1 items-center">
               <Search className="pointer-events-none absolute left-2.5 size-3.5 text-[var(--damiao-text-muted)]" strokeWidth={1.5} aria-hidden="true" />
@@ -559,10 +556,9 @@ export function LibraryView({
         </div>
       </div>
 
-      {noticeBanner}
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-2">
+      <div className="damiao-library-body min-h-0 flex-1 overflow-y-auto">
+        {noticeBanner}
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-2 py-4">
           {!queriesEnabled || listQuery.isLoading ? (
             <p role="status" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在翻开资料库…</p>
           ) : listQuery.isError ? (

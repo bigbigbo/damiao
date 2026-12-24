@@ -2,6 +2,8 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- Lock CSS cascade layer order before React 19 hoists runtime <style> tags (e.g. liquid-glass @layer components). -->
+    <style data-precedence="default">@layer properties, theme, base, components, utilities;</style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#f6f9ff" />
     <script>

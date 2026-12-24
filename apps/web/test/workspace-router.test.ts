@@ -5,7 +5,7 @@ import { EventSeq, MessageId, ThreadId, type Bootstrap, type ConversationSearchH
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { queryKeys } from '../src/queries/keys.js'
-import { applySseEvent } from '../src/queries/sync.js'
+import { applyBrainDelta, applySseEvent } from '../src/queries/sync.js'
 import { createWorkspaceRouter } from '../src/router.js'
 import { createApiClient } from '../src/services/api.js'
 import { mountDom } from './workspace-dom.js'
@@ -115,6 +115,41 @@ async function mountWorkspace(
     get client() { return client }, get history() { return history },
   }
 }
+
+test('the workspace keeps one decorative aura driven by the visible composer and reply', async (context) => {
+  const { query, until, act, click, client, window } = await mountWorkspace(context, ['/'])
+  const field = '[data-testid="chat-ambient-field"]'
+  const mode = () => query(field)?.dataset.auraMode
+  const mainComposer = '[data-testid="main-composer"] textarea'
+  const threadComposer = '[data-testid="thread-composer"] textarea:not(:disabled)'
+  await until(() => query(mainComposer))
+  assert.equal(mode(), 'idle')
+  assert.equal(window.document.querySelectorAll(field).length, 1)
+  const aura = query(`.damiao-workspace > ${field}`)!
+  assert.equal(aura.getAttribute('aria-hidden'), 'true')
+  assert.ok(aura.classList.contains('pointer-events-none'))
+  assert.equal(aura.querySelector('canvas'), null)
+
+  await act(() => query(mainComposer)!.focus())
+  assert.equal(mode(), 'listening')
+  await act(() => applyBrainDelta(client, {
+    messageId: MessageId.make('thread-aura-source'), threadId: active.id, text: 'Side reply',
+  }))
+  assert.equal(mode(), 'listening', 'an offscreen side chat does not override main focus')
+  await act(() => query(mainComposer)!.blur())
+  await click(`[data-testid="sidebar-thread-${active.id}"]`)
+  await until(() => query(threadComposer) && mode() === 'ambient')
+  await act(() => query(threadComposer)!.focus())
+  assert.ok(window.document.activeElement === query(threadComposer))
+  assert.equal(mode(), 'ambient')
+  await act(() => client.setQueryData(queryKeys.streaming, {}))
+  await until(() => mode() !== 'ambient')
+  assert.equal(mode(), 'listening')
+  await act(() => query(threadComposer)!.blur())
+  assert.equal(mode(), 'idle')
+  assert.equal(query(field), aura)
+  assert.equal(window.document.querySelectorAll(field).length, 1)
+})
 
 test('search debounce, scopes and keyboard activation open archived history from real focus', async (context) => {
   const message = (seq: number, threadId: ThreadId | null): Message => ({
@@ -236,7 +271,8 @@ test('search debounce, scopes and keyboard activation open archived history from
   await focusedKey('Enter')
   await until(() => query('#message-search-31'))
   assert.equal(history.location.href, `${archivePath}?aroundSeq=31`)
-  assert.ok(query('[data-testid="thread-readonly-banner"]'))
+  assert.ok(query('.damiao-timeline-dock .damiao-chrome-glass[data-testid="thread-readonly-banner"]'))
+  assert.ok(button('回到最新')?.closest('.damiao-timeline-dock .damiao-chrome-glass'))
   assert.equal(query('[data-testid="thread-composer"]'), null)
   assert.equal(query('#message-search-90'), null)
   assert.deepEqual(centered, ['message-search-31'])
@@ -262,6 +298,7 @@ test('search debounce, scopes and keyboard activation open archived history from
   await focusedKey('Enter')
   await until(() => query('#message-search-11'))
   assert.equal(history.location.href, '/?aroundSeq=11')
+  assert.ok(button('回到最新')?.closest('.damiao-timeline-dock .damiao-chrome-glass'))
   assert.deepEqual(centered, ['message-search-31', 'message-search-11'])
   await act(() => button('加载更早消息')!.click())
   await until(() => query('[data-testid="message-read-receipt-search-10"]')?.textContent?.includes('历史回执'))

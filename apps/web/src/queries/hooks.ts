@@ -50,6 +50,7 @@ import { VersionConflictError } from '../services/errors.js'
 import { extractReplyReadReceipts } from '../services/payloads.js'
 import {
   queryKeys,
+  threadReplyMutationKey,
   type AssetListFilters,
   type MiniAppUpdateNotice,
   type StreamingDraft,
@@ -690,6 +691,7 @@ export function usePostMainMessage(api: ApiClient) {
 export function useReplyThread(api: ApiClient, threadId: ThreadId) {
   const queryClient = useQueryClient()
   return useMutation({
+    mutationKey: threadReplyMutationKey(threadId),
     mutationFn: (input: { content: string; expectedVersion: number; refs?: ReadonlyArray<JsonValue> }) =>
       Effect.runPromise(api.replyToThread(threadId, input)),
     onSuccess: (result) => {

@@ -99,7 +99,6 @@ export function selectBrainActivity(input: {
   const mainStreamingDrafts = all.filter((draft) => draft.threadId === null)
   return {
     assistantMood, streamingStepLabel: extractStreamingStepLabel(streaming),
-    isAmbientFlowing: assistantMood === 'replying' || assistantMood === 'thinking',
     mainStreamingDrafts,
     isMainBrainRunning: mainStreamingDrafts.some((draft) => !draft.settledBy) || posting
       || timeline.some((message) => message.role === 'user' && activeMessages.includes(message.id)),

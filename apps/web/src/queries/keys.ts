@@ -51,6 +51,8 @@ export interface AssetListFilters {
   readonly limit?: number
 }
 
+export const threadReplyMutationKey = (threadId: ThreadId | null) => ['threadReply', threadId] as const
+
 export const queryKeys = {
   meta: ['meta'] as const,
   timeline: ['timeline'] as const,

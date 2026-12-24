@@ -35,6 +35,7 @@ export function useTimelineScroll({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const dockRef = useRef<HTMLDivElement | null>(null)
   const scrollLane = browsingHistory ? `${laneKey}:history` : laneKey
   const lastLaneKeyRef = useRef(scrollLane)
   const lastSeqRef = useRef<number>(0)
@@ -176,13 +177,22 @@ export function useTimelineScroll({
   useEffect(() => {
     const scrollElement = scrollRef.current
     const contentElement = contentRef.current
-    if (!scrollElement || typeof ResizeObserver === 'undefined') return
+    const dockElement = dockRef.current
+    if (!scrollElement) return
+
+    const syncDockInset = () => {
+      if (dockElement) scrollElement.style.setProperty('--damiao-dock-size', `${dockElement.offsetHeight}px`)
+    }
+    syncDockInset()
+    if (typeof ResizeObserver === 'undefined') return
 
     const observer = new ResizeObserver(() => {
+      syncDockInset()
       syncScrollState()
     })
     observer.observe(scrollElement)
     if (contentElement) observer.observe(contentElement)
+    if (dockElement) observer.observe(dockElement)
     return () => observer.disconnect()
   }, [laneKey, syncScrollState])
 
@@ -190,6 +200,7 @@ export function useTimelineScroll({
     scrollRef,
     contentRef,
     bottomRef,
+    dockRef,
     showJumpButton,
     unreadCount,
     handleScroll: syncScrollState,

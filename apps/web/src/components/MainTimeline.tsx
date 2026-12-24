@@ -113,6 +113,7 @@ export function MainTimeline({
     scrollRef,
     contentRef,
     bottomRef,
+    dockRef,
     showJumpButton,
     unreadCount,
     handleScroll,
@@ -146,9 +147,9 @@ export function MainTimeline({
         ref={scrollRef}
         onScroll={handleScroll}
         data-testid="main-timeline-scroll"
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6"
+        className="damiao-timeline-scroll min-h-0 min-w-0 flex-1 overflow-y-auto"
       >
-        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
+        <div ref={contentRef} className="damiao-timeline-content mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
           {hasOlderMessages ? (
             <div className="flex justify-center pb-2">
               <Button
@@ -233,28 +234,28 @@ export function MainTimeline({
 
           <div ref={bottomRef} />
         </div>
-      </div>
 
-      <div className="damiao-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--damiao-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
-        <ScrollToLatestButton
-          visible={!history && showJumpButton}
-          unreadCount={unreadCount}
-          onClick={() => scrollToLatest()}
-        />
-        <div className="mx-auto w-full max-w-3xl">
-          {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer
-            placeholder="交代任务、追问进展，或随手记下一件事..."
-            ariaLabel={`给 ${assistantName} 发消息...`}
-            isRunning={isBrainRunning}
-            isStopping={isStoppingBrain}
-            onStop={onStopBrain}
-            testId="main-composer"
-            assistantName={assistantName}
-            session={session}
-            presence={presence}
-            uploadImage={uploadImage}
-            onSubmit={onSendMessage}
-          />}
+        <div ref={dockRef} className="damiao-timeline-dock mx-auto w-full max-w-3xl">
+          <ScrollToLatestButton
+            visible={!history && showJumpButton}
+            unreadCount={unreadCount}
+            onClick={() => scrollToLatest()}
+          />
+          <div className="pointer-events-auto">
+            {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer
+              placeholder="交代任务、追问进展，或随手记下一件事..."
+              ariaLabel={`给 ${assistantName} 发消息...`}
+              isRunning={isBrainRunning}
+              isStopping={isStoppingBrain}
+              onStop={onStopBrain}
+              testId="main-composer"
+              assistantName={assistantName}
+              session={session}
+              presence={presence}
+              uploadImage={uploadImage}
+              onSubmit={onSendMessage}
+            />}
+          </div>
         </div>
       </div>
       {share ? (

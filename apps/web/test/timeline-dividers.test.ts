@@ -225,7 +225,8 @@ test('MainTimeline and ThreadPanel use gap-6 and render time and unread dividers
   })
 
   const mainScroll = container.querySelector('[data-testid="main-timeline-scroll"]')!
-  assert.ok(mainScroll.firstElementChild?.className.includes('gap-6'))
+  assert.ok(mainScroll.querySelector('.damiao-timeline-content')?.classList.contains('gap-6'))
+  assert.ok(mainScroll.querySelector('.damiao-timeline-dock [data-testid="main-composer"]'))
   assert.equal(container.querySelectorAll('[data-testid="timeline-time-divider"]').length, 1)
   const mainUnread = container.querySelector('[data-testid="unread-divider"]')
   assert.ok(mainUnread)
@@ -268,7 +269,8 @@ test('MainTimeline and ThreadPanel use gap-6 and render time and unread dividers
   })
 
   const threadScroll = container.querySelector('[data-testid="thread-timeline-scroll"]')!
-  assert.ok(threadScroll.firstElementChild?.className.includes('gap-6'))
+  assert.ok(threadScroll.querySelector('.damiao-timeline-content')?.classList.contains('gap-6'))
+  assert.ok(threadScroll.querySelector('.damiao-timeline-dock [data-testid="thread-composer"]'))
   assert.equal(container.querySelectorAll('[data-testid="timeline-time-divider"]').length, 1)
   assert.equal(container.querySelectorAll('[data-testid="unread-divider"]').length, 1)
 })

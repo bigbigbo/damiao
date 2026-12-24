@@ -87,11 +87,15 @@ test('the sidebar retains icon navigation and the app consolidates its controls 
     )
   }
   await act(async () => root.render(createElement(AppHarness)))
-  for (const label of ['分屏对话', '全宽查看']) {
+  const splitLabels = query('[data-split-label="closed"]').parentElement
+  for (const [label, state] of [['分屏对话', 'closed'], ['全宽查看', 'open']]) {
     assert.equal(window.document.querySelectorAll('header').length, 1)
     assert.equal(query('header h1').textContent, appName)
     assert.match(query('header').textContent!, /v3/)
-    assert.equal(window.document.querySelectorAll(`button[aria-label="${label}"]`).length, 1)
+    const toggle = query(`button[aria-label="${label}"]`)
+    assert.equal(toggle.dataset.state, state)
+    assert.equal(toggle.querySelector(`[data-split-label="${state}"]`)?.parentElement, splitLabels)
+    assert.equal(toggle.querySelector('[data-glass-in]'), null)
     assert.equal(query('[data-testid="mini-app-host"]').querySelector('button[aria-label="刷新小应用"]'), null)
     await click(`button[aria-label="${label}"]`)
   }
