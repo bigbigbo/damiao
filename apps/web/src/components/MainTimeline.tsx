@@ -73,7 +73,7 @@ export interface MainTimelineProps {
 
 export function MainTimeline({
   assistantName = defaultAssistantName,
-  effectiveBrainModel = null,
+  effectiveBrainModel,
   providerRuntime,
   brainModels = [],
   onOpenModelSettings,
@@ -115,7 +115,7 @@ export function MainTimeline({
   const [expanded, setExpanded] = useState(false)
   const wakeTarget = useRef<HTMLDivElement | null>(null)
   const focusOnMount = useRef(false)
-  const needsModel = effectiveBrainModel?.modelReady === false
+  const needsModel = effectiveBrainModel !== undefined && effectiveBrainModel?.modelReady !== true
   const recovering = providerRuntime?.sessions.some(isActiveSession) ?? false
   const showWakeup = Boolean(!history && !isLoading && providerRuntime && onOpenModelSettings && (needsModel || showSetup))
   if (!history && !isLoading && needsModel && !showSetup) setShowSetup(true)
@@ -194,7 +194,7 @@ export function MainTimeline({
           ) : null}
 
           {showWakeup && providerRuntime && onOpenModelSettings ? <WakeupStageCard
-            runtime={providerRuntime} model={effectiveBrainModel}
+            runtime={providerRuntime} model={effectiveBrainModel ?? null}
             compact={!expanded && (protectedInput || composing)}
             focusRef={(node) => {
               wakeTarget.current = node
@@ -229,7 +229,7 @@ export function MainTimeline({
               brainFailure={brainFailures[message.id]}
               onConfigureModel={needsModel && showWakeup ? focusWakeup : onOpenModelSettings}
               onRetry={!history && brainFailures[message.id] ? () => onSendMessage(replayMessage(message)) : undefined}
-              retryDisabled={needsModel || isBrainRunning}
+              retryDisabled={isLoading || needsModel || isBrainRunning}
               linkedThreadId={linkedThreadId}
               linkedThreadTitle={linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined}
               linkedDecision={linkedDecision}
@@ -292,17 +292,19 @@ export function MainTimeline({
             placeholder="交代任务、追问进展，或随手记下一件事..."
             ariaLabel={`给 ${assistantName} 发消息...`}
             isRunning={isBrainRunning}
+            disabled={isLoading}
             isStopping={isStoppingBrain}
             onStop={onStopBrain}
             testId="main-composer"
             assistantName={assistantName}
             session={session}
             presence={presence}
-            modelReady={effectiveBrainModel?.modelReady}
+            modelReady={!needsModel}
             onCompositionChange={setComposing}
             onConfigureModel={showWakeup ? focusWakeup : onOpenModelSettings}
             modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
-              model={effectiveBrainModel} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings} onAdd={focusWakeup}
+              model={effectiveBrainModel ?? null} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}
+              onAdd={needsModel && showWakeup ? focusWakeup : undefined}
             /> : undefined}
             uploadImage={uploadImage}
             onSubmit={onSendMessage}

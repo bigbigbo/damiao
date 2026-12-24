@@ -10,31 +10,24 @@ import { queryKeys } from './keys.js'
 import { applyBrainModelUpdate } from './sync.js'
 
 const emptyProviders: readonly ProviderCatalogItem[] = []
-export function invalidateProviderModels(client: QueryClient) {
-  void commitProviderChange(client)
-}
-
-export async function commitProviderChange(client: QueryClient, update?: {
+export function commitProviderChange(client: QueryClient, update?: {
   readonly brainConfig: BrainModelConfig
   readonly effectiveBrainModel: EffectiveBrainModel
 }) {
-  await Promise.all([
-    client.cancelQueries({ queryKey: queryKeys.providers }),
-    client.cancelQueries({ queryKey: queryKeys.brainModelSettings }),
-  ])
+  void client.cancelQueries({ queryKey: queryKeys.providers })
+  void client.cancelQueries({ queryKey: queryKeys.brainModelSettings })
   if (update) applyBrainModelUpdate(client, update)
   void client.invalidateQueries({ queryKey: queryKeys.providers })
   void client.invalidateQueries({ queryKey: queryKeys.brainModelSettings })
 }
 
 export function cacheAuthSession(client: QueryClient, incoming: ProviderAuthSessionSnapshot) {
-  let terminal = false
-  client.setQueryData<AuthSessionRegistry>(queryKeys.providerAuthSessions, (current = emptyAuthRegistry) => {
-    const next = applyAuthSnapshot(current, incoming)
-    terminal = next !== current && !isActiveSession(incoming)
-    return next
-  })
-  if (terminal) invalidateProviderModels(client)
+  const current = client.getQueryData<AuthSessionRegistry>(queryKeys.providerAuthSessions) ?? emptyAuthRegistry
+  const next = applyAuthSnapshot(current, incoming)
+  if (next === current) return
+  // Start the refresh before the terminal result exposes the model picker.
+  if (!isActiveSession(incoming)) commitProviderChange(client)
+  client.setQueryData(queryKeys.providerAuthSessions, next)
 }
 
 export function useProviderAuthRuntime(api: ApiClient, enabled: boolean) {
@@ -81,7 +74,7 @@ export function useProviderAuthRuntime(api: ApiClient, enabled: boolean) {
               changed = next !== current
               return next
             })
-            if (changed) invalidateProviderModels(client)
+            if (changed) commitProviderChange(client)
           } else throw error
         }
       }))
@@ -92,7 +85,7 @@ export function useProviderAuthRuntime(api: ApiClient, enabled: boolean) {
   })
   return {
     api, enabled, catalog: catalog.data, providers: catalog.data?.providers ?? emptyProviders, sessions,
-    catalogLoading: enabled && catalog.isPending, catalogError: catalog.error,
+    catalogLoading: enabled && (catalog.isPending || catalog.isFetching), catalogError: catalog.error,
     sessionError: (sessions.some(isActiveSession) ? polling.error : null) ?? discovery.error,
     accept: (snapshot: ProviderAuthSessionSnapshot) => cacheAuthSession(client, snapshot),
     refresh: async () => {

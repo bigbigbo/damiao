@@ -305,7 +305,9 @@ export function App() {
   }
 
   const meta = metaQuery.data
-  const effectiveBrainModel = brainModelQuery.data?.effectiveBrainModel ?? meta?.effectiveBrainModel ?? null
+  const effectiveBrainModel = connectionState === 'bootstrapping'
+    ? null : brainModelQuery.data?.effectiveBrainModel ?? meta?.effectiveBrainModel ?? null
+  const modelReady = effectiveBrainModel?.modelReady === true
   const brainModels = brainModelQuery.data?.models
   const openModelSettings = () => workspaceSend({ type: 'OPEN_SETTINGS', tab: 'model' })
   const brief = meta?.brief ?? []
@@ -325,6 +327,7 @@ export function App() {
   const connectionPresentation = selectConnectionStatus(connectionState, context.connected)
 
   async function handleSendMainMessage(payload: ComposerSubmission) {
+    if (!modelReady) throw new Error('请先连接模型，再发送消息。')
     const result = await postMainMutation.mutateAsync({
       content: payload.content,
       refs: payload.quote ? [payload.quote] : [],
@@ -394,7 +397,7 @@ export function App() {
     streamingStepLabel,
     assistantName,
     assistantMood,
-    modelReady: effectiveBrainModel?.modelReady,
+    modelReady,
     liveActivity: liveActivityQuery.data ?? null,
     layoutState,
     activeThreadId,

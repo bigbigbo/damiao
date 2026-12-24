@@ -8,11 +8,13 @@ import { endpointDefaults, providerCanSelect, updateEndpoint, validateCustom, va
 import { useModelAction } from './useModelAction.js'
 
 export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'custom',
-  initial: Partial<EndpointDraft>, editingId?: string) {
+  initial: Partial<EndpointDraft>, defaultActivate: boolean, editingId?: string) {
   const { api } = runtime
   const client = useQueryClient()
   const updateModel = useUpdateBrainModel(api)
-  const [draft, change] = useReducer(updateEndpoint, { ...endpointDefaults, ...initial })
+  const [form, change] = useReducer(updateEndpoint, { ...endpointDefaults, ...initial })
+  const [activate, setActivate] = useState<boolean | undefined>(initial.activate)
+  const draft = { ...form, activate: activate ?? defaultActivate }
   const [validation, setValidation] = useState<string | null>(null)
   const [saved, setSaved] = useState<BrainModelConnectivityInput | null>(null)
   const [sharedChangeConfirmed, setSharedChangeConfirmed] = useState(false)
@@ -29,7 +31,7 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
       if (!result.ok) { setValidation(result.error); return }
       void run({ test, save: async () => {
         const reply = await Effect.runPromise(api.createRelayProvider(result.input))
-        await commitProviderChange(client, reply)
+        commitProviderChange(client, reply)
         const target = { provider: reply.providerId, modelId: reply.modelId }
         setSaved(target)
         change({ credential: '' })
@@ -55,7 +57,7 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
     }
     void run({ test, save: async () => {
       const entry = await Effect.runPromise(api.upsertCustomProvider(draft.id, result.input))
-      await commitProviderChange(client)
+      commitProviderChange(client)
       const target = { provider: entry.id, modelId: result.input.models[0]!.id }
       setSaved(target)
       change({ credential: '' })
@@ -71,5 +73,5 @@ export function useEndpointForm(runtime: ProviderAuthRuntime, kind: 'relay' | 'c
     } })
   }
 
-  return { draft, change, saved, validation, feedback: state, busy, submit, sharedChangeConfirmed, setSharedChangeConfirmed }
+  return { draft, change, setActivate, saved, validation, feedback: state, busy, submit, sharedChangeConfirmed, setSharedChangeConfirmed }
 }

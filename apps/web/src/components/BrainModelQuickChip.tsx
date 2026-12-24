@@ -38,7 +38,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings, onAdd 
           <Popover.Title className="text-sm font-semibold">当前大脑</Popover.Title>
           {options.length ? <label className="block space-y-1">
             <span className="block">快速切换模型</span>
-            <select className="damiao-onboarding-field" value={targetKey(target)} disabled={action.busy}
+            <select className="damiao-onboarding-field" value={targetKey(target)} disabled={select.isPending}
               onChange={(event) => {
                 const option = options.find(({ provider, id }) => targetKey({ provider, modelId: id }) === event.target.value)
                 if (option) {
@@ -73,7 +73,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings, onAdd 
     </Popover.Portal>
   </Popover.Root>
     <ModalDialog open={addOpen} onOpenChange={setAddOpen} title="新增提供方">
-      {addOpen ? <div className="min-h-0 overflow-y-auto p-4"><ProviderAuthPanel runtime={runtime} effectiveModel={model} /></div> : null}
+      {addOpen ? <div className="min-h-0 overflow-y-auto p-4"><ProviderAuthPanel runtime={runtime} effectiveModel={model} addMode /></div> : null}
     </ModalDialog>
   </>
 }

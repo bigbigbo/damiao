@@ -102,6 +102,10 @@ export function useWorkspaceConnection(
     queryClient.removeQueries({ queryKey: queryKeys.meta })
     queryClient.removeQueries({ queryKey: queryKeys.proactive })
     queryClient.removeQueries({ queryKey: queryKeys.schedules })
+    queryClient.removeQueries({ queryKey: queryKeys.providers })
+    queryClient.removeQueries({ queryKey: queryKeys.providerAuthSessions })
+    queryClient.removeQueries({ queryKey: queryKeys.localRuntimes })
+    queryClient.removeQueries({ queryKey: queryKeys.brainModelSettings })
   }, [queryClient])
   const discardRejectedToken = useCallback(() => {
     resetAuthenticatedQueries()
@@ -118,6 +122,7 @@ export function useWorkspaceConnection(
     },
     clearToken() {
       tokenRef.current = null
+      resetAuthenticatedQueries()
       persistHostToken(null)
       send({ type: 'CLEAR_TOKEN' })
     },

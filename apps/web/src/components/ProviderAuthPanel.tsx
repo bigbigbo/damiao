@@ -88,20 +88,24 @@ function LocalCandidate({ candidate, onConnect }: {
   </div>
 }
 
-export function ProviderAuthPanel({ runtime, wakeup = false, effectiveModel = null }: {
+export function ProviderAuthPanel({ runtime, wakeup = false, addMode = false, effectiveModel = null }: {
   readonly runtime: ProviderAuthRuntime
   readonly wakeup?: boolean
+  readonly addMode?: boolean
   readonly effectiveModel?: EffectiveBrainModel | null
 }) {
   const panel = useProviderPanel(runtime)
   const { state, view, navigate, dispatch } = panel
   const [local, setLocal] = useState<Partial<EndpointDraft> | undefined>()
   const home = () => { setLocal(undefined); navigate({ type: 'home' }) }
+  const onboarding = wakeup && !addMode && effectiveModel?.modelReady !== true
+  const guided = wakeup || addMode
   const endpointOpen = view.type === 'relay' || view.type === 'custom'
-  const endpointInline = endpointOpen && wakeup && (view.type === 'relay' || !view.provider)
-  const inWorkspace = view.type !== 'session' && view.type !== 'models' && (!wakeup || view.type === 'home')
-  const pendingChoice = wakeupMode(effectiveModel, runtime.providers) === 'choose_model'
-  const probes = useLocalRuntimes(runtime.api, runtime.enabled && wakeup && !pendingChoice)
+  const endpointInline = endpointOpen && guided && (view.type === 'relay' || !view.provider)
+  const inWorkspace = view.type !== 'session' && view.type !== 'models' && (!guided || view.type === 'home')
+  const pendingChoice = onboarding && wakeupMode(effectiveModel, runtime.providers) === 'choose_model'
+  const showDiscovery = guided && !pendingChoice
+  const probes = useLocalRuntimes(runtime.api, runtime.enabled && showDiscovery)
   const active = runtime.sessions.filter(isActiveSession)
   const session = view.type === 'session' ? runtime.sessions.find(({ sessionId }) => sessionId === view.id) : undefined
   const rows = filterProviders(runtime.providers, state)
@@ -141,14 +145,15 @@ export function ProviderAuthPanel({ runtime, wakeup = false, effectiveModel = nu
       </Button> : null}
       {session.status === 'succeeded' || session.status === 'synced_with_warning' ?
         <ProviderModelPicker key={session.sessionId} runtime={runtime} preferred={session.providerId}
-          initialModel={session.autoSelectedModel?.modelId} wakeup={wakeup} connected /> : null}
+          initialModel={session.autoSelectedModel?.modelId} wakeup={onboarding} connected /> : null}
     </> : <p role="status">该授权会话已不可用，请返回后重新发起。</p> : null}
-    {view.type === 'models' ? <ProviderModelPicker key={view.providerId} runtime={runtime} preferred={view.providerId} wakeup={wakeup} /> : null}
+    {view.type === 'models' ? <ProviderModelPicker key={view.providerId} runtime={runtime} preferred={view.providerId} wakeup={onboarding} /> : null}
     {endpointOpen ? (
       endpointInline
-        ? <ProviderEndpointForm key={view.type} kind={view.type} runtime={runtime} initial={local} wakeup onClose={home} onSaved={onSaved} />
+        ? <ProviderEndpointForm key={view.type} kind={view.type} runtime={runtime} initial={local}
+          wakeup={onboarding} effectiveModel={effectiveModel} onClose={home} onSaved={onSaved} />
         : <CustomProviderDialog kind={view.type} runtime={runtime} editing={view.type === 'custom' ? view.provider : undefined}
-          onClose={home} onSaved={onSaved} />
+          effectiveModel={effectiveModel} onClose={home} onSaved={onSaved} />
     ) : null}
     {inWorkspace ? <>
       {active.length ? <div className="flex flex-wrap items-center gap-2">
@@ -157,8 +162,8 @@ export function ProviderAuthPanel({ runtime, wakeup = false, effectiveModel = nu
           {item.providerId} · {item.method === 'oauth' ? 'OAuth' : 'API Key'}
         </Button>)}
       </div> : null}
-      {wakeup && pendingChoice ? <ProviderModelPicker runtime={runtime} wakeup /> : null}
-      {wakeup && !pendingChoice ? <>
+      {pendingChoice ? <ProviderModelPicker runtime={runtime} wakeup /> : null}
+      {showDiscovery ? <>
         {probes.data?.candidates.length ? <div className="space-y-2">
           <h3 className="font-semibold">桌边发现的本机服务</h3>
           {probes.data.candidates.map((candidate) => <LocalCandidate key={candidate.baseUrl} candidate={candidate} onConnect={(draft) => {
@@ -204,7 +209,7 @@ export function ProviderAuthPanel({ runtime, wakeup = false, effectiveModel = nu
         {rows.map((provider) => <ProviderRow key={provider.id} provider={provider} panel={panel} />)}
       </ul> : null}
       <div className="flex flex-wrap gap-2">
-        {!wakeup || pendingChoice ? <Button disabled={state.busy} onClick={() => navigate({ type: 'relay' })}><Cable size={14} strokeWidth={1.5} />接入中转站</Button> : null}
+        {!showDiscovery ? <Button disabled={state.busy} onClick={() => navigate({ type: 'relay' })}><Cable size={14} strokeWidth={1.5} />接入中转站</Button> : null}
         <Button disabled={state.busy || runtime.catalogLoading || Boolean(runtime.catalogError)}
           onClick={() => { setLocal(undefined); navigate({ type: 'custom' }) }}><Plus size={14} strokeWidth={1.5} />新增自定义端点</Button>
       </div>

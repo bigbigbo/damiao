@@ -62,10 +62,9 @@ const decodeProposalLink = Schema.decodeUnknownOption(Schema.Struct({
   kind: NonBlank, decisionId: DecisionId,
 }), { onExcessProperty: 'error' })
 
-export function hasProposalCard(decision: Decision): boolean {
-  const proposal = asRecord(decision.proposal)
-  return proposal !== null && Object.hasOwn(proposal, 'cardMessageId')
-}
+const proposalCardId = (decision: Decision) => asString(asRecord(decision.proposal)?.cardMessageId)
+
+export const hasProposalCard = (decision: Decision) => Boolean(proposalCardId(decision))
 
 export function matchesProposalCard(decision: Decision, message: Message, ref: JsonValue): boolean {
   if (message.role !== 'assistant' || decision.threadId !== message.threadId

@@ -9,7 +9,8 @@ let unavailable = false
 let refreshes = 0
 
 // tea/providerAuth.ts: applyAuthSnapshot. Discovery, polling and mutation
-// responses share one atomic cache update in queries/providerAuth.ts.
+// responses share one cache update in queries/providerAuth.ts: a terminal
+// snapshot starts the refresh before publishing, without yielding in between.
 function accept(revision: Revision) {
   if (!unavailable && cached !== 3 && revision > cached) {
     cached = revision

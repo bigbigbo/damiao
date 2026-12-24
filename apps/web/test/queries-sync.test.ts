@@ -27,7 +27,21 @@ import {
   refreshWorkspaceMeta,
 } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
+import { brain } from './onboarding-fixtures.js'
 import { mountDom } from './workspace-dom.js'
+
+test('a brain model event invalidates settings, the provider catalog and cached provider models', async () => {
+  const client = new QueryClient()
+  const keys = [queryKeys.brainModelSettings, queryKeys.providers, queryKeys.providerModels('fixture')]
+  for (const key of keys) client.setQueryData(key, { models: [] })
+  const api = createApiClient({ getToken: () => 'fixture', fetchImpl: async () => assert.fail('No refetch without observers') })
+  await applySseEvent(client, api, {
+    seq: EventSeq.make(1), type: 'brain.model_updated', entityId: 'brain', createdAt: '2026-01-01T00:00:00.000Z',
+    version: 1, summary: brain,
+  }, null)
+  for (const key of keys) assert.equal(client.getQueryState(key)?.isInvalidated, true, key.join('/'))
+  client.clear()
+})
 
 test('a late HTTP refetch or bootstrap cannot overwrite the thread version projected by SSE', { timeout: 5000 }, async (t) => {
   const { window, restore } = mountDom()

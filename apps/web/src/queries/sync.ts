@@ -430,6 +430,7 @@ export async function applySseEvent(
     const parsed = parseBrainModelUpdatedEvent(event)
     applyBrainModelUpdate(queryClient, parsed)
     void queryClient.invalidateQueries({ queryKey: queryKeys.brainModelSettings })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.providers })
     if (!parsed.effectiveBrainModel) {
       await refreshWorkspaceMeta(queryClient, api)
     }

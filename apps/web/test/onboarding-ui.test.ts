@@ -9,6 +9,7 @@ import { DamiaoLiveDesk } from '../src/components/DamiaoLiveDesk.js'
 import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
 import { useBrainModelSettings } from '../src/queries/hooks.js'
+import { queryKeys } from '../src/queries/keys.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationNotifications } from '../src/services/conversationNotifications.js'
@@ -167,6 +168,7 @@ test('OAuth refresh recovery ignores a late poll, displays device actions indepe
   } as const
   const active = authSnapshot({ notices: [device], expiresAt: new Date(now.valueOf() + 60_000).toISOString() })
   const stale = Promise.withResolvers<Response>()
+  const refreshedCatalog = Promise.withResolvers<Response>()
   let sessionReads = 0
   let catalogReads = 0
   let brainReads = 0
@@ -181,7 +183,10 @@ test('OAuth refresh recovery ignores a late poll, displays device actions indepe
       ...active, revision: 4, status: 'synced_with_warning', finishedAt: fixtureTime, activePrompt: null, notices: [],
       warning: '凭据已保存，但未能同步模型设置，请重新同步。',
     })
-    if (url === providerPath) { catalogReads++; return Response.json(catalog([provider('github-copilot')])) }
+    if (url === providerPath) {
+      return ++catalogReads === 1 ? Response.json(catalog([provider('github-copilot')])) : refreshedCatalog.promise
+    }
+    if (url === `${providerPath}/github-copilot/models`) return Response.json({ providerId: 'github-copilot', models })
     if (url === brainPath) { brainReads++; return Response.json({ ...brain, models: [] }) }
     if (url === '/v1/system/local-runtimes/probe') return Response.json(noProbe)
     assert.fail(String(url))
@@ -197,6 +202,9 @@ test('OAuth refresh recovery ignores a late poll, displays device actions indepe
     assert.match(ui.text(), /设备码有效剩余 0:[23]\d/)
     assert.equal(sessionReads, 1)
   })
+  const progress = ui.get<HTMLProgressElement>('progress[aria-label="设备码剩余有效期"]')
+  assert.equal(progress.max, 30)
+  await ui.until(() => assert.ok(progress.value > 0 && progress.value < progress.max))
   await act(() => ui.button('复制设备码').click())
   await act(() => ui.button('打开授权页').click())
   assert.equal(open.mock.callCount(), 1)
@@ -219,13 +227,47 @@ test('OAuth refresh recovery ignores a late poll, displays device actions indepe
   assert.doesNotMatch(ui.text(), /可留空的 OAuth 输入/)
   await ui.until(() => {
     assert.match(ui.text(), /凭据已保存，但未能同步模型设置/)
+    assert.match(ui.text(), /正在检查已发现的凭据/)
     assert.equal(catalogReads, 2)
     assert.equal(brainReads, 2)
   })
   assert.equal(sessionReads, 2)
   assert.doesNotMatch(ui.text(), /TEST-CODE|取消会话/)
+  assert.doesNotMatch(ui.text(), /没有可选模型/)
+  await act(() => refreshedCatalog.resolve(Response.json(catalog([
+    provider('github-copilot', { authStatus: credential('stored') }),
+  ]))))
+  await ui.until(() => assert.match(ui.text(), /fixture-one/))
   await act(() => delay(2_100))
   assert.equal(sessionReads, 2)
+})
+
+test('authorization links accept only HTTP(S), and unsafe prompt input explains why it cannot submit', async (t) => {
+  const ui = await mount(t)
+  const { ProviderAuthInteraction } = await import('../src/components/ProviderAuthInteraction.js')
+  const onRespond = t.mock.fn()
+  const open = t.mock.method(ui.window, 'open', () => null)
+  const valid = 'https://auth.example.invalid/link'
+  const blocked = 'data:text/plain,fixture'
+  const active = authSnapshot({ notices: [
+    { type: 'auth_url', url: blocked, at: fixtureTime, instructions: null },
+    { type: 'info', at: fixtureTime, message: '授权帮助', links: [
+      { url: blocked, label: '不可打开' }, { url: valid, label: '查看说明' }, { url: '/relative', label: '相对地址' },
+    ] },
+  ] })
+  await ui.render(createElement(ProviderAuthInteraction, { session: active, busy: false, onRespond, onCancel() {} }))
+  assert.deepEqual([...ui.window.document.querySelectorAll('a')].map(({ href }) => href), [valid])
+  assert.doesNotMatch(ui.text(), /打开授权页/)
+  assert.equal(open.mock.callCount(), 0)
+  const input = ui.get<HTMLInputElement>('form input')
+  await act(() => ui.input(input, '  !fixture'))
+  assert.equal(input.getAttribute('aria-invalid'), 'true')
+  assert.match(ui.get('[role=alert]').textContent ?? '', /不能以 ! 开头/)
+  assert.equal(ui.button('继续').disabled, true)
+  await act(() => ui.input(input, 'fixture\tvalue'))
+  assert.match(ui.get('[role=alert]').textContent ?? '', /不能包含控制字符/)
+  assert.equal(ui.button('继续').disabled, true)
+  assert.equal(onRespond.mock.callCount(), 0)
 })
 
 test('model settings has no manual fallback, protects read-only entries, and confirms shared overwrite, cancel and logout', async (t) => {
@@ -346,6 +388,72 @@ test('custom endpoints can be saved from a direct local probe and removed only a
   await ui.until(() => assert.deepEqual(writes, ['upsert', 'select', 'delete']))
 })
 
+test('the ready-model add entry keeps discovery visible and tests relay and local endpoints without activating them', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const ready = { ...unconfigured, provider: 'openai', modelId: 'fixture-one', modelReady: true, hasAnyConfiguredProvider: true }
+  const calls: string[] = []
+  const localId = 'local-ollama-ipv6'
+  const relayId = 'relay-fixture-model'
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    if (url === providerPath) return Response.json(catalog([
+      provider('openai', { authStatus: credential('environment') }), provider('anthropic'), provider('github-copilot'),
+    ]))
+    if (url === sessionsPath) return Response.json([])
+    if (url === '/v1/system/local-runtimes/probe') return Response.json({
+      ...noProbe, candidates: [{ runtime: 'ollama', baseUrl: 'http://[::1]:11434/v1',
+        api: 'openai-completions', authMode: 'none', models: [{ id: 'fixture-local' }] }],
+    })
+    if (url === relayPath) {
+      calls.push('relay')
+      assert.equal(JSON.parse(String(init?.body)).selectAsActiveBrain, false)
+      return Response.json({
+        ...brain, effectiveBrainModel: ready, providerId: relayId, modelId: 'fixture-relay', provider: provider(relayId),
+      }, { status: 201 })
+    }
+    if (url === `/v1/system/custom-providers/${localId}` && init?.method === 'PUT') {
+      calls.push('custom')
+      return Response.json(provider(localId, { origin: 'models_json', editableCustom: true, customAuthMode: 'none' }))
+    }
+    if (url === brainPath && init?.method === 'PUT') calls.push('unexpected activation')
+    if (url === `${brainPath}/test`) {
+      const target = JSON.parse(String(init?.body))
+      calls.push(target.provider)
+      return Response.json({ ...target, checkedAt: fixtureTime, latencyMs: 5, ok: true,
+        replyPreview: 'OK', errorCode: null, errorMessage: null })
+    }
+    assert.fail(String(url))
+  } })
+  function Timeline() {
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(MainTimeline, { ...emptyMain, effectiveBrainModel: ready, providerRuntime: runtime, onOpenModelSettings() {} })
+  }
+  await ui.render(createElement(Timeline))
+  await act(() => ui.get('.damiao-model-chip').click())
+  await act(() => ui.button('新增提供方').click())
+  const dialog = ui.get('[role=dialog]')
+  await ui.until(() => assert.match(dialog.textContent ?? '', /\[::1\]:11434.*Claude.*OpenAI.*GitHub Copilot.*接入中转站/))
+  assert.equal(dialog.querySelector('[data-testid=provider-model-picker]'), null)
+  await act(() => ui.button('接入中转站', dialog).click())
+  const form = ui.get<HTMLFormElement>('form', dialog)
+  assert.equal(ui.get<HTMLInputElement>('input[type=checkbox]', form).checked, false)
+  await act(() => {
+    ui.input(ui.get<HTMLInputElement>('input[placeholder^=https]', form), 'https://relay.example.invalid/v1')
+    ui.input(ui.get<HTMLInputElement>('input[type=password]', form), 'fixture-key')
+    ui.input(ui.get<HTMLInputElement>('input[maxlength="200"]', form), 'fixture-relay')
+  })
+  await act(() => ui.button('保存并测试', form).click())
+  await ui.until(() => assert.match(dialog.textContent ?? '', /连通性测试通过/))
+  assert.ok(ui.button('测试连通性', form))
+  await act(() => ui.button('完成', form).click())
+  await act(() => ui.button('使用本机模型', dialog).click())
+  const custom = ui.get<HTMLFormElement>('form', dialog)
+  assert.equal(ui.get<HTMLInputElement>('input[type=checkbox]', custom).checked, false)
+  await act(() => ui.button('保存并测试', custom).click())
+  await ui.until(() => assert.deepEqual(calls, ['relay', relayId, 'custom', localId]))
+  assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one')
+})
+
 test('composer protects draft, image and quote until readiness, and recovery actions remain explicit', async (t) => {
   const ui = await mount(t)
   const { MainTimeline } = await import('../src/components/MainTimeline.js')
@@ -366,14 +474,22 @@ test('composer protects draft, image and quote until readiness, and recovery act
   const reason = '一段应完整保留的失败原因\n上游返回模型暂不可用'
   const onSendMessage = t.mock.fn(async (_payload: unknown) => {})
   const onOpenModelSettings = t.mock.fn()
-  function Timeline({ ready }: { ready: boolean }) {
+  function Timeline({ ready }: { ready: boolean | null }) {
     const runtime = useProviderAuthRuntime(unusedApi, false)
     return createElement(MainTimeline, {
       ...emptyMain, messages: [old], brainFailures: { [old.id]: reason }, providerRuntime: runtime,
-      effectiveBrainModel: ready ? { ...unconfigured, modelReady: true, provider: 'openai', modelId: 'org/fixture-one' } : unconfigured,
+      isLoading: ready === null,
+      effectiveBrainModel: ready === null ? null : ready
+        ? { ...unconfigured, modelReady: true, provider: 'openai', modelId: 'org/fixture-one' } : unconfigured,
       composerSession: session, onSendMessage, onOpenModelSettings,
     })
   }
+  await ui.render(createElement(Timeline, { ready: null }))
+  assert.equal(ui.get<HTMLButtonElement>('[aria-label="发送消息"]').disabled, true)
+  await act(() => ui.get('textarea').dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  assert.equal(onSendMessage.mock.callCount(), 0)
+  assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, '请查看这张图')
+  assert.match(ui.get('[aria-label="待发送图片"]').textContent ?? '', /fixture.png/)
   await ui.render(createElement(Timeline, { ready: false }))
   assert.match(ui.text(), /草稿、图片和引用会留在原处/)
   assert.match(ui.text(), /未连接模型/)
@@ -408,10 +524,11 @@ test('composer protects draft, image and quote until readiness, and recovery act
   assert.deepEqual(onSendMessage.mock.calls[1]?.arguments, [{ content: `请查看这张图\n${attachment.path}`, quote }])
 })
 
-test('quick chip tests the current model, then switches without reusing the old connectivity result', async (t) => {
+test('quick chip releases in-flight tests on target changes, quick switches, and unmount', async (t) => {
   const ui = await mount(t)
   const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
   const called: string[] = []
+  const probes: { modelId: string; signal: AbortSignal; response: PromiseWithResolvers<Response> }[] = []
   let current = { ...unconfigured, provider: 'openai', modelId: 'fixture-one', modelReady: true }
   const discovered = models.map(({ id, name, reasoning }) => ({ id, name, reasoning, provider: 'openai', recommendedFor: '', strengths: [] }))
   const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
@@ -419,8 +536,11 @@ test('quick chip tests the current model, then switches without reusing the old 
     if (url === sessionsPath) return Response.json([])
     if (url === `${brainPath}/test`) {
       called.push('test')
-      return Response.json({ provider: 'openai', modelId: current.modelId, checkedAt: fixtureTime, latencyMs: 5,
-        ok: true, replyPreview: 'OK', errorCode: null, errorMessage: null })
+      const { modelId } = JSON.parse(String(init?.body))
+      assert.ok(init?.signal)
+      const response = Promise.withResolvers<Response>()
+      probes.push({ modelId, signal: init.signal, response })
+      return response.promise
     }
     if (url === brainPath) {
       if (init?.method === 'PUT') {
@@ -444,17 +564,46 @@ test('quick chip tests the current model, then switches without reusing the old 
   await act(() => ui.get('.damiao-model-chip').click())
   await ui.until(() => assert.equal(ui.get<HTMLSelectElement>('select').options.length, 2))
   await act(() => ui.button('测试连通性').click())
-  await ui.until(() => assert.match(ui.text(), /连通性测试通过 · 5 ms/))
-  const choices = ui.get<HTMLSelectElement>('select')
-  await act(() => ui.input(choices, choices.options[1]!.value))
+  assert.equal(probes[0]?.modelId, 'fixture-one')
+  assert.equal(probes[0]?.signal.aborted, false)
+  current = { ...current, modelId: 'fixture-two' }
+  await act(() => {
+    ui.client.setQueryData(queryKeys.brainModelSettings, { ...brain, effectiveBrainModel: current, models: discovered })
+  })
   await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-two'))
-  assert.doesNotMatch(ui.text(), /连通性测试通过/)
-  assert.deepEqual(called, ['test', 'switch'])
+  assert.equal(probes[0]?.signal.aborted, true)
+  assert.equal(ui.button('测试连通性').disabled, false)
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[1]?.modelId, 'fixture-two')
+  const result = (modelId: string, latencyMs: number) => Response.json({
+    provider: 'openai', modelId, checkedAt: fixtureTime, latencyMs, ok: true,
+    replyPreview: 'OK', errorCode: null, errorMessage: null,
+  })
+  await act(() => probes[0]!.response.resolve(result('fixture-one', 100)))
+  assert.doesNotMatch(ui.text(), /100 ms/)
+  assert.equal(probes[1]?.signal.aborted, false)
+  await act(() => probes[1]!.response.resolve(result('fixture-two', 5)))
+  await ui.until(() => assert.match(ui.text(), /连通性测试通过 · 5 ms/))
+  assert.deepEqual(called, ['test', 'test'])
   await act(() => ui.button('模型设置').click())
   assert.equal(settings.mock.callCount(), 1)
   await act(() => ui.get('.damiao-model-chip').click())
   await act(() => ui.button('新增提供方').click())
   assert.equal(add.mock.callCount(), 1)
+  await act(() => ui.get('.damiao-model-chip').click())
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[2]?.signal.aborted, false)
+  const choices = ui.get<HTMLSelectElement>('select')
+  assert.equal(choices.disabled, false)
+  await act(() => ui.input(choices, choices.options[0]!.value))
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
+  assert.equal(probes[2]?.signal.aborted, true)
+  probes[2]!.response.resolve(result('fixture-two', 10))
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[3]?.signal.aborted, false)
+  await ui.render(null)
+  assert.equal(probes[3]?.signal.aborted, true)
+  probes[3]!.response.resolve(result('fixture-one', 10))
 })
 
 test('Live Desk rests only when the unready model is not working or disconnected', () => {
@@ -483,11 +632,15 @@ test('timeline renders a linked unknown decision safely, rejects a forged card, 
   const spoof = { ...future, id: DecisionId.make('fixture-spoof'), kind: 'external_write',
     proposal: { cardMessageId: 'other-message', title: '不可见伪造提案' } }
   const standalone = { ...future, id: DecisionId.make('fixture-legacy'), kind: 'external_write', proposal: { title: '独立旧提案' } }
+  const standaloneNull = { ...standalone, id: DecisionId.make('fixture-null'), proposal: { cardMessageId: null, title: '空值独立提案' } }
+  const standaloneEmpty = { ...standalone, id: DecisionId.make('fixture-empty'), proposal: { cardMessageId: '', title: '空串独立提案' } }
   const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MainTimeline, {
-    ...emptyMain, messages: [message], pendingDecisions: [future, spoof, standalone],
+    ...emptyMain, messages: [message], pendingDecisions: [future, spoof, standalone, standaloneNull, standaloneEmpty],
   })))
   assert.equal(markup.match(/unknown-decision-card/g)?.length, 1)
   assert.match(markup, /future_kind · 只读/)
   assert.match(markup, /独立旧提案/)
+  assert.match(markup, /空值独立提案/)
+  assert.match(markup, /空串独立提案/)
   assert.doesNotMatch(markup, /不可见伪造提案/)
 })

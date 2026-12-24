@@ -151,10 +151,17 @@ export function hasProtectedComposerInput(input: {
 
 const control = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/
 const safe = (value: string) => !control.test(value) && !value.trimStart().startsWith('!')
+export function promptValueError(prompt: ProviderAuthPrompt, value: string): string | null {
+  if (prompt.type === 'select') return null
+  if (control.test(value)) return '输入不能包含控制字符。'
+  if (value.trimStart().startsWith('!')) return '输入不能以 ! 开头，也不支持命令。'
+  return null
+}
+
 export function validPromptValue(prompt: ProviderAuthPrompt, value: string): boolean {
   if (value.length > 4096) return false
   if (prompt.type === 'select') return prompt.options.some(({ id }) => id === value)
-  return safe(value) && (Boolean(value.trim()) || (prompt.type === 'text' && prompt.allowEmpty))
+  return !promptValueError(prompt, value) && (Boolean(value.trim()) || (prompt.type === 'text' && prompt.allowEmpty))
 }
 
 export type BrowserFeedback = 'idle' | 'ok' | 'blocked'

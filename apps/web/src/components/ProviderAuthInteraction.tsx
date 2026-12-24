@@ -1,28 +1,29 @@
 import type { ProviderAuthNotice, ProviderAuthPrompt, ProviderAuthSessionSnapshot } from '@damiao/contracts'
 import { Copy, ExternalLink } from 'lucide-react'
-import { useEffect, useReducer, useState } from 'react'
+import { useEffect, useId, useReducer, useState } from 'react'
 import {
-  bindOnboardingClock, copyOnboardingText, openAuthorizationPage, readOnboardingTime,
+  bindOnboardingClock, copyOnboardingText, isHttpUrl, openAuthorizationPage, readOnboardingTime,
 } from '../services/onboardingBrowser.js'
-import { deviceSecondsLeft, initialDeviceFeedback, isActiveSession, updateDeviceFeedback, validPromptValue } from '../tea/providerAuth.js'
+import { deviceSecondsLeft, initialDeviceFeedback, isActiveSession, promptValueError, updateDeviceFeedback, validPromptValue } from '../tea/providerAuth.js'
 import { Button } from './ui/button.js'
 
 function AuthorizationLink({ url, copyCode }: { readonly url: string; readonly copyCode?: string }) {
   const [state, dispatch] = useReducer(updateDeviceFeedback, initialDeviceFeedback)
+  const safeUrl = isHttpUrl(url)
   return <>
     <div className="flex flex-wrap gap-2">
       {copyCode ? <Button onClick={() => void copyOnboardingText(copyCode).then((ok) =>
         dispatch({ type: 'copy', result: ok ? 'ok' : 'blocked' }))}>
         <Copy size={14} strokeWidth={1.5} />复制设备码
       </Button> : null}
-      <Button onClick={() => dispatch({ type: 'open', result: openAuthorizationPage(url) ? 'ok' : 'blocked' })}>
+      {safeUrl ? <Button onClick={() => dispatch({ type: 'open', result: openAuthorizationPage(url) ? 'ok' : 'blocked' })}>
         <ExternalLink size={14} strokeWidth={1.5} />打开授权页
-      </Button>
+      </Button> : null}
     </div>
     {state.copy !== 'idle' ? <p role="status">{state.copy === 'ok'
       ? '设备码已复制' : '剪贴板不可用，请选中上方设备码手动复制。'}</p> : null}
     {state.open === 'ok' ? <p role="status">已打开授权页</p> : null}
-    {state.open === 'blocked' ? <p role="status">弹窗未打开，请使用普通链接：
+    {safeUrl && state.open === 'blocked' ? <p role="status">弹窗未打开，请使用普通链接：
       <a className="wrap-anywhere underline" href={url} target="_blank" rel="noreferrer">{url}</a>
     </p> : null}
   </>
@@ -35,14 +36,21 @@ function Countdown({ notice, expiresAt }: {
   const [now, setNow] = useState(readOnboardingTime)
   useEffect(() => bindOnboardingClock(setNow), [])
   const seconds = deviceSecondsLeft(notice, expiresAt, now)
+  const total = Math.max(1, deviceSecondsLeft(notice, expiresAt, Date.parse(notice.at)))
   const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-  return <p className="tabular-nums" data-testid="device-code-countdown">{seconds ? `设备码有效剩余 ${time}` : '设备码已过有效时间'}</p>
+  return <div className="space-y-1">
+    <p className="tabular-nums" data-testid="device-code-countdown">{seconds ? `设备码有效剩余 ${time}` : '设备码已过有效时间'}</p>
+    <progress className="block h-1 w-full accent-[var(--damiao-text-secondary)]"
+      aria-label="设备码剩余有效期" max={total} value={Math.min(seconds, total)} />
+  </div>
 }
 
 function AuthPrompt({ prompt, busy, onRespond }: {
   readonly prompt: ProviderAuthPrompt; readonly busy: boolean; readonly onRespond: (value: string) => void
 }) {
   const [value, setValue] = useState('')
+  const errorId = useId()
+  const error = promptValueError(prompt, value)
   return <form className="space-y-2" onSubmit={(event) => {
     event.preventDefault()
     if (busy || !validPromptValue(prompt, value)) return
@@ -56,10 +64,12 @@ function AuthPrompt({ prompt, busy, onRespond }: {
         {prompt.options.map((option) => <option key={option.id} value={option.id}>{option.label}{option.description ? ` · ${option.description}` : ''}</option>)}
       </select> : <input
         className="damiao-onboarding-field" type={prompt.type === 'secret' ? 'password' : 'text'}
+        aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
         autoComplete="off" spellCheck={false} value={value} maxLength={4096} placeholder={prompt.placeholder}
         onChange={(event) => setValue(event.target.value)}
       />}
     </label>
+    {error ? <p id={errorId} role="alert" className="text-[var(--damiao-danger-text)]">{error}</p> : null}
     <Button variant="default" type="submit" disabled={busy || !validPromptValue(prompt, value)}>
       {prompt.type === 'text' && prompt.allowEmpty && !value.trim() ? '留空继续' : '继续'}
     </Button>
@@ -98,7 +108,7 @@ export function ProviderAuthInteraction({ session, busy, onRespond, onCancel }: 
     {active ? session.notices.map((notice, index) => notice.type === 'progress' || notice.type === 'info'
       ? <div key={`${notice.at}-${index}`} className="text-[var(--damiao-text-secondary)]">
         {notice.message}
-        {notice.type === 'info' ? notice.links.map(({ url, label }, linkIndex) => <a key={linkIndex}
+        {notice.type === 'info' ? notice.links.filter(({ url }) => isHttpUrl(url)).map(({ url, label }, linkIndex) => <a key={linkIndex}
           className="ml-2 wrap-anywhere underline" href={url} target="_blank" rel="noreferrer">{label ?? url}</a>) : null}
       </div> : null) : null}
     {active && session.activePrompt ? <AuthPrompt key={session.activePrompt.promptId} prompt={session.activePrompt} busy={busy} onRespond={onRespond} /> : null}

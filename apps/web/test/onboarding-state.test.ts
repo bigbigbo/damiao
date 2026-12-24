@@ -32,9 +32,14 @@ test('auth views recover an active session, and stale list/poll snapshots cannot
   assert.equal(ended.snapshots[0]?.warning, '未同步')
   assert.equal(ended.snapshots[0]?.activePrompt, null)
   assert.equal(applyAuthSnapshot(ended, authSnapshot({ revision: 4 })), ended)
+  const cancelled = applyAuthSnapshot(advanced, authSnapshot({ status: 'cancelled', revision: 3, finishedAt: fixtureTime }))
+  assert.equal(applyAuthSnapshot(cancelled, two), cancelled)
   const missing = markAuthSessionUnavailable(advanced, sessionId)
   assert.equal(missing.snapshots.length, 0)
   assert.equal(applyAuthSnapshot(missing, two), missing)
+  assert.equal(applyAuthSnapshot(missing, terminal), missing)
+  const successor = authSnapshot({ sessionId: 'pauth_22345678-1234-1234-1234-123456789abc' })
+  assert.deepEqual(applyAuthSnapshot(missing, successor).snapshots, [successor])
   assert.equal(markAuthSessionUnavailable(ended, sessionId), ended)
 })
 
@@ -128,6 +133,11 @@ test('read decoders tolerate future kinds but attach proposals only with a match
     assert.equal(extractReplyReadReceipts([linked], [unmatched])[0]?.mode, 'replied')
   }
   assert.equal(hasProposalCard({ ...decision, proposal: {} }), false)
+  for (const cardMessageId of [null, '', '  ']) {
+    const standalone = { ...decision, proposal: { cardMessageId } }
+    assert.equal(hasProposalCard(standalone), false)
+    assert.equal(matchesProposalCard(standalone, linked, ref), false)
+  }
   assert.equal(matchesProposalCard(decision, { ...linked, role: 'user' }, ref), false)
   const widget = { kind: 'capability_suggestion', category: 'skills', targetTab: 'skills', reasonSummary: 'Synthetic hint' }
   assert.equal(Option.isSome(decodeInlineWidgetRef(widget)), true)

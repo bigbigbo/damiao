@@ -1,5 +1,16 @@
 import { Clock, Context, Effect, Layer, Schedule } from 'effect'
 
+function parseHttpUrl(url: string): URL | null {
+  try {
+    const target = new URL(url)
+    return target.protocol === 'https:' || target.protocol === 'http:' ? target : null
+  } catch {
+    return null
+  }
+}
+
+export const isHttpUrl = (url: string): boolean => parseHttpUrl(url) !== null
+
 class OnboardingBrowser extends Context.Service<OnboardingBrowser, {
   readonly copy: (text: string) => Effect.Effect<boolean>
   readonly open: (url: string) => Effect.Effect<boolean>
@@ -9,10 +20,10 @@ class OnboardingBrowser extends Context.Service<OnboardingBrowser, {
       onSuccess: () => true, onFailure: () => false,
     })),
     open: (url) => Effect.sync(() => {
+      const target = parseHttpUrl(url)
+      if (!target) return false
       let tab: Window | null = null
       try {
-        const target = new URL(url)
-        if (target.protocol !== 'https:' && target.protocol !== 'http:') return false
         tab = window.open('about:blank', '_blank')
         if (!tab) return false
         tab.opener = null

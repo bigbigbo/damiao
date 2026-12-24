@@ -57,7 +57,7 @@ export function useProviderPanel(runtime: ProviderAuthRuntime) {
     void run(async () => {
       const result = await Effect.runPromise(confirmation.type === 'logout'
         ? api.logoutProviderAuth(provider.id, true) : api.deleteCustomProvider(provider.id))
-      await commitProviderChange(client, result)
+      commitProviderChange(client, result)
       return { type: 'home' }
     })
   }

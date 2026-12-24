@@ -3,7 +3,10 @@ import { test } from 'node:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { JSDOM } from 'jsdom'
+import { queryKeys } from '../src/queries/keys.js'
 import { readHostCredentials } from '../src/services/host-credentials.js'
+import { emptyAuthRegistry } from '../src/tea/providerAuth.js'
+import { brain, catalog, fixtureTime, models, provider } from './onboarding-fixtures.js'
 
 test('host credential priority clears one-time input while preserving unrelated URL state', () => {
   const dom = new JSDOM('', { url: 'http://localhost:5174/focus?limit=1#pair=fragment&view=day' })
@@ -74,6 +77,18 @@ test('remote App saves, replaces and clears the stored token across reloads, inc
   const { createWorkspaceRouter } = await import('../src/router.js')
   const root = createRoot(window.document.getElementById('root')!)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const scopedCache = [
+    [queryKeys.providers, catalog([provider('fixture')])],
+    [queryKeys.providerModels('fixture'), { providerId: 'fixture', models }],
+    [queryKeys.providerAuthSessions, emptyAuthRegistry],
+    [[...queryKeys.providerAuthSessions, 'poll'], true],
+    [queryKeys.localRuntimes, { checkedAt: fixtureTime, candidates: [] }],
+    [queryKeys.brainModelSettings, { ...brain, models: [] }],
+  ] as const
+  const seedPriorHost = () => { for (const [key, data] of scopedCache) client.setQueryData<unknown>(key, data) }
+  const assertPriorHostCleared = () => {
+    for (const [key] of scopedCache) assert.equal(client.getQueryData(key), undefined, `Stale host cache: ${key.join('/')}`)
+  }
   context.after(async () => {
     await act(() => root.unmount())
     client.clear()
@@ -113,8 +128,12 @@ test('remote App saves, replaces and clears the stored token across reloads, inc
   assert.equal(window.document.title, 'Nova')
 
   await openSettings()
+  seedPriorHost()
   await submitToken('#settings-daemon-token', updatedToken)
   assert.equal(window.localStorage.getItem(tokenKey), updatedToken, 'replacement persists before bootstrap completes')
+  assertPriorHostCleared()
+  assert.equal(query<HTMLButtonElement>('[aria-label="发送消息"]')?.disabled, true)
+  assert.doesNotMatch(window.document.body.textContent ?? '', /桌边待命/)
   await act(() => releaseUpdate?.())
   await mount('reload-with-updated-token')
   assert.equal(bootstrapTokens.at(-1), `Bearer ${updatedToken}`)
@@ -124,18 +143,22 @@ test('remote App saves, replaces and clears the stored token across reloads, inc
   const clear = [...window.document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
     .find((button) => button.textContent === '清除凭证')
   assert.ok(clear && !clear.disabled)
+  seedPriorHost()
   await act(() => clear.click())
   assert.equal(window.localStorage.getItem(tokenKey), null)
+  assertPriorHostCleared()
   const callsAfterClear = bootstrapTokens.length
   await mount('reload-after-clear')
   assert.ok(query('#daemon-token-input'))
   assert.equal(bootstrapTokens.length, callsAfterClear)
 
   window.localStorage.setItem(tokenKey, rejectedToken)
+  seedPriorHost()
   await mount('reload-with-rejected-token')
   assert.equal(bootstrapTokens.at(-1), `Bearer ${rejectedToken}`)
   assert.ok(query('#daemon-token-input'))
   assert.equal(window.localStorage.getItem(tokenKey), null)
+  assertPriorHostCleared()
   const callsAfter401 = bootstrapTokens.length
   await mount('reload-after-401')
   assert.ok(query('#daemon-token-input'))

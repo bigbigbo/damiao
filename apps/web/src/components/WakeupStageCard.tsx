@@ -36,7 +36,7 @@ export function WakeupStageCard({ runtime, model, compact = false, focusRef, onE
       </CardHeader>
       <CardContent className="space-y-3">
         <div hidden={compact}>
-          <ProviderAuthPanel runtime={runtime} wakeup effectiveModel={model} />
+          <ProviderAuthPanel runtime={runtime} wakeup={!ready} addMode={ready} effectiveModel={model} />
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {compact ? <Button size="xs" onClick={onExpand}>展开连接选项</Button> : null}

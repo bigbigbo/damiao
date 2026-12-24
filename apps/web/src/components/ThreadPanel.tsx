@@ -72,7 +72,7 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({
   assistantName = defaultAssistantName,
-  effectiveBrainModel = null,
+  effectiveBrainModel,
   providerRuntime,
   brainModels = [],
   onOpenModelSettings,
@@ -141,9 +141,10 @@ export function ThreadPanel({
   const showLiveActivity = !browsingHistory && !isArchived
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
   const decisionById = new Map(threadDecisions.map((decision) => [decision.id, decision]))
-  const needsModel = effectiveBrainModel?.modelReady === false
+  const needsModel = effectiveBrainModel !== undefined && effectiveBrainModel?.modelReady !== true
   const isBrainRunning = streamingDrafts.length > 0 || replyMutation.isPending || Boolean(pendingSource)
   async function handleReply(payload: ComposerSubmission) {
+    if (needsModel) throw new Error('请先连接模型，再发送消息。')
     if (!currentThread || currentThread.status === 'closed') {
       throw new Error('该旁聊已归档，无法发送消息。')
     }
@@ -283,10 +284,10 @@ export function ThreadPanel({
               testId="thread-composer"
               assistantName={assistantName}
               session={session}
-              modelReady={effectiveBrainModel?.modelReady}
+              modelReady={!needsModel}
               onConfigureModel={onOpenModelSettings}
               modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
-                model={effectiveBrainModel} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}
+                model={effectiveBrainModel ?? null} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}
               /> : undefined}
               uploadImage={api.uploadImage}
               onSubmit={handleReply}

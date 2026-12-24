@@ -1,6 +1,6 @@
 import { Cable, SlidersHorizontal } from 'lucide-react'
 import { useState } from 'react'
-import type { CustomProviderApi, CustomProviderAuthMode, ProviderCatalogItem } from '@damiao/contracts'
+import type { CustomProviderApi, CustomProviderAuthMode, EffectiveBrainModel, ProviderCatalogItem } from '@damiao/contracts'
 import { useEndpointForm } from '../hooks/useEndpointForm.js'
 import { useProviderModels, type ProviderAuthRuntime } from '../queries/providerAuth.js'
 import { formatApiError } from '../services/errors.js'
@@ -22,18 +22,22 @@ interface EndpointProps {
   readonly editing?: ProviderCatalogItem
   readonly initial?: Partial<EndpointDraft>
   readonly wakeup?: boolean
+  readonly effectiveModel?: EffectiveBrainModel | null
   readonly onClose: () => void
   readonly onSaved?: (providerId: string) => void
 }
 
-export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, onClose, onSaved }: EndpointProps) {
+export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, effectiveModel, onClose, onSaved }: EndpointProps) {
   const relay = kind === 'relay'
-  const { draft, change, saved, validation, feedback, busy, submit, sharedChangeConfirmed, setSharedChangeConfirmed } =
-    useEndpointForm(runtime, kind, { activate: Boolean(wakeup), ...initial }, editing?.id)
+  const { draft, change, setActivate, saved, validation, feedback, busy, submit, sharedChangeConfirmed, setSharedChangeConfirmed } =
+    useEndpointForm(runtime, kind, initial ?? {}, Boolean(wakeup && effectiveModel?.modelReady !== true), editing?.id)
   const [referenceProvider, setReferenceProvider] = useState('')
   const reference = useProviderModels(runtime.api, referenceProvider || undefined)
   const referenceModels = reference.data?.models.filter(({ api }) => APIs.some((value) => value === api)) ?? []
 
+  const activationChoice = <label className="flex items-center gap-2">
+    <input type="checkbox" checked={draft.activate} onChange={(event) => setActivate(event.target.checked)} />设为当前大脑
+  </label>
   const protocolSelection = <label className="block space-y-1">
     <span className="block">API 协议</span>
     <select className="damiao-onboarding-field" value={draft.api}
@@ -112,9 +116,8 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
         </div>
         {reference.isError ? <p role="alert">{formatApiError(reference.error)}</p> : null}
         {draft.baseModelRef ? <p>协议：{referenceModels.find(({ id }) => id === draft.baseModelRef?.modelId)?.api}。仅继承模型能力参数。</p> : protocolSelection}
-        <label className="flex items-center gap-2"><input type="checkbox" checked={draft.activate}
-          onChange={(e) => change({ activate: e.target.checked })} />设为当前大脑</label>
-      </details> : protocolSelection}
+        {activationChoice}
+      </details> : <>{protocolSelection}{activationChoice}</>}
       {editing ? <label className="flex items-start gap-2">
         <input type="checkbox" checked={sharedChangeConfirmed} onChange={(event) => setSharedChangeConfirmed(event.target.checked)} />
         确认替换现有配置及可能与 Pi CLI 共享的凭据（{sharedCredentialFile}）。
@@ -128,7 +131,7 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
       {!saved ? <Button disabled={busy} onClick={() => submit(false)}>仅保存配置</Button> : null}
       {saved && onSaved ? <Button disabled={busy} onClick={() => onSaved(saved.provider)}>选择生效模型</Button> : null}
       <Button variant="default" type="submit" disabled={busy}>
-        {busy ? '正在处理…' : saved ? '测试连通性' : relay || wakeup ? '连接并测试' : '保存并测试'}
+        {busy ? '正在处理…' : saved ? '测试连通性' : draft.activate ? '连接并测试' : '保存并测试'}
       </Button>
     </div>
   </form>
