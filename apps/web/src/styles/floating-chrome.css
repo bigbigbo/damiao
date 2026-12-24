@@ -76,7 +76,7 @@
 }
 
 .damiao-chrome-glass,
-.damiao-composer-shell {
+.damiao-composer-stack {
   border: 1px solid var(--damiao-chrome-edge);
   background-color: var(--damiao-chrome-fill);
   box-shadow: var(--damiao-chrome-rim), var(--damiao-chrome-shadow);
@@ -210,7 +210,7 @@
   border-start-end-radius: 0;
 }
 
-.damiao-composer-shell {
+.damiao-composer-stack {
   --damiao-chrome-fill: var(--damiao-chrome-composer-fill);
   position: relative;
   isolation: isolate;
@@ -220,11 +220,11 @@
   transition: background-color 200ms var(--damiao-ease-out), border-color 200ms var(--damiao-ease-out), box-shadow 240ms var(--damiao-ease-out);
 }
 
-.damiao-composer-shell:hover {
+.damiao-composer-stack:hover {
   border-color: var(--damiao-border-strong);
 }
 
-.damiao-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"]) {
+.damiao-composer-stack:has(> .damiao-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"])) {
   --damiao-chrome-fill: var(--damiao-chrome-composer-focus);
   border-color: color-mix(in srgb, var(--damiao-focus-color) 45%, var(--damiao-chrome-edge));
   box-shadow: var(--damiao-chrome-rim), var(--damiao-chrome-shadow), 0 0 0 2px color-mix(in srgb, var(--damiao-focus-color) 12%, transparent);
