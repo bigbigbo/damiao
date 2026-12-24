@@ -4,7 +4,6 @@ import { ArrowLeft, Columns2, Menu, MessageSquare, Pencil, RefreshCw, Search } f
 import type { Ref } from 'react'
 import { useInlineRename } from '../hooks/useInlineRename.js'
 import { GlassButton } from './liquid-glass/glass-button.js'
-import { Badge } from './ui/badge.js'
 import { StatusDot } from './ui/status-dot.js'
 
 function searchShortcutLabel() {
@@ -130,11 +129,16 @@ export function TopBar({
         />
         {sideChatBadge ? (
           sideChatBadge === 'archived' ? (
-            <Badge variant="outline" data-testid="topbar-archived-badge" className="shrink-0 px-1.5 text-[10px] text-[var(--damiao-text-muted)]">
+            <span
+              data-testid="topbar-archived-badge"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-black/[0.06] bg-black/[0.035] px-2 py-0.5 text-[10.5px] font-medium leading-3.5 text-[var(--damiao-text-muted)] dark:border-white/[0.08] dark:bg-white/[0.05]"
+            >
               已归档
-            </Badge>
+            </span>
           ) : (
-            <Badge variant="outline" className="shrink-0 px-1.5 text-[10px]">独立旁聊</Badge>
+            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-black/[0.07] bg-black/[0.045] px-2 py-0.5 text-[10.5px] font-medium leading-3.5 text-[var(--damiao-text-secondary)] dark:border-white/[0.10] dark:bg-white/[0.08]">
+              独立旁聊
+            </span>
           )
         ) : null}
         {appVersionSlot ? <div ref={appVersionSlot} className="flex min-w-0 max-w-[40%] items-center gap-2" /> : null}
