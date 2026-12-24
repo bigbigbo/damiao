@@ -60,18 +60,18 @@
     transparent);
 }
 
-.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::before,
-.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::after {
+.damiao-workspace:has(> .damiao-aura-field:is([data-aura-mode="ambient"], [data-aura-mode="listening"]))::before,
+.damiao-workspace:has(> .damiao-aura-field:is([data-aura-mode="ambient"], [data-aura-mode="listening"]))::after {
   background: color-mix(in srgb, var(--damiao-bg-canvas) 18%, transparent);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
 }
 
-.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::before {
+.damiao-workspace:has(> .damiao-aura-field:is([data-aura-mode="ambient"], [data-aura-mode="listening"]))::before {
   mask-image: linear-gradient(to bottom, black 50%, transparent);
 }
 
-.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::after {
+.damiao-workspace:has(> .damiao-aura-field:is([data-aura-mode="ambient"], [data-aura-mode="listening"]))::after {
   mask-image: linear-gradient(to top, black var(--damiao-chrome-bottom), transparent);
 }
 
