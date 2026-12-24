@@ -1,4 +1,5 @@
 import { ArrowDown } from 'lucide-react'
+import { GlassButton } from './liquid-glass/glass-button.js'
 import { cn } from './ui/cn.js'
 
 export interface ScrollToLatestButtonProps {
@@ -28,27 +29,22 @@ export function ScrollToLatestButton({
         className,
       )}
     >
-      <button
-        type="button"
-        data-testid="scroll-to-latest-button"
-        aria-label={ariaLabel}
-        onClick={onClick}
-        className={cn(
-          'pointer-events-auto inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-elevated)]/95 px-3.5 py-1.5 text-xs font-medium text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-card)] backdrop-blur-md transition-[background-color,border-color,color,scale] duration-150',
-          'hover:border-[var(--damiao-border-strong)] hover:bg-[var(--damiao-surface-subtle-hover)] active:scale-[0.97]',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--damiao-focus-color)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--damiao-bg-canvas)]',
-          'motion-reduce:transition-none motion-reduce:active:scale-100',
-        )}
+      <GlassButton
+        asChild
+        size="sm"
+        surface="liquid"
+        tint={0.72}
+        pull={false}
+        className="damiao-glass-scroll pointer-events-auto"
       >
-        {unreadCount > 0 ? (
-          <span
-            aria-hidden="true"
-            className="size-1.5 shrink-0 rounded-full bg-amber-500"
-          />
-        ) : null}
-        <span>{label}</span>
-        <ArrowDown className="size-3.5 shrink-0 text-[var(--damiao-text-secondary)]" strokeWidth={1.75} aria-hidden="true" />
-      </button>
+        <button type="button" data-testid="scroll-to-latest-button" aria-label={ariaLabel} onClick={onClick}>
+          {unreadCount > 0 ? (
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+          ) : null}
+          <span>{label}</span>
+          <ArrowDown className="size-3.5 shrink-0 text-[var(--damiao-text-secondary)]" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </GlassButton>
     </div>
   )
 }

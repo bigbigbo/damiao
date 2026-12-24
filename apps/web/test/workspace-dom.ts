@@ -1,7 +1,14 @@
 import { JSDOM } from 'jsdom'
 
-export function mountDom() {
-  const dom = new JSDOM('<div id="root"></div>', { url: 'https://workspace.test', pretendToBeVisual: true })
+export function mountDom(url = 'https://workspace.test') {
+  const dom = new JSDOM('<div id="root"></div>', {
+    url,
+    pretendToBeVisual: true,
+    beforeParse(window) {
+      // Exercise the no-renderer path without jsdom's unimplemented canvas diagnostics.
+      window.HTMLCanvasElement.prototype.getContext = () => null
+    },
+  })
   const { window } = dom
   let focused = true
   window.document.hasFocus = () => focused
@@ -12,12 +19,16 @@ export function mountDom() {
   const globals = {
     window, self: window, document: window.document, scrollTo() {}, IS_REACT_ACT_ENVIRONMENT: true,
     Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
+    Event: window.Event, KeyboardEvent: window.KeyboardEvent,
+    HTMLButtonElement: window.HTMLButtonElement, HTMLFieldSetElement: window.HTMLFieldSetElement,
+    HTMLInputElement: window.HTMLInputElement, HTMLSlotElement: window.HTMLSlotElement,
+    HTMLIFrameElement: window.HTMLIFrameElement, ShadowRoot: window.ShadowRoot,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     MutationObserver: window.MutationObserver,
     requestAnimationFrame: window.requestAnimationFrame.bind(window),
     cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
     getComputedStyle: window.getComputedStyle.bind(window),
-    CSS: { escape: (value: string) => value },
+    CSS: { escape: (value: string) => value, supports: () => false },
   }
   const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   Object.assign(globalThis, globals)

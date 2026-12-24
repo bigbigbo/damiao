@@ -5,12 +5,24 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { MainTimeline } from '../src/components/MainTimeline.js'
+import { ScrollToLatestButton } from '../src/components/ScrollToLatestButton.js'
 import { ThreadPanel } from '../src/components/ThreadPanel.js'
 import type { ApiClient } from '../src/services/api.js'
 import { mountDom } from './workspace-dom.js'
 
 const stamp = '2026-12-15T10:00:00.000Z'
+
+test('SSR keeps the glass jump button accessible without a browser', () => {
+  const render = (visible: boolean) => renderToStaticMarkup(createElement(ScrollToLatestButton, {
+    visible, unreadCount: 2, onClick() {},
+  }))
+  assert.equal(render(false), '')
+  const markup = render(true)
+  assert.match(markup, /<button[^>]+aria-label="滚动到最新消息，有 2 条新消息"/)
+  assert.match(markup, /data-testid="scroll-to-latest-button"/)
+})
 
 function makeMessage(seq: number, role: Message['role'] = 'assistant', threadId: ThreadId | null = null): Message {
   return {

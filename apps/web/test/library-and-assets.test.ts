@@ -476,8 +476,14 @@ test('search, scope tabs and the kind filter drive the list query', async (conte
   const { act, window, click, until, query } = await mountWorkspace(context, ['/library'], server)
   await until(() => query(`[data-testid="library-card-${auditId}"]`))
 
-  await click('[data-testid="library-scope-library"]')
+  const scopes = query('[role="radiogroup"][aria-label="资料库范围"]')!
+  const all = scopes.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')!
+  await act(() => {
+    all.focus()
+    all.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  })
   await until(() => !query(`[data-testid="library-card-${auditId}"]`) && query(`[data-testid="library-card-${contractId}"]`))
+  assert.equal(scopes.querySelector('[role="radio"][aria-checked="true"]')?.textContent, '资料库')
   assert.ok(server.listRequests.some((search) => search.includes('scope=library')))
 
   await click('[data-testid="library-scope-archived"]')

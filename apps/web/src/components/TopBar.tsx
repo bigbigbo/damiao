@@ -3,14 +3,9 @@ import { maxThreadTitleLength } from '@damiao/contracts'
 import { ArrowLeft, Columns2, Menu, MessageSquare, Pencil, RefreshCw, Search } from 'lucide-react'
 import type { Ref } from 'react'
 import { useInlineRename } from '../hooks/useInlineRename.js'
+import { GlassButton } from './liquid-glass/glass-button.js'
 import { Badge } from './ui/badge.js'
-import { Button } from './ui/button.js'
-import { cn } from './ui/cn.js'
 import { StatusDot } from './ui/status-dot.js'
-
-const pill = 'h-10 rounded-full px-2.5 shadow-2xs md:h-7 md:px-3'
-const idlePill = 'border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-elevated)]/65 text-[var(--damiao-text-secondary)] hover:border-[var(--damiao-border-strong)] hover:bg-[var(--damiao-surface-elevated)] hover:text-[var(--damiao-text-primary)]'
-const openPill = 'border-transparent bg-stone-800 text-[#faf8f5] hover:bg-stone-700 dark:bg-[var(--damiao-choice-bg)] dark:text-[var(--damiao-choice-text)] dark:hover:bg-[var(--damiao-choice-hover)]'
 
 function searchShortcutLabel() {
   return typeof window !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(window.navigator.platform) ? '⌘K' : 'Ctrl+K'
@@ -168,43 +163,45 @@ export function TopBar({
         ) : null}
       </div>
 
-      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 shrink-0 items-center gap-2">
         {appActionsSlot ? <div ref={appActionsSlot} className="flex items-center gap-1" /> : null}
         {showMiniAppSplitToggle ? (
-          <Button
-            variant={isMiniAppSplit ? 'subtle' : 'outline'}
-            size="sm"
-            onClick={onToggleMiniAppSplit}
-            className={cn(pill, 'hidden md:inline-flex', isMiniAppSplit ? openPill : idlePill)}
-            aria-label={isMiniAppSplit ? '全宽查看' : '分屏对话'}
-            title={isMiniAppSplit ? '全宽查看' : '分屏对话'}
-          >
-            <Columns2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span className="hidden lg:inline">{isMiniAppSplit ? '全宽查看' : '分屏对话'}</span>
-          </Button>
+          <GlassButton asChild material="tinted" size="sm" pull={false} className="damiao-glass-toolbar hidden! md:inline-flex!">
+            <button
+              type="button"
+              onClick={onToggleMiniAppSplit}
+              data-split={isMiniAppSplit}
+              aria-label={isMiniAppSplit ? '全宽查看' : '分屏对话'}
+              title={isMiniAppSplit ? '全宽查看' : '分屏对话'}
+            >
+              <Columns2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden lg:inline">{isMiniAppSplit ? '全宽查看' : '分屏对话'}</span>
+            </button>
+          </GlassButton>
         ) : null}
         {onReturnMain ? (
-          <Button variant="ghost" size="sm" onClick={onReturnMain} aria-label="返回主对话" title="返回主对话"
-            className="h-10 rounded-full px-2.5 text-[var(--damiao-text-secondary)] md:h-7">
-            {isSideChat ? <ArrowLeft className="size-3.5" strokeWidth={1.5} /> : <MessageSquare className="size-3.5" strokeWidth={1.5} />}
-            <span className="hidden lg:inline">返回主对话</span>
-          </Button>
+          <GlassButton asChild material="tinted" size="sm" pull={false} className="damiao-glass-toolbar">
+            <button type="button" onClick={onReturnMain} aria-label="返回主对话" title="返回主对话">
+              {isSideChat ? <ArrowLeft className="size-3.5" strokeWidth={1.5} /> : <MessageSquare className="size-3.5" strokeWidth={1.5} />}
+              <span className="hidden lg:inline">返回主对话</span>
+            </button>
+          </GlassButton>
         ) : null}
         {onSearchConversations ? (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onSearchConversations}
-            aria-label="搜索会话"
-            title={`搜索会话 (${searchShortcutLabel()})`}
-            aria-keyshortcuts="Meta+K Control+K"
-            data-testid="topbar-search-button"
-            className={cn(pill, 'w-10 px-0 md:w-auto md:gap-1.5 md:px-2.5', idlePill)}
-          >
-            <Search className="size-4 md:size-3.5" aria-hidden="true" strokeWidth={1.5} />
-            <span className="hidden text-[12px] lg:inline">搜索</span>
-            <kbd className="hidden font-sans text-[10.5px] text-[var(--damiao-text-muted)] md:inline">{searchShortcutLabel()}</kbd>
-          </Button>
+          <GlassButton asChild material="tinted" size="sm" pull={false} className="damiao-glass-toolbar w-10 md:w-auto">
+            <button
+              type="button"
+              onClick={onSearchConversations}
+              aria-label="搜索会话"
+              title={`搜索会话 (${searchShortcutLabel()})`}
+              aria-keyshortcuts="Meta+K Control+K"
+              data-testid="topbar-search-button"
+            >
+              <Search className="size-4 md:size-3.5" aria-hidden="true" strokeWidth={1.5} />
+              <span className="hidden text-[12px] lg:inline">搜索</span>
+              <kbd className="hidden font-sans text-[10.5px] text-[var(--damiao-text-secondary)] md:inline">{searchShortcutLabel()}</kbd>
+            </button>
+          </GlassButton>
         ) : null}
       </div>
     </header>
