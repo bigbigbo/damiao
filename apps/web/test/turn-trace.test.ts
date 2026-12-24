@@ -270,9 +270,27 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   const toggle = (kind: 'thinking-block' | 'tool-group') => query(`[data-testid="turn-${kind}"] button`)!
   const click = async (node: HTMLElement) => act(async () => { node.click() })
 
-  await render([sender], [draft])
-  await click(query('[data-testid="streaming-stop-button"]')!)
+  await render([sender], [draft], true)
+  assert.equal(query('[data-testid="streaming-stop-button"]'), null)
+  const stopButton = query('[data-testid="main-composer-stop"]')!
+  assert.ok(stopButton)
+  assert.equal(query('[data-testid="main-composer"] button[aria-label="发送消息"]'), null)
+  await click(stopButton)
   assert.equal(stops, 1)
+
+  const input = query('#main-composer-input') as HTMLTextAreaElement
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
+  await act(async () => {
+    setValue.call(input, '排队消息')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.equal(query('[data-testid="main-composer-stop"]'), null)
+  assert.ok(query('[data-testid="main-composer"] button[aria-label="发送消息"]'))
+  await act(async () => {
+    setValue.call(input, '')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.ok(query('[data-testid="main-composer-stop"]'))
   assert.equal(toggle('thinking-block').textContent, '思考用时 <1 秒')
   assert.equal(toggle('thinking-block').getAttribute('aria-expanded'), 'true')
   assert.equal(toggle('tool-group').textContent, '已读取 2 项，已搜索 1 项')

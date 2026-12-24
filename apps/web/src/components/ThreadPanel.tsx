@@ -34,12 +34,19 @@ import type { MessageItemProps } from './MessageItem.js'
 import { ReopenSideChatButton } from './ReopenSideChatButton.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
+import {
+  findUnreadDividerMessageId,
+  shouldShowTimeDivider,
+  TimeDivider,
+  UnreadDivider,
+} from './TimelineDivider.js'
 import { Button } from './ui/button.js'
 
 export interface ThreadPanelProps {
   readonly assistantName?: string
   readonly api: ApiClient
   readonly threadId: ThreadId
+  readonly unreadDividerAfterSeq?: number | undefined
   readonly listedThread?: Thread
   readonly onReopenThread?: (thread: Thread) => Promise<unknown>
   readonly aroundSeq?: EventSeq
@@ -68,6 +75,7 @@ export function ThreadPanel({
   assistantName = defaultAssistantName,
   api,
   threadId,
+  unreadDividerAfterSeq,
   listedThread,
   onReopenThread,
   aroundSeq,
@@ -146,6 +154,7 @@ export function ThreadPanel({
 
   const hasContent = messages.length > 0 || threadDecisions.length > 0
   const assetsByReply = mapAssetsToReplies(messages, threadAssets)
+  const unreadDividerMessageId = browsingHistory ? undefined : findUnreadDividerMessageId(messages, unreadDividerAfterSeq)
 
   return (
     <section
@@ -159,7 +168,7 @@ export function ThreadPanel({
         data-testid="thread-timeline-scroll"
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6"
       >
-        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
+        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
           {threadQuery.isLoading && !thread ? (
             <div className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在加载话题上下文...</div>
           ) : null}
@@ -187,29 +196,34 @@ export function ThreadPanel({
           ) : null}
 
           {[
-            ...messages.map((message) => (
-              <ConversationTurn key={turnMessageKey(message)} messageItem={{
-                message, assistantName,
-                readReceipt: mergedReadReceipts[message.id],
-                brainQueue: showLiveActivity ? brainQueue : undefined,
-                steerBrain: api.steerBrain,
-                assets: assetsByReply.get(message.id),
-                assetApi: api, bookmarks, onOpenAsset, onOpenThreadById: onOpenThread,
-                onReply: showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined,
-                onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) }),
-              }} />
-            )),
+            ...messages.flatMap((message, index) => {
+              const previous = index > 0 ? messages[index - 1] : undefined
+              const showTime = shouldShowTimeDivider(previous, message)
+              const showUnread = unreadDividerMessageId === message.id
+              const items = []
+              if (showTime) items.push(<TimeDivider key={`time:${message.id}`} iso={message.createdAt} />)
+              if (showUnread) items.push(<UnreadDivider key={`unread:${message.id}`} />)
+              items.push(
+                <ConversationTurn key={turnMessageKey(message)} messageItem={{
+                  message, assistantName,
+                  readReceipt: mergedReadReceipts[message.id],
+                  brainQueue: showLiveActivity ? brainQueue : undefined,
+                  steerBrain: api.steerBrain,
+                  assets: assetsByReply.get(message.id),
+                  assetApi: api, bookmarks, onOpenAsset, onOpenThreadById: onOpenThread,
+                  onReply: showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined,
+                  onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) }),
+                }} />,
+              )
+              return items
+            }),
             ...(showLiveActivity ? visibleDrafts.map((draft) => (
               <ConversationTurn key={turnDraftKey(draft.id)}
-                streamingCard={{ assistantName, draft, isStopping: isStoppingBrain, onStop: onStopBrain, compact: true }} />
+                streamingCard={{ assistantName, draft, compact: true }} />
             )) : []),
           ]}
           {showLiveActivity && !visibleDrafts.length && isRunning ? (
-            <BrainStreamingCard
-              assistantName={assistantName}
-              isStopping={isStoppingBrain}
-              onStop={onStopBrain}
-            />
+            <BrainStreamingCard assistantName={assistantName} />
           ) : null}
 
           {threadDecisions.map((decision) => (

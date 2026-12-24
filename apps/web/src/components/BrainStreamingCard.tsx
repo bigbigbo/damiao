@@ -1,4 +1,3 @@
-import { Square } from 'lucide-react'
 import type { TurnBlock } from '@damiao/contracts'
 import type { StreamingActivityStep, StreamingDraft } from '../queries/keys.js'
 import { MarkdownContent } from './MarkdownContent.js'
@@ -8,8 +7,6 @@ import { TurnTrace, type TraceDisclosure } from './TurnTrace.js'
 export interface BrainStreamingCardProps {
   readonly assistantName: string
   readonly draft?: StreamingDraft
-  readonly isStopping?: boolean
-  readonly onStop?: () => void
   readonly compact?: boolean
   readonly disclosure?: TraceDisclosure | undefined
 }
@@ -38,8 +35,6 @@ function summarizeHeaderStatus(
 export function BrainStreamingCard({
   assistantName,
   draft,
-  isStopping = false,
-  onStop,
   compact = false,
   disclosure,
 }: BrainStreamingCardProps) {
@@ -70,20 +65,6 @@ export function BrainStreamingCard({
             <span className="damiao-shimmer-text truncate">{headerStatus}</span>
           </span>
         </div>
-
-        {onStop && !draft?.settledBy ? (
-          <button
-            type="button"
-            data-testid="streaming-stop-button"
-            disabled={isStopping}
-            onClick={onStop}
-            title="立即停止当前推理回合"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--damiao-text-secondary)] transition-colors hover:border-[var(--damiao-danger-border)] hover:bg-[var(--damiao-danger-surface)] hover:text-[var(--damiao-danger-text)] disabled:opacity-50 cursor-pointer"
-          >
-            <Square className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />
-            <span>{isStopping ? '停止中...' : '停止'}</span>
-          </button>
-        ) : null}
       </div>
 
       {blocks.length ? (

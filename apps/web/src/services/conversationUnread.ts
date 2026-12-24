@@ -11,6 +11,7 @@ import { parseEventSummary } from './payloads.js'
 
 const storageKey = 'damiao.conversation-read.v1'
 export type UnreadCounts = Readonly<Partial<Record<ConversationKey, number>>>
+export type UnreadDividers = Readonly<Partial<Record<ConversationKey, number>>>
 
 function loadCursors(): { baseline?: number; read: Partial<Record<ConversationKey, number>> } {
   const read: Partial<Record<ConversationKey, number>> = {}
@@ -34,11 +35,14 @@ export function createConversationUnread() {
   let baseline = savedBaseline
   let cursor = 0
   let active: ConversationKey | null = 'main'
+  let lastFocused: ConversationKey | null = 'main'
   let counts: UnreadCounts = {}
+  let dividers: UnreadDividers = {}
   let recovery: AbortController | undefined
   const seenUnread = new Map<ConversationKey, Set<number>>()
   const closed = new Set<ConversationKey>()
   const listeners = new Set<() => void>()
+  const dividerListeners = new Set<() => void>()
 
   function persist() {
     writeConversationStorage(storageKey, JSON.stringify({ baseline, read }))
@@ -51,6 +55,23 @@ export function createConversationUnread() {
     else delete next[key]
     counts = next
     for (const listener of listeners) listener()
+  }
+
+  function publishDivider(key: ConversationKey, afterSeq: number | undefined) {
+    if (dividers[key] === afterSeq) return
+    const next = { ...dividers }
+    if (afterSeq !== undefined) next[key] = afterSeq
+    else delete next[key]
+    dividers = next
+    for (const listener of dividerListeners) listener()
+  }
+
+  function clearDivider(key: ConversationKey) {
+    publishDivider(key, undefined)
+  }
+
+  function hasUnreadAfter(messages: MessagePage['messages'], after: number): boolean {
+    return messages.some(({ seq, role, silent }) => seq > after && role !== 'user' && !silent)
   }
 
   function readCursor(key: ConversationKey): number {
@@ -97,6 +118,7 @@ export function createConversationUnread() {
     delete read[key]
     seenUnread.delete(key)
     publish(key, 0)
+    clearDivider(key)
     return hadCursor
   }
 
@@ -106,6 +128,12 @@ export function createConversationUnread() {
       return () => { listeners.delete(listener) }
     },
     getSnapshot: () => counts,
+    subscribeDividers(listener: () => void) {
+      dividerListeners.add(listener)
+      return () => { dividerListeners.delete(listener) }
+    },
+    getDividersSnapshot: () => dividers,
+    clearDivider,
 
     dispose() {
       recovery?.abort()
@@ -114,8 +142,17 @@ export function createConversationUnread() {
 
     select(key: ConversationKey | null) {
       if (key === active) return
+      if (key !== null && lastFocused !== null && key !== lastFocused) {
+        clearDivider(lastFocused)
+      }
+      if (key !== null) lastFocused = key
       active = key
-      if (key && !closed.has(key)) markRead(key)
+      if (key && !closed.has(key)) {
+        if ((seenUnread.get(key)?.size ?? 0) > 0) {
+          publishDivider(key, readCursor(key))
+        }
+        markRead(key)
+      }
     },
 
     dismiss(key: ConversationKey) {
@@ -125,6 +162,7 @@ export function createConversationUnread() {
 
     reopen(key: ConversationKey, through?: number) {
       const wasClosed = closed.delete(key)
+      if (wasClosed) clearDivider(key)
       if (wasClosed || through !== undefined) markRead(key, through ?? cursor)
     },
 
@@ -132,7 +170,12 @@ export function createConversationUnread() {
       cursor = Math.max(cursor, event.seq)
       if (event.type !== 'message.created') return
       const { threadId, role, silent } = parseEventSummary(event)
-      if (role && role !== 'user' && !silent) addUnread(threadId ? threadConversation(threadId) : 'main', [event.seq])
+      const key = threadId ? threadConversation(threadId) : 'main'
+      if (role === 'user') {
+        if (key === active) clearDivider(key)
+        return
+      }
+      if (role && !silent) addUnread(key, [event.seq])
     },
 
     async bootstrap(snapshot: Bootstrap, api: Pick<ApiClient, 'getMessages' | 'getThread'>) {
@@ -157,25 +200,53 @@ export function createConversationUnread() {
         }
         if (changed) persist()
       }
-      if (active && (active === 'main' || !openKeys || openKeys.has(active))) markRead(active)
+      const activeOpen = active && (active === 'main' || !openKeys || openKeys.has(active))
+      if (activeOpen && active === 'main') {
+        const after = readCursor('main')
+        if (after < through && hasUnreadAfter(snapshot.messages, after)) {
+          publishDivider('main', after)
+        }
+        markRead('main')
+      }
 
       const recover = async (threadId: ThreadId | null) => {
         const key = threadId ? threadConversation(threadId) : 'main'
         const after = readCursor(key)
-        if (key === active || closed.has(key) || after >= through) return
+        const isActiveThread = key === active && activeOpen && threadId !== null
+        if ((key === active && !isActiveThread) || closed.has(key) || after >= through) {
+          if (isActiveThread) markRead(key)
+          return
+        }
 
         // Recover only the snapshot interval. Newer messages arrive over the live stream.
-        let page: MessagePage = threadId
-          ? await Effect.runPromise(api.getThread(threadId, { limit: 100, before: EventSeq.make(through + 1) }, signal), { signal })
-          : snapshot
-        for (;;) {
-          if (signal.aborted || closed.has(key) || readCursor(key) >= through) return
-          addUnread(key, page.messages.filter(({ role, silent }) => role !== 'user' && !silent).map(({ seq }) => seq))
-          const before = page.nextBefore
-          if (before === null || before <= readCursor(key) + 1) return
-          page = threadId
-            ? await Effect.runPromise(api.getThread(threadId, { limit: 100, before }, signal), { signal })
-            : await Effect.runPromise(api.getMessages({ limit: 100, before }, signal), { signal })
+        try {
+          let page: MessagePage = threadId
+            ? await Effect.runPromise(api.getThread(threadId, { limit: 100, before: EventSeq.make(through + 1) }, signal), { signal })
+            : snapshot
+          let foundUnread = false
+          for (;;) {
+            if (signal.aborted || closed.has(key) || readCursor(key) >= through) return
+            if (isActiveThread) {
+              if (hasUnreadAfter(page.messages, after)) {
+                foundUnread = true
+                break
+              }
+            } else {
+              addUnread(key, page.messages.filter(({ role, silent }) => role !== 'user' && !silent).map(({ seq }) => seq))
+            }
+            const before = page.nextBefore
+            if (before === null || before <= readCursor(key) + 1) break
+            page = threadId
+              ? await Effect.runPromise(api.getThread(threadId, { limit: 100, before }, signal), { signal })
+              : await Effect.runPromise(api.getMessages({ limit: 100, before }, signal), { signal })
+          }
+          if (isActiveThread && !signal.aborted && !closed.has(key)) {
+            if (foundUnread && key === active) publishDivider(key, after)
+            if (key === active) markRead(key)
+          }
+        } catch (error) {
+          if (isActiveThread && !signal.aborted && !closed.has(key) && key === active) markRead(key)
+          throw error
         }
       }
 

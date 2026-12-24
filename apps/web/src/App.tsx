@@ -117,6 +117,7 @@ export function App() {
     else openMain()
   }))
   const unreadCounts = useSyncExternalStore(unread.subscribe, unread.getSnapshot, unread.getSnapshot)
+  const unreadDividers = useSyncExternalStore(unread.subscribeDividers, unread.getDividersSnapshot, unread.getDividersSnapshot)
 
   useDisposeOnUnmount(composerSessions)
   useDisposeOnUnmount(unread)
@@ -414,6 +415,7 @@ export function App() {
     <MainTimeline
       assistantName={assistantName}
       messages={viewingMainHistory ? mainHistory.messages : timelineQuery.messages}
+      unreadDividerAfterSeq={viewingMainHistory ? undefined : unreadDividers.main}
       readReceipts={viewingMainHistory ? mergeReadReceiptRecords(readReceipts, Object.values(mainHistory.readReceipts)) : readReceipts}
       brainFailures={brainFailures}
       threads={allKnownThreads}
@@ -577,6 +579,7 @@ export function App() {
               api={api}
               assistantName={assistantName}
               threadId={activeThread.id}
+              unreadDividerAfterSeq={aroundSeq !== undefined ? undefined : unreadDividers[threadConversation(activeThread.id)]}
               listedThread={activeThread}
               onReopenThread={reopenThreadMutation.mutateAsync}
               aroundSeq={aroundSeq}

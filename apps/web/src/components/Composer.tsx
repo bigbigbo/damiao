@@ -61,6 +61,8 @@ export function Composer({
   const { draft, error, attachments, uploading, uploadError } = snapshot.context
   const quote = externalQuote === undefined ? snapshot.context.quote : externalQuote
   const isSubmitting = snapshot.matches('submitting')
+  const hasContentToSend = Boolean(draft.trim() || attachments.length)
+  const showStopButton = isRunning && Boolean(onStop) && !hasContentToSend
   const effectivePlaceholder = isRunning
     ? `${assistantName} 正在推进中，新消息将按顺序处理...`
     : placeholder
@@ -241,35 +243,35 @@ export function Composer({
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {isRunning && onStop ? (
+          <div className="flex items-center">
+            {showStopButton ? (
               <Button
-                variant="outline"
-                size="xs"
+                variant="default"
+                size="icon"
                 data-testid={testId ? `${testId}-stop` : 'composer-stop'}
                 disabled={isStopping}
-                aria-label="停止生成"
-                title="停止当前推理回合"
+                aria-label={isStopping ? '停止中' : '停止生成'}
+                title={isStopping ? '正在停止当前推理回合...' : '停止当前推理回合'}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={onStop}
-                className="h-10 gap-1 rounded-full border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/60 px-3 text-[11.5px] text-[var(--damiao-danger-text)] hover:bg-[var(--damiao-danger-surface)] md:h-8"
+                className="size-10 rounded-full md:size-8"
               >
-                <Square className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />
-                <span>{isStopping ? '停止中' : '停止'}</span>
+                <Square className="h-3 w-3 fill-current" strokeWidth={1.75} />
               </Button>
-            ) : null}
-
-            <Button
-              variant="default"
-              size="icon"
-              disabled={disabled || isSubmitting || uploading > 0 || (!draft.trim() && !attachments.length)}
-              aria-label="发送消息"
-              title={isRunning ? '发送并排队' : '发送消息'}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => void triggerSubmit()}
-              className="size-10 rounded-full disabled:border-transparent disabled:bg-[var(--damiao-surface-disabled)] disabled:bg-none disabled:text-[var(--damiao-text-muted)] disabled:opacity-70 disabled:shadow-none md:size-8"
-            >
-              <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
-            </Button>
+            ) : (
+              <Button
+                variant="default"
+                size="icon"
+                disabled={disabled || isSubmitting || uploading > 0 || !hasContentToSend}
+                aria-label="发送消息"
+                title={isRunning ? '发送并排队' : '发送消息'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void triggerSubmit()}
+                className="size-10 rounded-full disabled:border-transparent disabled:bg-[var(--damiao-surface-disabled)] disabled:bg-none disabled:text-[var(--damiao-text-muted)] disabled:opacity-70 disabled:shadow-none md:size-8"
+              >
+                <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </Button>
+            )}
           </div>
         </div>
       </div>
