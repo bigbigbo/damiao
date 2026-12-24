@@ -2,13 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, chmod, copyFile, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, open, stat } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { HerdrRuntimeSnapshot } from '@damiao/contracts'
 import { normalizedExecutablePath } from './executable-path.js'
+import { chmod, copyFile, mkdir, mkdtemp, rename, rm, writeFile } from './fenced-files.js'
 import { sanitizeHerdrExcerpt } from './herdr-redaction.js'
 import { readHerdrSettings, type HerdrSettings } from './herdr-settings.js'
 import { HerdrCommandFailure, makeHerdrSocketClient, resolveHerdrSocketPath } from './herdr-socket-client.js'
@@ -63,6 +64,9 @@ async function findBinary(env: NodeJS.ProcessEnv, name: string, configured?: str
 export async function findHerdrExecutable(env = buildHerdrExecEnv()) {
   return (await findBinary(env, process.platform === 'win32' ? 'herdr.exe' : 'herdr'))?.path ?? null
 }
+
+export const managedHerdrPath = (directory: string, platform: string = process.platform) =>
+  join(directory, 'bin', platform === 'win32' ? 'herdr.exe' : 'herdr')
 
 const maxReleaseBytes = 128 * 1024 * 1024
 
@@ -146,7 +150,7 @@ export function makeHerdrRuntime(directory: string, options: RuntimeOptions = {}
   const windows = platform === 'win32'
   const name = windows ? 'herdr.exe' : 'herdr'
   const bin = join(directory, 'bin')
-  const managed = join(bin, name)
+  const managed = managedHerdrPath(directory, platform)
   const context = new AsyncLocalStorage<Binding>()
   const starting = new Map<string, Promise<void>>()
   let installing: Promise<void> | undefined

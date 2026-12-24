@@ -371,13 +371,13 @@ test('MarkdownContent and chat bubbles render structured rich text without raw *
     createdAt: '2026-11-22T00:10:05.000Z',
   }
   const assistantHtml = renderToStaticMarkup(createElement(MessageItem, { message: assistantMessage }))
-  assert.match(assistantHtml, /rounded-tl-sm/)
-  assert.match(assistantHtml, /damiao-assistant-bubble/)
+  assert.match(assistantHtml, /data-testid="assistant-reply-body-msg-assistant-bubble"/)
+  assert.doesNotMatch(assistantHtml, /damiao-assistant-bubble/)
   assert.match(assistantHtml, /Damiao/)
   assert.match(assistantHtml, /<strong[^>]*>气泡组件<\/strong>/)
   assert.doesNotMatch(assistantHtml, /\*\*/)
 
-  // Streaming draft in MainTimeline and ThreadPanel keeps left-aligned secretary bubble style.
+  // Streaming stays inline with the assistant's conversation.
   const timelineHtml = renderToStaticMarkup(createElement(MainTimeline, {
     assistantName: '黑豆',
     messages: [{ ...userMessage, refs: [{ kind: 'thread', threadId: 'side-chat-1' }] }, assistantMessage],

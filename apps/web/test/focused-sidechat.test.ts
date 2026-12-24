@@ -238,6 +238,10 @@ test('workspace keeps drafts and asynchronous operations scoped to their convers
     if (path === '/v1/bootstrap') {
       return Response.json({
         ...snapshot(head, [main], threads),
+        effectiveBrainModel: {
+          provider: 'openai', modelId: 'fixture-model', thinkingLevel: null, source: 'configured',
+          authStatus: 'ready', modelReady: true, hasAnyConfiguredProvider: true,
+        },
         enabledMiniApps: [{ id: 'test-app', name: '测试应用', version: 'v1', permissions: [] }],
       })
     }

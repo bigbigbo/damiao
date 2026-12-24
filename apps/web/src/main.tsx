@@ -7,9 +7,11 @@ import { GlassSurfaceProvider } from './components/liquid-glass/glass-surface.js
 import { createWorkspaceQueryClient } from './queries/client.js'
 import { createWorkspaceRouter } from './router.js'
 import { initTheme } from './services/theme.js'
+import { initializeHostCredentials } from './services/host-credentials.js'
 import './styles/index.css'
 
 initTheme()
+initializeHostCredentials()
 
 const queryClient = createWorkspaceQueryClient()
 

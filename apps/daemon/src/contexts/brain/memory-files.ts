@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, readFile, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { mkdir, rename, writeFile } from '../../platform/fenced-files.js'
 
 export const standingMarkdownLimits = {
   'AGENTS.md': 4096,

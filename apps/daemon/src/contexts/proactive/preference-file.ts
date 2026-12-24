@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from '../../platform/fenced-files.js'
 import { join } from 'node:path'
 import { readMemoryFile } from '../brain/memory-files.js'
 

@@ -1,5 +1,6 @@
 import { createActor } from 'xstate'
 import { readConversationStorage, writeConversationStorage, type ConversationKey } from '../services/conversationStorage.js'
+import { hasProtectedComposerInput } from '../tea/providerAuth.js'
 import { composerMachine } from './composerMachine.js'
 
 const draftStorageKey = (key: ConversationKey) => `damiao.composer-draft.v1:${key}`
@@ -27,6 +28,13 @@ export function createComposerSession(key?: ConversationKey) {
 }
 
 export type ComposerSession = ReturnType<typeof createComposerSession>
+
+export function prefillEmptyComposer(session: ComposerSession, prompt: string) {
+  const snapshot = session.actor.getSnapshot()
+  if (snapshot.matches('submitting') || hasProtectedComposerInput(snapshot.context)) return
+  session.actor.start()
+  session.actor.send({ type: 'CHANGE_DRAFT', value: prompt })
+}
 
 export function createComposerSessions() {
   const sessions = new Map<ConversationKey, ComposerSession>()

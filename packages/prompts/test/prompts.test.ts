@@ -6,7 +6,9 @@ import { Schema } from 'effect'
 import fc from 'fast-check'
 import {
   agentPatrolSystemPrompt, agentPatrolUserPrompt, brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt,
-  herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt, proactiveBriefingPrompt,
+  capabilityGapHintPrompt,
+  herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt,
+  orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt, proactiveBriefingPrompt,
   proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
 } from '../src/index.js'
 
@@ -16,6 +18,10 @@ const fixtures = {
   'brain.persona': { name: 'Fixture Assistant', personality: 'Speak plainly.', instructions: 'Fixture instructions.' },
   'brain.user-turn': { content: 'Current fixture', quotedMessage: { role: 'assistant', content: 'Earlier fixture' } },
   'brain.pacing-nudge': { completedToolCalls: 10 },
+  'brain.capability-gap-hint': {
+    enabledConnectorsCount: 0, disabledConnectorsCount: 0, enabledSensorsCount: 0, herdrState: 'ready', discoveredSkillsCount: 3,
+    declinedCapabilities: ['connectors'],
+  },
   'brain.standing-context': {
     directory: '/tmp/example-state', sections: [{ label: 'USER.md', text: 'Example preference.', truncated: true }],
     proactiveIndex: '{"todos":[]}', warnings: [{ file: 'USER.md', size: 1025, limit: 1024, bytes: false }],
@@ -36,7 +42,15 @@ const fixtures = {
   'brain.herdr-worker-file': { file: '/tmp/example-task.md' },
   'brain.orchestration-draft.system': {},
   'brain.orchestration-draft.user': {
-    localClis: [{ name: 'example-cli', status: 'ready' }], currentMarkdown: '# Example', request: 'Draft a plan.',
+    localClis: [
+      { name: 'example-installed', status: 'ready', authState: 'unknown' },
+      { name: 'example-login', status: 'needs_login' },
+      { name: 'example-missing', status: 'missing', authState: 'not_applicable' },
+      { name: 'example-error', status: 'error', authState: 'unknown' },
+      { name: 'example-stopped', status: 'stopped' },
+      { name: 'example-incompatible', status: 'incompatible' },
+    ],
+    currentMarkdown: '# Example', request: 'Draft a plan.',
   },
   'brain.memory-metabolism.system': {},
   'brain.memory-metabolism.user': { journal: { 'journal/2026-01-01.md': '> Example' }, longTerm: { 'USER.md': '# Example' } },
@@ -51,11 +65,40 @@ const fixtures = {
   'search.rerank.user': { query: 'example query', candidates: [{ candidate: 0, field: 'title', title: 'Example', excerpt: 'Example evidence.' }], truncated: true },
   'connectors.agent-patrol.system': { readOnlyToolNames: ['example_read'], assistantName: 'Fixture Assistant' },
   'connectors.agent-patrol.user': { rawPrompt: 'Example patrol task.', readOnlyToolNames: ['example_read'] },
+  'model.connectivity': {},
+  'brain.onboarding-icebreaker.system': {},
+  'brain.onboarding-icebreaker': {
+    timeBucket: 'morning', assistantName: 'Fixture Assistant', modelLabel: 'Fixture Model',
+    installedClis: ['codex'], enabledSkillsCount: 1,
+  },
+  'onboarding.proposals': { pending: [{ kind: 'profile_update', id: 'example-1', version: 1, editable: true }] },
+  'onboarding.proposal-tool': { kind: 'profile', usage: 'description' },
 } satisfies { [P in RegisteredPrompt as P['id']]: Parameters<P['render']>[0] }
 
 function renderFixture(prompt: RegisteredPrompt, input: unknown = fixtures[prompt.id]): string {
   return (prompt.render as (input: unknown) => string)(input)
 }
+
+test('capability guidance suggests only live, non-declined gaps without vendor names', () => {
+  const input = fixtures['brain.capability-gap-hint']
+  const text = capabilityGapHintPrompt.render(input)
+  assert.match(text, /未就绪类别：sensors。已拒绝类别：connectors。/u)
+  assert.match(text, /严禁.*提及或建议配置/u)
+  assert.match(text, /寒暄.*不要重复.*每回合最多一次/u)
+  assert.equal(capabilityGapHintPrompt.render({ ...input, enabledSensorsCount: 1 }), '')
+  assert.equal(capabilityGapHintPrompt.render({ ...input, declinedCapabilities: ['connectors', 'sensors'] }), '')
+  assert.equal(capabilityGapHintPrompt.render({ ...input, declinedCapabilities: [], enabledConnectorsCount: 1, enabledSensorsCount: 1 }), '')
+  const partial = { ...input, declinedCapabilities: ['sensors'] as const, enabledConnectorsCount: 1, disabledConnectorsCount: 1 }
+  const targeted = capabilityGapHintPrompt.render(partial)
+  assert.match(targeted, /未就绪类别：connectors。已拒绝类别：sensors。/u)
+  assert.match(targeted, /未启用连接器，并传入其 focusConnectorId/u)
+  assert.equal(capabilityGapHintPrompt.render({ ...partial, declinedCapabilities: ['connectors', 'sensors'] }), '')
+  assert.throws(() => capabilityGapHintPrompt.render({ ...input, enabledConnectorsCount: -1 }), Schema.isSchemaError)
+  const source = readFileSync(new URL('../src/capability-gap.ts', import.meta.url), 'utf8')
+  for (const value of [text, targeted, source]) {
+    assert.doesNotMatch(value, /\b(?:github|gitlab|jira|slack|gmail|outlook|qq|discord|notion|composio|linear)\b/iu)
+  }
+})
 
 for (const prompt of PROMPT_REGISTRY) {
   test(`${prompt.id} validates input and renders deterministically`, () => {
@@ -71,6 +114,20 @@ for (const prompt of PROMPT_REGISTRY) {
     }
   })
 }
+
+test('orchestration drafts preserve probe evidence and reject invalid nested states', () => {
+  const fixture = fixtures['brain.orchestration-draft.user']
+  assert.deepEqual(JSON.parse(orchestrationDraftUserPrompt.render(fixture)), fixture)
+  for (const invalid of [{ status: 'absent' }, { authState: 'ready' }, { authState: undefined }, { authHint: 'unexpected' }]) {
+    assert.throws(() => renderFixture(orchestrationDraftUserPrompt, {
+      ...fixture, localClis: [{ ...fixture.localClis[0], ...invalid }],
+    }), Schema.isSchemaError)
+  }
+  const policy = orchestrationDraftSystemPrompt.render({})
+  assert.match(policy, /ready.*unknown.*登录未验证/u)
+  assert.match(policy, /needs_login.*需登录，不是未安装/u)
+  assert.match(policy, /missing 是未安装，error 是检测失败/u)
+})
 
 test('main and side chat keep their boundaries, schedule and asset rules', () => {
   const main = brainSystemPrompt.render({ scope: 'main' })

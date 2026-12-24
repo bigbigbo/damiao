@@ -12,6 +12,7 @@ import {
 } from '@damiao/contracts'
 import { Context, Effect, Layer } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
+import { agentHomeFence } from '../../platform/agent-home-lock.js'
 import { AssetIndex, toAssetRecord, type IndexedAsset } from './index-db.js'
 import { AssetManifest, type ManifestEntry } from './manifest.js'
 import {
@@ -121,9 +122,11 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
   const rootDir = options.rootDir ?? resolveAssetsRoot(agentHome, options.env)
   const libraryRoot = join(rootDir, LIBRARY_DIR)
   const uploads = resolve(agentHome, 'uploads')
-  ensureAssetDirs(rootDir)
-  const manifest = new AssetManifest(join(rootDir, MANIFEST_FILE))
-  const index = new AssetIndex(options.sqliteInMemory ? ':memory:' : join(agentHome, INDEX_DB_FILE))
+  const fence = agentHomeFence(agentHome)
+  const commit = <A>(write: () => A) => fence ? fence.commit(write) : write()
+  commit(() => ensureAssetDirs(rootDir))
+  const manifest = commit(() => new AssetManifest(join(rootDir, MANIFEST_FILE)))
+  const index = commit(() => new AssetIndex(options.sqliteInMemory ? ':memory:' : join(agentHome, INDEX_DB_FILE)))
   const reveal = options.reveal ?? revealWithFinder
   let cleanupTimer: ReturnType<typeof setInterval> | undefined
 
@@ -273,6 +276,11 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
 
   /** Reconciles manifest semantics and disk reality into the derived index; safe to call before every read. */
   function sync(): void {
+    if (fence?.signal.aborted) return
+    commit(syncIndex)
+  }
+
+  function syncIndex(): void {
     const entries = manifest.read()
     const semanticsByPath = new Map<string, ManifestEntry>()
     for (const entry of entries.values()) semanticsByPath.set(entry.path, entry)
@@ -626,7 +634,7 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
     rootDir,
     indexPath: index.location,
     manifestPath: join(rootDir, MANIFEST_FILE),
-    allocate,
+    allocate: (input: AllocateAssetInput) => commit(() => allocate(input)),
     list,
     search: (q: string, filters: Omit<AssetListQuery, 'q'> = {}) => list({ ...filters, q }),
     get: (id: string) => {
@@ -641,20 +649,20 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
       sync()
       return raw(id, entryName)
     },
-    update,
-    addLibraryFile,
+    update: (...args: Parameters<typeof update>) => commit(() => update(...args)),
+    addLibraryFile: (...args: Parameters<typeof addLibraryFile>) => commit(() => addLibraryFile(...args)),
     messageBookmarkIds,
-    bookmarkMessage,
-    removeMessageBookmark,
+    bookmarkMessage: (...args: Parameters<typeof bookmarkMessage>) => commit(() => bookmarkMessage(...args)),
+    removeMessageBookmark: (...args: Parameters<typeof removeMessageBookmark>) => commit(() => removeMessageBookmark(...args)),
     protectedPaths,
     isProtectedLibraryPath,
-    cleanupExpiredScratch,
+    cleanupExpiredScratch: (...args: Parameters<typeof cleanupExpiredScratch>) => commit(() => cleanupExpiredScratch(...args)),
     sync,
-    reindex() {
+    reindex: () => commit(() => {
       index.clear()
       sync()
       return index.query({ limit: 1 }).total
-    },
+    }),
     async revealInFinder(id: string) {
       const asset = requireAsset(id)
       const path = absolute(asset.relativePath)
@@ -664,11 +672,15 @@ export function makeAssets(agentHome: string, options: MakeAssetsOptions = {}) {
     },
     start() {
       sync()
-      cleanupExpiredScratch()
+      commit(cleanupExpiredScratch)
       cleanupTimer ??= setInterval(() => {
-        try { cleanupExpiredScratch() } catch (error) { console.error(error) }
+        try { commit(cleanupExpiredScratch) } catch (error) { console.error(error) }
       }, 24 * 60 * 60 * 1000)
       cleanupTimer.unref?.()
+    },
+    stopWriting() {
+      if (cleanupTimer) clearInterval(cleanupTimer)
+      cleanupTimer = undefined
     },
     stop() {
       if (cleanupTimer) clearInterval(cleanupTimer)
@@ -684,8 +696,15 @@ export class AssetsService extends Context.Service<AssetsService, Assets>()('@da
   static readonly layer = Layer.effect(this, Effect.gen(function* () {
     const { directory, assetsDirectory, sqliteInMemory } = yield* DaemonConfig
     return yield* Effect.acquireRelease(
-      Effect.sync(() => makeAssets(directory, { rootDir: assetsDirectory, sqliteInMemory })),
-      (service) => Effect.sync(() => service.stop()),
+      Effect.sync(() => {
+        const service = makeAssets(directory, { rootDir: assetsDirectory, sqliteInMemory })
+        agentHomeFence(directory)?.signal.addEventListener('abort', service.stopWriting, { once: true })
+        return service
+      }),
+      (service) => Effect.sync(() => {
+        agentHomeFence(directory)?.signal.removeEventListener('abort', service.stopWriting)
+        service.stop()
+      }),
     )
   }))
 }

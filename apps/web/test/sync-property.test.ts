@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventSeq, Message, MessageId, Thread, type AgentEvent, type Bootstrap, type MessagePage } from '@damiao/contracts'
+import {
+  Decision, DecisionExecutionView, EventSeq, Message, MessageId, MessageWriteRefs, OnboardingDecisionKind, QuoteRef, Thread,
+  type AgentEvent, type Bootstrap, type MessagePage,
+} from '@damiao/contracts'
 import { assertProperty, schemaArbitrary } from '@damiao/testing'
 import { QueryClient, type InfiniteData } from '@tanstack/react-query'
+import { Schema } from 'effect'
 import fc from 'fast-check'
 import { projectBrainDelta, projectEventMeta, projectRefreshedMeta } from '../src/queries/activityProjection.js'
 import { projectLatestThreadPage, projectLatestTimelinePage, selectConversationPages } from '../src/queries/conversationProjection.js'
@@ -83,6 +87,71 @@ test('replayed SSE and stale bootstrap snapshots cannot regress the live activit
       assert.deepEqual(meta.activeBrainMessages, expected)
       assert.deepEqual(projectRefreshedMeta(meta, bootstrap), meta)
     }
+  }))
+})
+
+test('out-of-order decision execution and answer SSE replays never regress either version', async () => {
+  const revision = Schema.Struct({
+    id: Decision.fields.id, kind: OnboardingDecisionKind,
+    version: Decision.fields.version, executionVersion: DecisionExecutionView.fields.executionVersion,
+  })
+  const createdAt = '2026-01-01T00:00:00.000Z'
+  const revisions = (decision: Decision | undefined) =>
+    [decision?.version, decision?.execution?.executionVersion, decision?.status]
+  await assertProperty(fc.asyncProperty(
+    schemaArbitrary(revision),
+    fc.shuffledSubarray([0, 1, 2], { minLength: 3, maxLength: 3 }),
+    async ({ id, kind, version: rawVersion, executionVersion }, ordering) => {
+      const version = rawVersion % 51
+      const stride = 1 + executionVersion % 20
+      const draft = { id, kind, version, threadId: null, createdAt, expiresAt: null, proposal: {} }
+      const execution = { updatedAt: createdAt, steps: [], lastError: null }
+      const snapshots: Decision[] = [
+        { ...draft, status: 'pending', answer: null,
+          execution: { ...execution, phase: 'applying', executionVersion: stride } },
+        { ...draft, status: 'pending', answer: null,
+          execution: { ...execution, phase: 'partially_failed', executionVersion: 2 * stride } },
+        { ...draft, version: version + 1, status: 'approved',
+          answer: { outcome: 'partial_manual_close' },
+          execution: { ...execution, phase: 'resolved_manual', executionVersion: 3 * stride } },
+      ]
+      let current = snapshots[0]!
+      const api = createApiClient({ getToken: () => 'fixture', fetchImpl: async () => Response.json(current) })
+      const client = new QueryClient()
+      try {
+        let latest = 0
+        for (const index of [1, 0, ...ordering, 2, 1, 2]) {
+          current = snapshots[index]!
+          await applySseEvent(client, api, {
+            seq: EventSeq.make(index + 1), entityId: id, createdAt: current.createdAt,
+            type: index === 2 ? 'decision.answered' : 'decision.execution_updated',
+            version: index === 2 ? current.version : current.execution!.executionVersion,
+            summary: index === 2 ? { kind: current.kind, status: current.status }
+              : { kind: current.kind, execution: current.execution! },
+          })
+          latest = Math.max(latest, index)
+          const expected = snapshots[latest]!
+          assert.deepEqual(revisions(client.getQueryData(queryKeys.decision(id))), revisions(expected))
+          const pending = client.getQueryData<Decision[]>(queryKeys.decisions)
+          assert.deepEqual(pending?.map(revisions), expected.status === 'pending' ? [revisions(expected)] : [])
+        }
+      } finally {
+        client.clear()
+      }
+    },
+  ))
+})
+
+test('strict message write refs round trip empty or one quote and reject additions', () => {
+  const decode = Schema.decodeUnknownSync(MessageWriteRefs)
+  const decodeOption = Schema.decodeUnknownOption(MessageWriteRefs)
+  const encode = Schema.encodeSync(MessageWriteRefs)
+  assertProperty(fc.property(schemaArbitrary(QuoteRef), (quote) => {
+    for (const refs of [[], [quote]]) {
+      assert.deepEqual(decode(JSON.parse(JSON.stringify(encode(refs)))), refs)
+    }
+    assert.equal(decodeOption([{ ...quote, decisionId: quote.messageId }])._tag, 'None')
+    assert.equal(decodeOption([quote, quote])._tag, 'None')
   }))
 })
 

@@ -384,6 +384,9 @@ export type DeleteComposioAccountResult = typeof DeleteComposioAccountResult.Typ
 export const LocalCliProbeStatus = Schema.Literals(['ready', 'needs_login', 'missing', 'error', 'stopped', 'incompatible'])
 export type LocalCliProbeStatus = typeof LocalCliProbeStatus.Type
 
+export const LocalCliAuthState = Schema.Literals(['authenticated', 'needs_login', 'unknown', 'not_applicable'])
+export type LocalCliAuthState = typeof LocalCliAuthState.Type
+
 export const LocalCliProbeItem = Schema.Struct({
   id: NonBlank,
   name: NonBlank,
@@ -393,6 +396,8 @@ export const LocalCliProbeItem = Schema.Struct({
   version: Schema.NullOr(NonBlank),
   detail: Schema.String,
   installUrl: Schema.NullOr(NonBlank),
+  authState: Schema.optionalKey(LocalCliAuthState),
+  authHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
 })
 export type LocalCliProbeItem = typeof LocalCliProbeItem.Type
 

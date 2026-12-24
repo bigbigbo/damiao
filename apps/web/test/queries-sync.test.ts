@@ -6,15 +6,19 @@ import {
   MessageId,
   ThreadId,
   type AgentEvent,
+  type ActionReceiptView,
   type Bootstrap,
+  type BrainDeltaFrame,
   type Decision,
   type Message,
   type MessagePage,
+  type OnboardingUpdatedSummary,
   type Thread,
   type ThreadPage,
 } from '@damiao/contracts'
 import { notifyManager, QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/react-query'
 import { queryKeys, type WorkspaceMetaSnapshot } from '../src/queries/keys.js'
+import { applyOnboardingSummary, promoteIcebreaker, resetOnboarding } from '../src/queries/onboarding.js'
 import {
   appendMainMessage,
   appendThreadMessage,
@@ -27,7 +31,152 @@ import {
   refreshWorkspaceMeta,
 } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
+import {
+  actionReceiptHosts, emptyOnboarding, prefillDraft, projectActionReceipts, projectIcebreakerDelta, projectOnboardingSummary,
+  showOnboardingRail, type OnboardingState,
+} from '../src/tea/onboarding.js'
+import { brain } from './onboarding-fixtures.js'
 import { mountDom } from './workspace-dom.js'
+
+const greeting = makeMessage(4)
+const generating: OnboardingUpdatedSummary = {
+  status: 'icebreaker_generating', stateVersion: 3, claimId: greeting.id, messageId: null, messageSeq: null, error: null,
+  mainTurnCount: 0, declinedCapabilities: [],
+  railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+}
+const sent: OnboardingUpdatedSummary = {
+  ...generating, status: 'icebreaker_sent', stateVersion: 4, messageId: greeting.id, messageSeq: greeting.seq,
+}
+const fragment = (text: string, version = 3): BrainDeltaFrame => ({
+  purpose: 'onboarding_icebreaker', messageId: greeting.id, threadId: null, text, onboardingStateVersion: version,
+})
+
+test('early greeting frames replay in order, overflow and F5 never show a fragment, and older frames cannot resurrect a greeting', () => {
+  let state = projectIcebreakerDelta(emptyOnboarding(), fragment('first'))
+  state = projectIcebreakerDelta(state, fragment(' second'))
+  const buffered = state
+  state = projectOnboardingSummary(state, generating, 'event')
+  assert.equal(state.icebreakerSlot?.text, 'first second')
+  assert.equal(projectIcebreakerDelta(state, fragment(' stale', 2)), state)
+  const reloaded = projectOnboardingSummary(buffered, generating, 'snapshot')
+  assert.equal(reloaded.icebreakerSlot?.text, '')
+  assert.equal(projectIcebreakerDelta(reloaded, fragment('tail')), reloaded)
+  const over = Array.from({ length: 33 }).reduce<OnboardingState>((acc) =>
+    projectIcebreakerDelta(acc, fragment('chunk')), emptyOnboarding())
+  assert.equal(over.earlyDeltaBuffer.length, 0)
+  assert.equal(projectOnboardingSummary(over, generating, 'event').icebreakerSlot?.text, '')
+  const failed = projectOnboardingSummary(state, { ...generating, stateVersion: 4, status: 'icebreaker_failed' }, 'event')
+  assert.equal(failed.icebreakerSlot, null)
+  assert.equal(projectIcebreakerDelta(failed, fragment('late', 5)), failed)
+  const moved = projectIcebreakerDelta(state, fragment(' new version', 4))
+  const advanced = projectOnboardingSummary(moved, { ...generating, stateVersion: 4 }, 'event')
+  assert.equal(advanced.icebreakerSlot?.text, 'first second new version')
+  assert.equal(projectIcebreakerDelta(advanced, fragment(' stale')), advanced)
+})
+
+test('terminal snapshots retain the isolated draft until anchored catch-up, and old-workspace pages cannot settle a new slot', async () => {
+  const client = new QueryClient()
+  try {
+    applyOnboardingSummary(client, generating, 'response')
+    applyBrainDelta(client, fragment('hello'))
+    applyOnboardingSummary(client, sent, 'snapshot')
+    const state = () => client.getQueryData<OnboardingState>(queryKeys.onboarding)!
+    assert.equal(state().icebreakerSlot?.phase, 'promoting')
+    assert.equal(state().icebreakerSlot?.text, 'hello')
+    const started = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    let sawAnchor = 0
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+      if (String(url).includes('limit=50')) return Response.json({ messages: [makeMessage(60)], nextBefore: null })
+      assert.match(String(url), /aroundSeq=4$/)
+      sawAnchor++
+      started.resolve()
+      await waiting.promise
+      return Response.json({ messages: [greeting], nextBefore: null })
+    } })
+    const promote = promoteIcebreaker(client, api, () => assert.fail('Must not graft a history page at the live head'))
+    await started.promise
+    resetOnboarding(client)
+    applyOnboardingSummary(client, generating, 'event')
+    waiting.resolve()
+    await promote
+    assert.equal(sawAnchor, 1)
+    assert.equal(state().icebreakerSlot?.phase, 'generating')
+    assert.ok(!state().settledClaims.has(greeting.id))
+    applyOnboardingSummary(client, sent, 'event')
+    await promoteIcebreaker(client, api, () => assert.fail('History stays separate'))
+    assert.equal(sawAnchor, 2)
+    assert.equal(state().icebreakerSlot, null)
+  } finally { client.clear() }
+})
+
+test('bootstrap and reconnect do not fetch a greeting that already rolled off the homepage', async () => {
+  for (const status of ['icebreaker_sent', 'completed'] as const) {
+    const client = new QueryClient()
+    const snapshot: Bootstrap = {
+      messages: Array.from({ length: 50 }, (_, index) => makeMessage(60 + index)),
+      nextBefore: EventSeq.make(60), cursorSeq: EventSeq.make(109), onboarding: { ...sent, status },
+      lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+      brief: [], pendingDecisions: [], enabledMiniApps: [],
+    }
+    const requests: string[] = []
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+      requests.push(String(url))
+      return String(url).startsWith('/v1/bootstrap') ? Response.json({ ...snapshot, messages: [makeMessage(109)] })
+        : Response.json({ messages: [greeting], nextBefore: null })
+    } })
+    try {
+      applyBootstrapSnapshot(client, snapshot)
+      const state = () => client.getQueryData<OnboardingState>(queryKeys.onboarding)!
+      assert.equal(state().icebreakerSlot, null)
+      await promoteIcebreaker(client, api, () => {})
+      await refreshWorkspaceMeta(client, api)
+      assert.deepEqual(requests, ['/v1/bootstrap?limit=1'])
+      assert.equal(state().icebreakerSlot, null)
+    } finally { client.clear() }
+  }
+})
+
+test('receipts mount on exactly one row and only post-bootstrap live actions highlight a destination once', () => {
+  const origin = makeMessage(3)
+  const reply = { ...greeting, refs: [{ kind: 'reply_to', messageId: origin.id }] }
+  const receipt: ActionReceiptView = {
+    id: 'receipt', originMessageId: origin.id, threadId: null, actionKind: 'todo_created', entityId: 'todo',
+    title: 'fixture todo', nextFireAt: null, seq: EventSeq.make(7), createdAt: origin.createdAt,
+  }
+  assert.deepEqual([...actionReceiptHosts([origin], [], [receipt]).keys()], [origin.id])
+  assert.deepEqual([...actionReceiptHosts([origin, reply], [], [receipt, receipt])], [[reply.id, [receipt]]])
+  const old = projectActionReceipts(emptyOnboarding(1, 7), [receipt], true)
+  assert.deepEqual(old.navigationHighlights, {})
+  const recent = { ...receipt, id: 'recent', seq: EventSeq.make(8) }
+  assert.deepEqual(projectActionReceipts(old, [recent]).navigationHighlights, {})
+  const live = projectActionReceipts(old, [recent, { ...recent, id: 'same-turn', seq: EventSeq.make(9) }], true)
+  assert.equal(live.navigationHighlights.focus, 8)
+})
+
+test('rail retires on configured nodes, five effective turns or dismissal and prefill keeps the existing draft unless chosen', () => {
+  assert.equal(showOnboardingRail(sent, false), true)
+  assert.equal(showOnboardingRail(sent, true), false)
+  assert.equal(showOnboardingRail({ ...sent, mainTurnCount: 5 }, false), false)
+  assert.equal(showOnboardingRail({ ...sent, railSteps: { ...sent.railSteps, railDismissed: true } }, false), false)
+  assert.equal(showOnboardingRail({ ...sent, railSteps: { ...sent.railSteps, personaConfigured: true, orchestrationConfigured: true } }, false), false)
+  assert.equal(prefillDraft('draft', 'suggestion', 'keep'), 'draft')
+  assert.equal(prefillDraft('draft', 'suggestion', 'replace'), 'suggestion')
+  assert.equal(prefillDraft('draft', 'suggestion', 'append'), 'draft\nsuggestion')
+})
+
+test('a brain model event invalidates settings, the provider catalog and cached provider models', async () => {
+  const client = new QueryClient()
+  const keys = [queryKeys.brainModelSettings, queryKeys.providers, queryKeys.providerModels('fixture')]
+  for (const key of keys) client.setQueryData(key, { models: [] })
+  const api = createApiClient({ getToken: () => 'fixture', fetchImpl: async () => assert.fail('No refetch without observers') })
+  await applySseEvent(client, api, {
+    seq: EventSeq.make(1), type: 'brain.model_updated', entityId: 'brain', createdAt: '2026-01-01T00:00:00.000Z',
+    version: 1, summary: brain,
+  }, null)
+  for (const key of keys) assert.equal(client.getQueryState(key)?.isInvalidated, true, key.join('/'))
+  client.clear()
+})
 
 test('a late HTTP refetch or bootstrap cannot overwrite the thread version projected by SSE', { timeout: 5000 }, async (t) => {
   const { window, restore } = mountDom()

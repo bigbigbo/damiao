@@ -433,6 +433,98 @@ export const migrateV10ToV11Sql = `
   DROP TABLE ambient_fragments_legacy_v10;
 `
 
+export const migrateV27ToV28Sql = `
+  CREATE TABLE IF NOT EXISTS onboarding_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    status TEXT NOT NULL CHECK (status IN ('pending', 'icebreaker_generating', 'icebreaker_failed',
+      'icebreaker_sent', 'completed', 'completed_legacy', 'skipped')),
+    state_version INTEGER NOT NULL DEFAULT 1,
+    icebreaker_claim_id TEXT,
+    icebreaker_owner_id TEXT,
+    icebreaker_attempt INTEGER NOT NULL DEFAULT 0 CHECK (icebreaker_attempt >= 0),
+    icebreaker_model_version TEXT,
+    icebreaker_started_at TEXT,
+    icebreaker_request_dispatched_at TEXT,
+    icebreaker_deadline_at TEXT,
+    icebreaker_error_code TEXT,
+    icebreaker_error_message TEXT,
+    icebreaker_message_id TEXT REFERENCES messages(id),
+    icebreaker_sent_at TEXT,
+    icebreaker_pi_synced_at TEXT,
+    first_model_ready_at TEXT,
+    completed_at TEXT,
+    main_turn_count INTEGER NOT NULL DEFAULT 0 CHECK (main_turn_count >= 0),
+    counted_user_message_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(counted_user_message_ids_json)),
+    rail_dismissed INTEGER NOT NULL DEFAULT 0 CHECK (rail_dismissed IN (0, 1)),
+    persona_configured INTEGER NOT NULL DEFAULT 0 CHECK (persona_configured IN (0, 1)),
+    orchestration_configured INTEGER NOT NULL DEFAULT 0 CHECK (orchestration_configured IN (0, 1)),
+    declined_capabilities_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(declined_capabilities_json)),
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS turn_action_receipts (
+    id TEXT PRIMARY KEY,
+    origin_message_id TEXT NOT NULL REFERENCES messages(id),
+    thread_id TEXT REFERENCES threads(id),
+    action_dedupe_key TEXT NOT NULL,
+    action_kind TEXT NOT NULL CHECK (action_kind IN ('todo_created', 'focus_set', 'schedule_created')),
+    entity_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    next_fire_at TEXT,
+    seq INTEGER NOT NULL UNIQUE REFERENCES events(seq),
+    created_at TEXT NOT NULL,
+    UNIQUE(origin_message_id, action_dedupe_key)
+  );
+  CREATE INDEX IF NOT EXISTS turn_action_receipts_origin ON turn_action_receipts(origin_message_id, seq);
+`
+
+const decisionsV29 = (table: 'decisions' | 'decisions_v29') => `
+  CREATE TABLE ${table} (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT REFERENCES threads(id),
+    kind TEXT NOT NULL CHECK (kind IN ('external_write', 'app_enable', 'profile_update', 'orchestration_setup')),
+    proposal_json TEXT NOT NULL CHECK (json_valid(proposal_json)),
+    answer_json TEXT NOT NULL DEFAULT 'null' CHECK (json_valid(answer_json)),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    expires_at TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+`
+export const rebuildDecisionsV29 = decisionsV29('decisions_v29') + `
+  INSERT INTO decisions_v29 (id, thread_id, kind, proposal_json, answer_json, status, expires_at, version, created_at)
+    SELECT id, thread_id, kind, proposal_json, answer_json, status, expires_at, version, created_at FROM decisions;
+`
+
+const decisionIndex = 'CREATE INDEX decisions_status_created ON decisions(status, created_at, id);'
+export const replaceDecisionsV29 = `
+  DROP TABLE decisions;
+  ALTER TABLE decisions_v29 RENAME TO decisions;
+  ${decisionIndex}
+`
+export const decisionExecutionsV29 = `
+  CREATE TABLE decision_executions (
+    decision_id TEXT PRIMARY KEY REFERENCES decisions(id),
+    decision_version INTEGER NOT NULL,
+    execution_version INTEGER NOT NULL DEFAULT 1,
+    active_request_id TEXT NOT NULL REFERENCES client_requests(id),
+    kind TEXT NOT NULL CHECK (kind IN ('profile_update', 'orchestration_setup')),
+    phase TEXT NOT NULL CHECK (phase IN ('applying', 'partially_failed', 'completed', 'resolved_manual')),
+    frozen_answer_json TEXT NOT NULL CHECK (json_valid(frozen_answer_json)),
+    targets_json TEXT NOT NULL CHECK (json_valid(targets_json)),
+    steps_summary_json TEXT NOT NULL CHECK (json_valid(steps_summary_json)),
+    authorized_at TEXT NOT NULL,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE decision_execution_requests (
+    client_request_id TEXT PRIMARY KEY REFERENCES client_requests(id),
+    decision_id TEXT NOT NULL REFERENCES decisions(id)
+  );
+  CREATE INDEX decision_execution_requests_decision ON decision_execution_requests(decision_id);
+`
+
 export const initialSchema = `
   CREATE TABLE events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -464,18 +556,8 @@ export const initialSchema = `
   );
   CREATE INDEX messages_thread_seq ON messages(thread_id, seq);
 
-  CREATE TABLE decisions (
-    id TEXT PRIMARY KEY,
-    thread_id TEXT REFERENCES threads(id),
-    kind TEXT NOT NULL CHECK (kind IN ('external_write', 'app_enable')),
-    proposal_json TEXT NOT NULL,
-    answer_json TEXT NOT NULL DEFAULT 'null',
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
-    expires_at TEXT,
-    version INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL
-  );
-  CREATE INDEX decisions_status_created ON decisions(status, created_at, id);
+  ${decisionsV29('decisions')}
+  ${decisionIndex}
 
   CREATE TABLE client_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -490,11 +572,13 @@ export const initialSchema = `
     request_json TEXT NOT NULL,
     response_json TEXT NOT NULL
   );
+  ${decisionExecutionsV29}
 
   ${proactiveTablesSql}
   ${ambientColdIndexSql}
   ${migrateV7ToV8Sql}
   ${migrateV8ToV9Sql}
+  ${migrateV27ToV28Sql}
 `
 
 /** v5 -> v6: drops the delegation-era tables and columns, keeping conversation, decision, proactive and connector data. */

@@ -4,9 +4,11 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { HerdrStatusSnapshot, type HerdrAvailabilityState, type OrchestrationPreferencesPayload } from '@damiao/contracts'
+import { HerdrStatusSnapshot, type HerdrAvailabilityState, type LocalCliProbeItem, type OrchestrationPreferencesPayload } from '@damiao/contracts'
 import { Deferred, Effect, Layer, Schema } from 'effect'
 import { BrainInference, type InferenceRequest } from '../src/contexts/brain/domain.js'
+import { makeOrchestrationDraftGenerator } from '../src/contexts/brain/orchestration-draft.js'
+import { OrchestrationPreferences } from '../src/contexts/brain/orchestration-prefs.js'
 import { makeCodingCliProbe, probeLocalClis } from '../src/contexts/connectors/cli-probes.js'
 import { buildSystemPrompt } from '../src/contexts/brain/infra.js'
 import { scaffoldAgentHomeLayout } from '../src/edge/agent-home.js'
@@ -315,7 +317,8 @@ test('authenticated settings bootstrap the skill, share its toggle, save atomica
   assert.equal(status.state, 'ready')
   assert.equal(status.skillEnabled, true)
   assert.deepEqual(status.integrationWarnings, [oldIntegration])
-  assert.ok(status.detectedCodingClis.some(({ command, status }) => command === 'codex' && status === 'ready'))
+  assert.ok(status.detectedCodingClis.some(({ command, status, authState }) =>
+    command === 'codex' && status === 'ready' && authState === 'unknown'))
   assert.ok(status.detectedCodingClis.some(({ command }) => command === 'claude'))
   assert.throws(() => Schema.decodeUnknownSync(HerdrStatusSnapshot)({ ...status, checkedAt: 'invalid' }))
   assert.equal(await readFile(join(directory, 'skills/herdr/SKILL.md'), 'utf8'), skill)
@@ -346,7 +349,7 @@ test('authenticated settings bootstrap the skill, share its toggle, save atomica
   assert.deepEqual(inference.tools, [])
   assert.deepEqual(inference.context.history, [])
   assert.match(inference.instructions, /不能|不要编造/)
-  assert.match(inference.context.message.content, /"name":"codex","status":"ready"/)
+  assert.match(inference.context.message.content, /"name":"codex","status":"ready","authState":"unknown"/)
 
   const preferences = await json<OrchestrationPreferencesPayload>(orchestrationRoute, 200, 'PUT', {
     content: generated.draft, expectedRevision: initial.revision,
@@ -402,6 +405,32 @@ test('draft inference starts while chat holds the provider permit and sees the u
   } finally {
     await daemon.runtime.runPromise(Deferred.succeed(hold, undefined))
   }
+})
+
+test('draft inference receives every CLI status verbatim, with authentication only when reported', async () => {
+  const evidence = [
+    { status: 'ready', authState: 'unknown' },
+    { status: 'needs_login' },
+    { status: 'missing', authState: 'not_applicable' },
+    { status: 'error', authState: 'unknown' },
+    { status: 'stopped' },
+    { status: 'incompatible' },
+  ] satisfies Pick<LocalCliProbeItem, 'status' | 'authState'>[]
+  const clis = evidence.map((state, i): LocalCliProbeItem => ({
+    ...state, id: `example-${i}`, name: `Example ${i}`, command: `fixture-${i}`, path: null,
+    version: null, installUrl: null, detail: '', authHint: 'fixture login hint',
+  }))
+  const generate = makeOrchestrationDraftGenerator({
+    config: { directory: '/fixture', token: 'fixture' },
+    codingClis: { probe: async () => clis },
+    orchestration: new OrchestrationPreferences('/fixture'),
+    engine: { infer(request) {
+      assert.deepEqual(JSON.parse(request.context.message.content).localClis,
+        evidence.map((state, i) => ({ name: `fixture-${i}`, ...state })))
+      return Effect.succeed('# Draft')
+    } },
+  })
+  assert.deepEqual(await Effect.runPromise(generate({ prompt: 'Draft a plan', currentMarkdown: '' })), { draft: '# Draft' })
 })
 
 test('settings preserve oversized disk content and skip empty USER fallback', async (context) => {

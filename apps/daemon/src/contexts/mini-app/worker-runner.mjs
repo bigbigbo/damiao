@@ -1,6 +1,3 @@
-import { randomUUID } from 'node:crypto'
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const appId = process.env.DAMIAO_APP_ID ?? ''
@@ -9,33 +6,12 @@ const dataDir = process.env.DAMIAO_APP_DATA_DIR ?? process.cwd()
 const entryPath = process.env.DAMIAO_APP_ENTRY ?? ''
 const permissions = JSON.parse(process.env.DAMIAO_APP_PERMISSIONS ?? '[]')
 
-const stateFile = join(dataDir, 'app-state.json')
-const kvFile = join(dataDir, 'kv-store.json')
 let stateWriteChain = Promise.resolve()
 
 function enqueueWrite(task) {
   const next = stateWriteChain.then(task)
   stateWriteChain = next.catch(() => {})
   return next
-}
-
-async function readJsonFile(filePath, fallback) {
-  try {
-    return JSON.parse(await readFile(filePath, 'utf8'))
-  } catch (error) {
-    if (error && error.code === 'ENOENT') return fallback
-    throw error
-  }
-}
-
-async function atomicWriteJsonFile(filePath, value) {
-  const tempPath = `${filePath}.${randomUUID()}.tmp`
-  try {
-    await writeFile(tempPath, JSON.stringify(value, null, 2), { mode: 0o600 })
-    await rename(tempPath, filePath)
-  } finally {
-    await rm(tempPath, { force: true }).catch(() => {})
-  }
 }
 
 function mergeItemsByDedupeKey(existingItems, incomingItems, dedupeKeyField = 'id') {
@@ -58,30 +34,6 @@ function mergeItemsByDedupeKey(existingItems, incomingItems, dedupeKeyField = 'i
   ingest(incomingItems)
   return [...map.values(), ...anonymous]
 }
-
-const storageApi = Object.freeze({
-  async get(key) {
-    const map = await readJsonFile(kvFile, {})
-    return Object.prototype.hasOwnProperty.call(map, String(key)) ? map[String(key)] : null
-  },
-  set(key, value) {
-    return enqueueWrite(async () => {
-      const map = await readJsonFile(kvFile, {})
-      map[String(key)] = value === undefined ? null : value
-      await atomicWriteJsonFile(kvFile, map)
-      return value
-    })
-  },
-  delete(key) {
-    return enqueueWrite(async () => {
-      const map = await readJsonFile(kvFile, {})
-      const existed = Object.prototype.hasOwnProperty.call(map, String(key))
-      delete map[String(key)]
-      await atomicWriteJsonFile(kvFile, map)
-      return existed
-    })
-  },
-})
 
 function send(message) {
   if (typeof process.send === 'function' && process.connected) {
@@ -146,7 +98,7 @@ async function boot() {
 process.on('message', async (message) => {
   if (!message || typeof message !== 'object') return
 
-  if (message.type === 'host_result' || message.type === 'gate_result') {
+  if (message.type === 'host_result' || message.type === 'gate_result' || message.type === 'storage_result') {
     const waiter = pendingHostCalls.get(message.callId)
     if (!waiter) return
     pendingHostCalls.delete(message.callId)
@@ -165,11 +117,16 @@ process.on('message', async (message) => {
       return
     }
 
-    const readState = () => readJsonFile(stateFile, null)
-    const writeState = (nextState) => enqueueWrite(async () => {
-      const normalized = nextState === undefined ? null : nextState
-      await atomicWriteJsonFile(stateFile, normalized)
-      return normalized
+    const storage = (operation) => sendHostRpc({ type: 'storage_call', requestId, operation })
+    const readState = () => storage({ type: 'readState' })
+    const writeState = (value) => enqueueWrite(() => storage({ type: 'writeState', value: value ?? null }))
+    const storageApi = Object.freeze({
+      get: (key) => storage({ type: 'get', key: String(key) }),
+      set: (key, value) => enqueueWrite(async () => {
+        await storage({ type: 'set', key: String(key), value: value ?? null })
+        return value
+      }),
+      delete: (key) => enqueueWrite(() => storage({ type: 'delete', key: String(key) })),
     })
 
     const ctx = Object.freeze({
@@ -186,16 +143,19 @@ process.on('message', async (message) => {
         const keyField = options.dedupeKeyField || 'id'
         const itemsField = options.itemsField || 'items'
         return enqueueWrite(async () => {
-          const current = (await readJsonFile(stateFile, null)) || {}
+          const current = (await readState()) || {}
           const baseObj = current && typeof current === 'object' && !Array.isArray(current) ? current : {}
           const merged = mergeItemsByDedupeKey(baseObj[itemsField] || [], incomingItems, keyField)
           const next = { ...baseObj, [itemsField]: merged, updatedAt: new Date().toISOString() }
-          await atomicWriteJsonFile(stateFile, next)
-          return next
+          return storage({ type: 'writeState', value: next })
         })
       },
       storage: storageApi,
       kv: storageApi,
+      files: Object.freeze({
+        readJson: (name) => storage({ type: 'readJson', name }),
+        writeJson: (name, value) => enqueueWrite(() => storage({ type: 'writeJson', name, value })),
+      }),
       callHost(capability, params = null) {
         return sendHostRpc({
           type: 'host_call',

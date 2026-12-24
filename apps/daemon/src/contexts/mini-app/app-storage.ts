@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, readdir, readFile, readlink } from 'node:fs/promises'
+import { mkdir, rename, rm, symlink, writeFile } from '../../platform/fenced-files.js'
 import { join, relative, resolve, sep } from 'node:path'
 import type { MiniAppRefreshStatus } from '@damiao/contracts'
 import { MINI_APP_VERSION_PATTERN, type MiniAppVersionState } from './domain.js'

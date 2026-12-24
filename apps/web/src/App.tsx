@@ -1,14 +1,17 @@
 import { Dialog } from '@base-ui/react/dialog'
 import {
   defaultAssistantName,
+  type CapabilitySuggestionRef,
+  type ClientRequestId,
   type ConversationSearchHit,
   type Decision,
   type JsonValue,
+  type MessageId,
   type ThreadId,
   type Thread,
 } from '@damiao/contracts'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
-import { useRouter, useRouterState } from '@tanstack/react-router'
+import { Link, useRouter, useRouterState } from '@tanstack/react-router'
 import { useActor } from '@xstate/react'
 import { Effect } from 'effect'
 import { X } from 'lucide-react'
@@ -33,14 +36,16 @@ import type { ComposerSubmission } from './components/Composer.js'
 import { useDisposeOnUnmount } from './hooks/useDisposeOnUnmount.js'
 import { useProactivePresence } from './hooks/useProactivePresence.js'
 import { useWorkspaceConnection } from './hooks/useWorkspaceConnection.js'
-import { createComposerSessions } from './machines/composerSessions.js'
+import { createComposerSessions, prefillEmptyComposer } from './machines/composerSessions.js'
 import { workspaceMachine } from './machines/workspaceMachine.js'
+import { useOnboarding, useOnboardingActions } from './queries/onboarding.js'
 import {
   useAbortBrain,
   useAnswerDecision,
   useArchivedThreads,
   useAssistantSoul,
   useBrainFailures,
+  useBrainModelSettings,
   useChatAssets,
   useConversationHistory,
   useLiveActivity,
@@ -49,6 +54,9 @@ import {
   useOpenThread,
   useCloseThread,
   usePendingDecisions,
+  useTimelineProposalCards,
+  useRetryDecisionExecution,
+  useProposalHerdrRuntime,
   usePostMainMessage,
   useReadReceipts,
   useRenameThread,
@@ -63,15 +71,19 @@ import {
 import { mergeReadReceiptRecords } from './queries/conversationProjection.js'
 import { draftsWithoutReplies } from './queries/activityProjection.js'
 import { threadReplyMutationKey } from './queries/keys.js'
+import { useProviderAuthRuntime } from './queries/providerAuth.js'
 import { selectKnownThreads } from './queries/threadProjection.js'
 import { getWorkspaceCanvas } from './router.js'
 import { createConversationNotifications, isConversationForeground } from './services/conversationNotifications.js'
 import { threadConversation } from './services/conversationStorage.js'
 import { createConversationUnread } from './services/conversationUnread.js'
 import { formatApiError } from './services/errors.js'
+import { createClientRequestId } from './services/api.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
 import { createAuraSpriteTracker } from './lib/auraSpriteTracker.js'
 import { resolveChatAmbientMode } from './tea/chatAmbient.js'
+import type { ReceiptNavigation } from './tea/onboarding.js'
+import { selectSettingsNavigation, type SettingsNavigation } from './tea/settingsNavigation.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
   selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
@@ -104,7 +116,7 @@ export function App() {
     layoutState, activeThreadId, aroundSeq, activeMiniAppId, isMiniAppSplit, previewAssetId,
     showFocusView, showSchedulesView, showLibraryView, showMainColumn, showThreadCanvas,
   } = route
-  const openMain = useCallback(() => void router.navigate({ to: '/' }), [router])
+  const openMain = useCallback(() => void router.navigate({ to: '/', search: {} }), [router])
   const openSchedules = useCallback(() => void router.navigate({ to: '/schedules' }), [router])
   const openThread = useCallback((threadId: ThreadId) => {
     void router.navigate({ to: '/threads/$threadId', params: { threadId } })
@@ -182,7 +194,12 @@ export function App() {
   }, [mobileSidebarOpen, workspaceSend])
 
   const connection = useWorkspaceConnection(unread, notifications, handleThreadClosed, reopenThreadState)
-  const { api, context, state: connectionState, send: connectionSend, submitToken: submitHostToken } = connection
+  const { api, context, state: connectionState, send: connectionSend } = connection
+  const clearCapabilitySuggestions = () => workspaceSend({ type: 'CLEAR_CAPABILITY_SUGGESTIONS' })
+  const submitHostToken = (token: string) => {
+    clearCapabilitySuggestions()
+    connection.submitToken(token)
+  }
   const presence = useProactivePresence(api, connectionState === 'streaming' && context.connected)
   const metaQuery = useWorkspaceMeta()
   const queriesEnabled = selectQueriesEnabled(connectionState, metaQuery.data)
@@ -205,6 +222,10 @@ export function App() {
   const mainAroundSeq = queriesEnabled && layoutState === 'mainOnly' ? aroundSeq : undefined
   const mainHistory = useConversationHistory(api, null, mainAroundSeq)
   const viewingMainHistory = mainAroundSeq !== undefined
+  const proposalCards = useTimelineProposalCards(api, viewingMainHistory ? mainHistory.messages : timelineQuery.messages, queriesEnabled)
+  const retryDecisionExecution = useRetryDecisionExecution(api)
+  const proposalHerdr = useProposalHerdrRuntime(api, queriesEnabled && !viewingMainHistory
+    && proposalCards.some((decision) => decision.kind === 'orchestration_setup' && decision.status === 'pending'))
   const decisionsQuery = usePendingDecisions(api, queriesEnabled)
   const threadsQuery = useThreads(api, queriesEnabled)
   const archivedThreadsQuery = useArchivedThreads(api, queriesEnabled)
@@ -254,9 +275,13 @@ export function App() {
     }
   }, [route, activeThreadOpen, notifications, queriesEnabled, unread])
   const streamingQuery = useStreamingDrafts()
+  const onboarding = useOnboarding()
+  const onboardingActions = useOnboardingActions(api)
   const miniAppUpdatesQuery = useMiniAppUpdates()
   const readReceiptsQuery = useReadReceipts()
   const brainFailuresQuery = useBrainFailures()
+  const brainModelQuery = useBrainModelSettings(api, queriesEnabled)
+  const providerRuntime = useProviderAuthRuntime(api, queriesEnabled)
   const mainChatAssets = useChatAssets(
     api,
     queriesEnabled && (layoutState === 'mainOnly' || layoutState === 'mainWithMiniApp'),
@@ -316,9 +341,12 @@ export function App() {
     }
   }, [connectionState, connectionError, notifications, connection.discardRejectedToken])
 
+  useEffect(() => () => auraSpriteTracker.dispose(), [auraSpriteTracker])
+
   const visibleConversation = selectVisibleConversation(route, activeThreadOpen, queriesEnabled, desktop)
   if (composerFocus.conversation !== visibleConversation) setComposerFocus({ conversation: visibleConversation, focused: false })
 
+  if (connectionState === 'exchangingPair') return <main className="p-6" role="status">正在与本地 Daemon 配对…</main>
   if (connectionState === 'needsToken') {
     return (
       <TokenGate
@@ -330,6 +358,13 @@ export function App() {
   }
 
   const meta = metaQuery.data
+  const effectiveBrainModel = connectionState === 'bootstrapping'
+    ? null : brainModelQuery.data?.effectiveBrainModel ?? meta?.effectiveBrainModel ?? null
+  const modelReady = effectiveBrainModel?.modelReady === true
+  const isIcebreakerRunning = onboarding.summary?.status === 'icebreaker_generating' || Boolean(onboarding.icebreakerSlot)
+  const isWaitingToWake = onboarding.summary?.status === 'pending' || onboarding.summary?.status === 'icebreaker_failed'
+  const brainModels = brainModelQuery.data?.models
+  const openModelSettings = () => workspaceSend({ type: 'OPEN_SETTINGS', tab: 'model' })
   const brief = meta?.brief ?? []
   const enabledMiniApps = meta?.enabledMiniApps ?? []
   const pendingDecisions = decisionsQuery.decisions
@@ -356,8 +391,6 @@ export function App() {
     isFocused: visibleConversation !== null && composerFocus.conversation === visibleConversation && composerFocus.focused,
   })
 
-  useEffect(() => () => auraSpriteTracker.dispose(), [auraSpriteTracker])
-
   function handleComposerFocus(event: FocusEvent<HTMLDivElement>) {
     const from = composerAt(event.relatedTarget)
     const to = composerAt(event.target)
@@ -376,6 +409,7 @@ export function App() {
   }
 
   async function handleSendMainMessage(payload: ComposerSubmission) {
+    if (!modelReady) throw new Error('请先连接模型，再发送消息。')
     const result = await postMainMutation.mutateAsync({
       content: payload.content,
       refs: payload.quote ? [payload.quote] : [],
@@ -420,9 +454,11 @@ export function App() {
     readonly decision: Decision
     readonly status: 'approved' | 'rejected'
     readonly answer?: JsonValue
+    readonly clientRequestId?: ClientRequestId
   }) {
     await answerDecisionMutation.mutateAsync({
       decisionId: params.decision.id,
+      clientRequestId: params.clientRequestId ?? createClientRequestId(),
       expectedVersion: params.decision.version,
       status: params.status,
       answer: params.answer,
@@ -435,16 +471,36 @@ export function App() {
   }
 
   const showMiniApp = activeMiniAppId !== null
+  const openMainWithPrompt = (prompt: string) => {
+    prefillEmptyComposer(composerSessions.get('main'), prompt)
+    openMain()
+  }
+  const openSettings = (navigation: SettingsNavigation) =>
+    workspaceSend({ type: 'OPEN_SETTINGS', ...selectSettingsNavigation(navigation) })
+  const hideSuggestion = (messageId: MessageId) => workspaceSend({ type: 'HIDE_CAPABILITY_SUGGESTION', messageId })
+  const openSuggestionSettings = (id: MessageId, suggestion: CapabilitySuggestionRef) => {
+    hideSuggestion(id)
+    openSettings({
+      type: 'capabilitySuggestion', tab: suggestion.targetTab,
+      ...(suggestion.focusConnectorId !== undefined ? { focusConnectorId: suggestion.focusConnectorId } : {}),
+    })
+  }
   const closeMobileSidebar = () => workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
+  const selectFocus = () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) }
+  const selectSchedules = () => { closeMobileSidebar(); openSchedules() }
+  const viewActionReceipt = (destination: ReceiptNavigation) =>
+    destination === 'focus' ? selectFocus() : selectSchedules()
   function selectSearchHit(hit: ConversationSearchHit) {
     dispatch({ type: 'searchJump' })
     void router.navigate(selectSearchDestination(hit))
   }
 
   const sidebarProps: SidebarProps = {
-    streamingStepLabel,
+    streamingStepLabel: isIcebreakerRunning ? '正在生成初次问候…' : streamingStepLabel,
     assistantName,
-    assistantMood,
+    assistantMood: isIcebreakerRunning ? 'replying' : assistantMood,
+    modelReady: modelReady && !isWaitingToWake,
+    receiptHighlights: onboarding.navigationHighlights,
     liveActivity: liveActivityQuery.data ?? null,
     layoutState,
     activeThreadId,
@@ -457,8 +513,8 @@ export function App() {
     connectionTone: connectionPresentation.tone,
     connectionLabel: connectionPresentation.label,
     onSelectMain: () => { closeMobileSidebar(); openMain() },
-    onSelectFocus: () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) },
-    onSelectSchedules: () => { closeMobileSidebar(); openSchedules() },
+    onSelectFocus: selectFocus,
+    onSelectSchedules: selectSchedules,
     onSelectLibrary: () => { closeMobileSidebar(); openAsset(null) },
     onSelectThread: (threadId) => { closeMobileSidebar(); openThread(threadId) },
     onCreateSideChat: handleCreateSideChat,
@@ -472,12 +528,32 @@ export function App() {
   const mainTimelineNode = (
     <MainTimeline
       assistantName={assistantName}
+      effectiveBrainModel={effectiveBrainModel}
+      providerRuntime={providerRuntime}
+      brainModels={brainModels}
+      onOpenModelSettings={openModelSettings}
+      onboarding={onboarding}
+      capabilitySuggestions={{
+        available: context.connected && !onboarding.capabilitySuggestionsSuspended,
+        hidden: workspaceSnapshot.context.hiddenCapabilitySuggestions, onSkip: hideSuggestion, onSettings: openSuggestionSettings,
+        onDecline: (category) => onboardingActions.decline(category, onboarding.workspaceGeneration),
+      }}
+      actionReceipts={[...Object.values(onboarding.actionReceipts), ...(viewingMainHistory ? mainHistory : timelineQuery).actionReceipts]
+        .filter((receipt) => receipt.threadId === null)}
+      onViewActionReceipt={viewActionReceipt}
+      onOnboardingAction={(action, rendered) => { void onboardingActions.execute(action, rendered).catch((error) => setNotice(formatApiError(error))) }}
+      onOnboardingError={(error) => setNotice(formatApiError(error))}
+      onOnboardingStep={(step) => workspaceSend({ type: 'OPEN_SETTINGS',
+        tab: step === 'persona' ? 'soul' : step === 'orchestration' ? 'herdr' : 'model' })}
       messages={viewingMainHistory ? mainHistory.messages : timelineQuery.messages}
       unreadDividerAfterSeq={viewingMainHistory ? undefined : unreadDividers.main}
       readReceipts={viewingMainHistory ? mergeReadReceiptRecords(readReceipts, Object.values(mainHistory.readReceipts)) : readReceipts}
       brainFailures={brainFailures}
       threads={allKnownThreads}
       pendingDecisions={viewingMainHistory ? [] : pendingDecisions}
+      proposalCards={proposalCards}
+      proposalActions={{ herdr: proposalHerdr, onRetry: (decision, input) =>
+        retryDecisionExecution.mutateAsync({ ...input, decisionId: decision.id }) }}
       composerSession={showMainColumn ? composerSessions.get('main') : undefined}
       presence={presence}
       streamingDrafts={viewingMainHistory ? [] : mainStreamingDrafts}
@@ -593,11 +669,14 @@ export function App() {
               brief={brief}
               onOpenThread={openThread}
               onOpenMiniApp={openMiniApp}
+              onStartTodo={() => openMainWithPrompt('帮我记下一件正在跟的事：')}
+              onOpenSensorSettings={() => openSettings({ type: 'tabSelected', tab: 'sensors' })}
             />
           ) : null}
 
           {showSchedulesView ? (
-            <SchedulesView api={api} queriesEnabled={queriesEnabled} schedules={schedules} />
+            <SchedulesView api={api} queriesEnabled={queriesEnabled} schedules={schedules}
+              onStartReminder={() => openMainWithPrompt('请提醒我：')} />
           ) : null}
 
           {showLibraryView ? (
@@ -607,6 +686,7 @@ export function App() {
               selectedAssetId={previewAssetId}
               onSelectAsset={openAsset}
               onOpenThread={openThread}
+              onStartArtifact={() => openMainWithPrompt('请帮我生成一份可保存到资料库的产出，主题是：')}
             />
           ) : null}
 
@@ -643,10 +723,18 @@ export function App() {
               key={activeThread.id}
               api={api}
               assistantName={assistantName}
+              effectiveBrainModel={effectiveBrainModel}
+              providerRuntime={providerRuntime}
+              brainModels={brainModels}
+              onOpenModelSettings={openModelSettings}
+              onViewActionReceipt={viewActionReceipt}
               threadId={activeThread.id}
               unreadDividerAfterSeq={aroundSeq !== undefined ? undefined : unreadDividers[threadConversation(activeThread.id)]}
               listedThread={activeThread}
               onReopenThread={reopenThreadMutation.mutateAsync}
+              returnToMainLink={<Link to="/" search={{}} className="mt-2 inline-block text-[var(--damiao-text-secondary)] underline underline-offset-4">
+                返回主对话
+              </Link>}
               aroundSeq={aroundSeq}
               jumpVersion={searchJumpVersion}
               onExitHistory={() => {
@@ -722,23 +810,26 @@ export function App() {
         open={workspaceSnapshot.matches({ overlay: 'settingsModal' })}
         assistantName={assistantName}
         activeTab={workspaceSnapshot.context.settingsTab}
+        focusConnectorId={workspaceSnapshot.context.settingsConnectorFocus}
         api={api}
         connectionState={connectionState}
         cursorSeq={context.cursorSeq}
         hasToken={Boolean(context.token)}
-        effectiveBrainModel={meta?.effectiveBrainModel ?? null}
+        effectiveBrainModel={effectiveBrainModel}
+        providerRuntime={providerRuntime}
         notifications={notifications}
         onOpenThread={openThread}
         onReopenThread={reopenThreadMutation.mutateAsync}
         onOpenChange={(open) => {
           if (!open) workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}
-        onSelectTab={(tab) => workspaceSend({ type: 'SELECT_SETTINGS_TAB', tab })}
+        onSelectTab={(tab, focusConnectorId) => workspaceSend({ type: 'SELECT_SETTINGS_TAB', tab, focusConnectorId: focusConnectorId ?? null })}
         onUpdateToken={(token) => {
           submitHostToken(token)
           workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}
         onClearToken={() => {
+          clearCapabilitySuggestions()
           dispatch({ type: 'clearToken' })
           connection.clearToken()
           composerSessions.dispose()

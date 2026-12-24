@@ -1,5 +1,5 @@
 import { Schema } from 'effect'
-import { MessageId, ThreadId } from './ids.js'
+import { MessageId, ThreadId, Version } from './ids.js'
 
 const StepKind = Schema.Literals(['tool', 'steer', 'compaction'])
 const StepStatus = Schema.Literals(['running', 'done', 'error'])
@@ -54,6 +54,8 @@ export const BrainDelta = Schema.Struct({
   phase: Schema.optionalKey(Schema.Literals(['thinking', 'tool', 'replying', 'compacting'])),
   step: Schema.optionalKey(BrainActivityStep),
   block: Schema.optionalKey(BrainBlockUpdate),
+  purpose: Schema.optionalKey(Schema.Literals(['turn', 'onboarding_icebreaker'])),
+  onboardingStateVersion: Schema.optionalKey(Version),
 })
 export type BrainDelta = typeof BrainDelta.Type
 

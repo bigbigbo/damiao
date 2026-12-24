@@ -6,6 +6,7 @@ import { getAgentDir, loadSkillsFromDir, type LoadedMcpConfig, type Skill } from
 import { McpDefinition, McpExposure, McpName, ValidationError, type CapabilitiesSnapshot, type McpSummary, type UpdateCapabilities } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
 import { redactMcpArgs, redactMcpCommand, redactMcpUrl } from '../connectors/store-utils.js'
+import { commitAgentHomeWrite } from '../../platform/agent-home-lock.js'
 
 const coreSkills = new Set(['herdr', 'ego-browser', 'agent-desktop', 'gh-stack', 'archify', 'grill-me'])
 const decodeMcp = Schema.decodeUnknownOption(McpDefinition)
@@ -37,12 +38,14 @@ function readJson(path: string, isolated = false): unknown {
 }
 
 function writePrivateJson(path: string, value: unknown) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-    renameSync(temp, path)
-  } finally { rmSync(temp, { force: true }) }
+  commitAgentHomeWrite(path, () => {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const temp = `${path}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
+      renameSync(temp, path)
+    } finally { rmSync(temp, { force: true }) }
+  })
 }
 
 export class CapabilitySettings {
@@ -97,6 +100,10 @@ export class CapabilitySettings {
 
   enabledSkills() {
     return [...this.scanSkills().values()].filter(({ enabled }) => enabled).map(({ skill }) => skill)
+  }
+
+  discoveredSkillsCount() {
+    return this.scanSkills().size
   }
 
   private localMcpFiles() {

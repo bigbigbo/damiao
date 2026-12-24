@@ -1,9 +1,13 @@
 import { Schema } from 'effect'
 import { SourceId } from './connectors-sensors.js'
 import {
-  AmbientFragmentId, ClientRequestId, DecisionId, EventSeq, MessageId, MiniAppId, NonBlank,
-  ThreadId, Version,
+  AmbientFragmentId, AssistantName, ClientRequestId, DecisionId, EventSeq, MessageId, MiniAppId, NonBlank,
+  ThinkingLevel, ThreadId, Version,
 } from './ids.js'
+import { ActionReceiptView, OnboardingBootstrapSummary } from './onboarding.js'
+import { DecisionExecutionView, OnboardingDecisionKind } from './decision-execution.js'
+
+export { ThinkingLevel } from './ids.js'
 
 export const JsonValue = Schema.Json
 export type JsonValue = typeof JsonValue.Type
@@ -26,7 +30,7 @@ export const ImageAttachment = Schema.Struct({
 export type ImageAttachment = typeof ImageAttachment.Type
 export const defaultAssistantName = 'Damiao'
 export const AssistantSoul = Schema.Struct({
-  name: NonBlank.check(Schema.isPattern(/^[^\p{Cc}\u2028\u2029]{1,32}(?![\s\S])/u)),
+  name: AssistantName,
   personality: NonBlank.check(Schema.isPattern(/^[\s\S]{1,12000}(?![\s\S])/)),
 })
 export type AssistantSoul = typeof AssistantSoul.Type
@@ -55,16 +59,18 @@ export function quoteExcerpt(content: string): string {
   return text.length > quoteExcerptLimit ? `${text.slice(0, quoteExcerptLimit - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : text
 }
 
-const isQuoteRef = Schema.is(QuoteRef)
+const decodeStrictQuote = Schema.decodeUnknownOption(QuoteRef, { onExcessProperty: 'error' })
 export function isQuoteCandidate(ref: JsonValue): boolean {
   return ref !== null && typeof ref === 'object' && !Array.isArray(ref) && 'kind' in ref && ref.kind === 'quote'
 }
 
-const MessageWriteRefs = Schema.Array(JsonValue).check(Schema.makeFilter((refs) => {
-  const quotes = refs.filter(isQuoteCandidate)
-  return quotes.length <= 1 && quotes.every(isQuoteRef) ? undefined : 'Expected at most one valid quote reference'
-}))
-const DecisionKind = Schema.Literals(['external_write', 'app_enable'])
+export const MessageWriteRefs = Schema.Array(JsonValue).check(
+  Schema.isMaxLength(1),
+  Schema.makeFilter((refs) => refs.every((ref) => decodeStrictQuote(ref)._tag === 'Some')
+    ? undefined : 'Expected a strict quote reference without extra fields'),
+)
+export const DecisionKind = Schema.Literals(['external_write', 'app_enable', ...OnboardingDecisionKind.literals])
+export type DecisionKind = typeof DecisionKind.Type
 const DecisionAnswer = Schema.Literals(['approved', 'rejected'])
 const commandFields = { clientRequestId: ClientRequestId, expectedVersion: Version }
 export const Command = Schema.Struct(commandFields)
@@ -83,6 +89,7 @@ export type Message = typeof Message.Type
 
 const pageFields = {
   messages: Schema.Array(Message),
+  actionReceipts: Schema.optionalKey(Schema.Array(ActionReceiptView)),
   nextBefore: Schema.NullOr(EventSeq),
   nextAfter: Schema.optionalKey(Schema.NullOr(EventSeq)),
 }
@@ -159,9 +166,10 @@ export const AIConversationSearchResult = Schema.Struct({
 export type AIConversationSearchResult = typeof AIConversationSearchResult.Type
 
 export const Decision = Schema.Struct({
-  id: DecisionId, threadId: Schema.NullOr(ThreadId), kind: DecisionKind, proposal: JsonValue, answer: JsonValue,
+  id: DecisionId, threadId: Schema.NullOr(ThreadId), kind: NonBlank, proposal: JsonValue, answer: JsonValue,
   status: Schema.Literals(['pending', 'approved', 'rejected']),
   expiresAt: Schema.NullOr(Timestamp), version: Version, createdAt: Timestamp,
+  execution: Schema.optionalKey(DecisionExecutionView),
 })
 export type Decision = typeof Decision.Type
 
@@ -244,9 +252,6 @@ export const MiniAppSummary = Schema.Struct({
 })
 export type MiniAppSummary = typeof MiniAppSummary.Type
 
-export const ThinkingLevel = Schema.Literals(['minimal', 'low', 'medium', 'high', 'xhigh'])
-export type ThinkingLevel = typeof ThinkingLevel.Type
-
 export const BrainModelConfig = Schema.Struct({
   provider: Schema.NullOr(NonBlank),
   modelId: Schema.NullOr(NonBlank),
@@ -262,11 +267,15 @@ export const UpdateBrainModelConfig = Schema.Struct({
 })
 export type UpdateBrainModelConfig = typeof UpdateBrainModelConfig.Type
 
+export const EffectiveBrainModelAuthStatus = Schema.Literals(['ready', 'auth_missing', 'model_missing', 'unconfigured'])
 export const EffectiveBrainModel = Schema.Struct({
   provider: Schema.NullOr(Schema.String),
   modelId: Schema.NullOr(Schema.String),
   thinkingLevel: Schema.NullOr(Schema.String),
   source: Schema.Literals(['configured', 'pi_global_default', 'none']),
+  authStatus: Schema.optionalKey(EffectiveBrainModelAuthStatus),
+  modelReady: Schema.optionalKey(Schema.Boolean),
+  hasAnyConfiguredProvider: Schema.optionalKey(Schema.Boolean),
 })
 export type EffectiveBrainModel = typeof EffectiveBrainModel.Type
 
@@ -337,6 +346,7 @@ export const Bootstrap = Schema.Struct({
   effectiveBrainModel: Schema.optionalKey(EffectiveBrainModel),
   activeBrainMessages: Schema.optionalKey(Schema.Array(MessageId)),
   brainQueue: Schema.optionalKey(BrainQueueSnapshot),
+  onboarding: Schema.optionalKey(OnboardingBootstrapSummary),
 })
 export type Bootstrap = typeof Bootstrap.Type
 

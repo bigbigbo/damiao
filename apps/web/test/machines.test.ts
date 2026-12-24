@@ -37,6 +37,44 @@ function sampleEvent(seq: number): AgentEvent {
   }
 }
 
+test('pair exchange stays ahead of bootstrap, stores the returned token, and falls back on expiry', async () => {
+  for (const fail of [false, true]) {
+    let finish!: (token: string) => void
+    let reject!: (error: Error) => void
+    const calls: string[] = []
+    const actor = createActor(connectionMachine, { input: {
+      initialToken: 'stale',
+      initialPairCode: 'pair-fixture',
+      exchangePair: (code) => {
+        calls.push(code)
+        return new Promise((resolve, fail) => { finish = resolve; reject = fail })
+      },
+      onPairExchanged: (token) => calls.push(`stored:${token}`),
+      loadBootstrap: async (token) => { calls.push(`bootstrap:${token}`); return sampleBootstrap(0) },
+      connectStream: async ({ signal, onOpen }) => {
+        onOpen()
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      },
+    } }).start()
+    try {
+      assert.equal(actor.getSnapshot().value, 'exchangingPair')
+      assert.deepEqual(calls, ['pair-fixture'])
+      if (fail) {
+        reject(new Error('expired'))
+        const snapshot = await waitFor(actor, (value) => value.matches('needsToken'), { timeout: 1000 })
+        assert.match(snapshot.context.error ?? '', /配对码已过期/)
+        assert.equal(snapshot.context.token, null)
+        assert.deepEqual(calls, ['pair-fixture'])
+      } else {
+        finish(VALID_TOKEN)
+        await waitFor(actor, (value) => value.matches('streaming'), { timeout: 1000 })
+        assert.deepEqual(calls, ['pair-fixture', `stored:${VALID_TOKEN}`, `bootstrap:${VALID_TOKEN}`])
+      }
+      assert.equal(actor.getSnapshot().context.pairCode, undefined)
+    } finally { actor.stop() }
+  }
+})
+
 test('connectionMachine handles token submission, streaming cursor updates, and 409 cursor-expired resync', async () => {
   let bootstrapCalls = 0
   const bootstrapResults: Array<{ resync: boolean; cursorSeq: number }> = []

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, rmSync } from 'node:fs'
+import { mkdirSync, renameSync, writeFileSync } from '../../platform/fenced-files.js'
 import { dirname, join } from 'node:path'
 import {
   ConflictError, maxOrchestrationChars, ValidationError,

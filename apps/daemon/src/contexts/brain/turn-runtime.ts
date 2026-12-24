@@ -3,10 +3,14 @@ import { Cause, Clock, Deferred, Effect, PubSub, type Scope, Stream } from 'effe
 import { DaemonConfig } from '../../platform/config.js'
 import type { SqliteStore } from '../../platform/sqlite-store.js'
 import type { Conversation } from '../conversation/domain.js'
+import { readActionReceipts } from '../conversation/action-receipts.js'
 import { syncPendingDeliveries, type SyncProactivePi } from '../proactive/delivery.js'
-import { InferenceError, type ActiveBrainSessionControls, type BrainBlockSignal, type BrainDelta, type BrainInference, type BrainResult, type BrainService } from './domain.js'
+import { InferenceError, type ActiveBrainSessionControls, type BrainBlockSignal, type BrainDelta, type BrainInference, type BrainResult, type BrainService, type TurnProposal } from './domain.js'
 import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
 import { compactOneLine } from './pi-activity.js'
+import { appendSpokenProactiveToPiSession } from './pi-session.js'
+import { syncPendingOnboardingMessages } from './onboarding-store.js'
+import type { OnboardingProposalGate } from './onboarding-proposal-gate.js'
 import { buildUserPrompt } from './standing-context.js'
 import type { makeTurnAssembler } from './turn-assembly.js'
 import type { makeTurnScheduler } from './turn-scheduler.js'
@@ -30,7 +34,7 @@ interface QueuedRun {
   readonly result: Deferred.Deferred<BrainResult, DomainError | InferenceError>
 }
 
-export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn }: {
+export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn, proposalGate }: {
   readonly conversation: Conversation['Service']
   readonly engine: BrainInference['Service']
   readonly store: SqliteStore['Service']
@@ -40,6 +44,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
   readonly queueChanges: PubSub.PubSub<void>
   readonly scheduler: Effect.Success<ReturnType<typeof makeTurnScheduler>>
   readonly assembleTurn: ReturnType<typeof makeTurnAssembler>
+  readonly proposalGate: OnboardingProposalGate['Service']
 }) {
   const activeScopeRuns = new Map<string, ActiveRun>()
   const pendingRuns = new Map<MessageId, QueuedRun>()
@@ -100,7 +105,13 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       activeRunRef = activeRun
       activeScopeRuns.set(activeRun.scopeKey, activeRun)
       queueChanged()
-      if (isMain) yield* Effect.tryPromise(() => syncPendingDeliveries(store, syncProactive)).pipe(Effect.catch(() => Effect.void))
+      if (isMain) {
+        yield* Effect.tryPromise(() => syncPendingDeliveries(store, syncProactive)).pipe(Effect.ignore)
+        yield* syncPendingOnboardingMessages(store, (message) => appendSpokenProactiveToPiSession({
+          stateDir: config.directory, cwd: config.directory, threadId: null, source: 'onboarding',
+          content: message.content, sentAt: message.createdAt, messageId: message.id,
+        })).pipe(Effect.ignore)
+      }
 
       const bindSessionReady = (controls: ActiveBrainSessionControls) => {
         activeRun.controls = controls
@@ -128,11 +139,13 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         })
       }
 
+      const hasActionReceipts = () => Effect.runSync(store.read((db) => readActionReceipts(db, [message.id]))).length > 0
       const settleUserAbort = (stopped = true) => {
         accepting = false
         const at = activeRun.abortedAt ?? clock.currentTimeMillisUnsafe()
         const { content: partial, finalTextId, ref } = trace.finish(at, '', stopped ? 'abort' : 'proposal')
-        if (partial || ref || sideChatRefs.length > 0) {
+        // A receipt already surfaces a committed action, even if the turn never produced a reply.
+        if (partial || sideChatRefs.length > 0 || (ref && !(stopped && hasActionReceipts()))) {
           publishFinal(finalTextId, at)
           const note = '*(已手动停止生成)*'
           return conversation.saveBrainReply(message, {
@@ -160,39 +173,47 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         return result
       }
       const currentProposal = () => completed?.status === 'pending_decision' ? completed : undefined
-      const assembled = yield* assembleTurn(message, {
+      const commitProposal = Effect.fnUntraced(function* (toolName: string, content: string, proposal: Omit<TurnProposal, 'expiresAt'>) {
+        const existing = currentProposal()
+        if (existing) return existing
+        if (!isAccepting()) return yield* inferenceError()
+        const drain = closeSteering()
+        activeRun.controls?.stopUndeliveredSteers?.()
+        yield* drain
+        const committed = currentProposal()
+        if (committed) return committed
+        if (!isAccepting()) return yield* inferenceError()
+        const at = clock.currentTimeMillisUnsafe()
+        const { ref } = trace.finish(at, content, 'proposal', toolName)
+        return yield* conversation.saveBrainProposal(message, {
+          content, refs: ref ? [...refs, ref] : [...refs],
+        }, {
+          ...proposal,
+          expiresAt: new Date(at + 24 * 60 * 60 * 1000).toISOString(),
+        }).pipe(Effect.map(finish))
+      })
+
+      const { capabilitySuggestion, ...assembled } = yield* assembleTurn(message, {
         isAccepting, refs, sideChatRefs,
         miniAppGate: {
           recordRef: (ref) => { refs.push(ref) },
-          async proposeDecision({ kind, toolName, content, details }) {
-            const existing = currentProposal()
-            if (existing) return existing
-            if (!isAccepting()) throw inferenceError()
-            const drain = closeSteering()
-            activeRun.controls?.stopUndeliveredSteers?.()
-            if (activeRun.steers.size > 0) await Effect.runPromise(drain)
-            const committed = currentProposal()
-            if (committed) return committed
-            if (!isAccepting()) throw inferenceError()
-            const { ref } = trace.finish(clock.currentTimeMillisUnsafe(), content, 'proposal', toolName)
-            return finish(Effect.runSync(conversation.saveBrainProposal(message, {
-              content, refs: ref ? [...refs, ref] : [...refs],
-            }, {
-              kind,
-              details: { content, ...details },
-              expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-            })))
+          proposeDecision({ kind, toolName, content, details }) {
+            return Effect.runPromise(commitProposal(toolName, content, { kind, details: { content, ...details } }))
           },
         },
       })
+      const proposalTools = proposalGate.tools(message, isAccepting, commitProposal)
+      const proposalInstructions = proposalTools.length ? yield* proposalGate.instructions : ''
       return yield* Effect.raceFirst(
         engine.infer({
           ...assembled,
+          tools: [...assembled.tools, ...proposalTools],
+          instructions: [assembled.instructions, proposalInstructions].filter(Boolean).join('\n\n'),
           context,
           onSessionReady: bindSessionReady,
-          hasCommittedToolOutcome: () => sideChatRefs.length > 0,
+          hasCommittedToolOutcome: () => sideChatRefs.length > 0 || hasActionReceipts(),
           onDelta(text, block) {
-            if (text) activeRun.publish({ text, ...(block ? { block } : {}) })
+            if (text || block) activeRun.publish({ text, ...(block ? { block } : {}) })
           },
           onActivity(activity) {
             activeRun.publish({ text: '', ...activity })
@@ -204,10 +225,14 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
             if (completed) return completed
             if (activeRun.abortedAt !== undefined) return yield* settleUserAbort()
             accepting = false
+            const suggestion = capabilitySuggestion ? yield* Effect.promise(capabilitySuggestion.forReply) : undefined
+            if (activeRun.abortedAt !== undefined) return yield* settleUserAbort()
             const at = clock.currentTimeMillisUnsafe()
             const { content, finalTextId, ref } = trace.finish(at, reply, 'reply')
             publishFinal(finalTextId, at)
-            const messageId = yield* conversation.saveBrainReply(message, { content, refs: ref ? [...refs, ref] : refs })
+            const messageId = yield* conversation.saveBrainReply(message, { content, refs: ref ? [...refs, ref] : refs }, {
+              countOnboardingTurn: true, capabilitySuggestion: suggestion,
+            })
             completed = { status: 'answered', messageId }
             return completed
           })),

@@ -44,7 +44,10 @@ test('concurrent in-process daemons isolate SQLite, configuration, and teardown'
     assert.deepEqual(await fixture.persistedMessages(), [{ id, seq, content }])
     const assets = await Effect.runPromise(fixture.api.listAssets())
     assert.equal(assets.rootDir, join(fixture.directory, 'assets'))
-    assert.deepEqual((await readdir(fixture.directory, { recursive: true })).filter((name) => /\.db(?:$|-)/.test(name)), [])
+    assert.deepEqual(
+      (await readdir(fixture.directory, { recursive: true })).filter((name) => /\.db(?:$|-)/.test(name)),
+      ['daemon-fence.db'],
+    )
   }
 
   await first.stop()

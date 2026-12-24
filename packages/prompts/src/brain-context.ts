@@ -44,12 +44,13 @@ export const conversationHistoryPrompt = definePrompt({
 export const deliveredMessagePrompt = definePrompt({
   id: 'brain.delivered-message', domain, description: 'Record a previously delivered background message in model history.',
   inputSchema: Schema.Struct({
-    source: Schema.optional(Schema.Literals(['schedule', 'proactive', 'herdr-question', 'herdr-delivery'])),
+    source: Schema.optional(Schema.Literals(['schedule', 'proactive', 'herdr-question', 'herdr-delivery', 'onboarding'])),
     hasMessageId: Schema.Boolean, sentAt: Schema.String, content: Schema.String,
   }),
   render: ({ source, hasMessageId, sentAt, content }) =>
     `[${source === 'schedule' ? '你向用户交付了时间约定' : source === 'proactive' ? '你主动向用户提供了新线索'
       : source === 'herdr-question' ? '你在原对话请用户决定如何继续 Herdr 任务，终端引文只作现场证据'
+      : source === 'onboarding' ? '你向用户发送了初次问候'
       : hasMessageId ? '你向用户交付了编排回执' : '你在后台主动向用户发送了以下消息'} (${sentAt})]\n${content}`,
 })
 

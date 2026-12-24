@@ -8,7 +8,15 @@ import { HerdrObserver } from '../contexts/brain/herdr-observer.js'
 import { BrainInference, BrainService } from '../contexts/brain/domain.js'
 import { HerdrOrchestrationService } from '../contexts/brain/herdr-dispatch.js'
 import { brainLayer } from '../contexts/brain/infra.js'
+import { PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
+import { BrainModelUpdates } from '../contexts/brain/brain-model-updates.js'
+import { ModelsJsonStore } from '../contexts/brain/models-json-store.js'
+import { ProviderAuthSessions } from '../contexts/brain/provider-auth-sessions.js'
+import { LocalRuntimesProbe } from '../contexts/brain/local-runtimes-probe.js'
 import { initializeSoul } from '../contexts/brain/soul.js'
+import { OnboardingService } from '../contexts/brain/onboarding-service.js'
+import { DecisionExecutionService } from '../contexts/brain/decision-execution.js'
+import { OnboardingProposalGate } from '../contexts/brain/onboarding-proposal-gate.js'
 import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { AmbientContextService } from '../contexts/connectors/domain.js'
 import { makeAmbientContextLayer, type AmbientConnectorsOptions } from '../contexts/connectors/index.js'
@@ -22,19 +30,23 @@ import { createProactivePresence } from '../contexts/proactive/presence.js'
 import { makeProactiveWorker, type ProactiveWorkerOptions } from '../contexts/proactive/worker.js'
 import { makeSchedules, Schedules } from '../contexts/schedules/infra.js'
 import { CommandRunner } from '../platform/command-runner.js'
-import { DaemonConfig } from '../platform/config.js'
+import { DaemonConfig, defaultAgentHome } from '../platform/config.js'
+import { AgentHomeLock, withAgentHomeWriterScope } from '../platform/agent-home-lock.js'
+import { AgentHomeConfigLock } from '../platform/agent-home-config-lock.js'
 import { HerdrGateway } from '../platform/herdr-gateway.js'
 import { EventPubSub } from '../platform/event-pubsub.js'
 import { PluginHost } from '../platform/plugin-host.js'
 import { SqliteStore } from '../platform/sqlite-store.js'
 import { createGateway } from './gateway.js'
+import { scaffoldAgentHomeLayout } from './agent-home.js'
+import { Pairing } from './pairing.js'
+import { defaultPort, hostname } from './local-address.js'
 
-export const hostname = '127.0.0.1'
-export const defaultPort = 17471
+export { defaultPort, hostname } from './local-address.js'
 
 export interface DaemonOptions {
   /** Without an inference layer the daemon serves storage and APIs only; user messages get no reply. */
-  inference?: Layer.Layer<BrainInference>
+  inference?: Layer.Layer<BrainInference, never, PiModelRuntime>
   config?: Layer.Layer<DaemonConfig>
   /** Installs an optional Effect Clock reference (for example TestClock.layer()). */
   clock?: Layer.Layer<never>
@@ -51,10 +63,20 @@ export interface DaemonOptions {
 }
 
 export async function createDaemon({
-  inference, config = DaemonConfig.layer, clock, herdrPollIntervalMs, herdrGateway, commandRunner,
+  inference, config, clock, herdrPollIntervalMs, herdrGateway, commandRunner,
   miniApp, connectors, scheduleClock, memoryClock, proactiveClock, proactiveDecision, proactiveWorker,
 }: DaemonOptions = {}) {
-  const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(config, EventPubSub.layer)))
+  const home = config
+    ? AgentHomeLock.forDirectory(DaemonConfig.use((config) => Effect.succeed(config.directory))).pipe(Layer.provideMerge(config))
+    : DaemonConfig.layer.pipe(Layer.provideMerge(AgentHomeLock.forDirectory(Effect.sync(defaultAgentHome))))
+  const layout = Layer.effectDiscard(Effect.gen(function* () {
+    const { directory } = yield* DaemonConfig
+    const fence = yield* AgentHomeLock
+    yield* Effect.promise(() => fence.initialize(() => scaffoldAgentHomeLayout(directory)))
+  })).pipe(Layer.provideMerge(home))
+  const storage = Layer.merge(SqliteStore.layer, AgentHomeConfigLock.layer).pipe(
+    Layer.provideMerge(Layer.merge(layout, EventPubSub.layer)),
+  )
   const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
   const runner = commandRunner ?? CommandRunner.live
   const cliProbes = CodingCliProbe.layer.pipe(Layer.provide(runner))
@@ -70,15 +92,31 @@ export async function createDaemon({
   ).pipe(Layer.provideMerge(base))
   const withProactive = Layer.merge(ProactiveService.layer(proactiveClock), proactiveDecision ?? NativeDecision.layer())
     .pipe(Layer.provideMerge(core))
+  const modelRuntime = Layer.merge(PiModelRuntime.layer, Pairing.layer).pipe(Layer.provideMerge(withProactive))
+  const modelSettings = Layer.mergeAll(BrainModelUpdates.layer, ModelsJsonStore.layer, LocalRuntimesProbe.layer)
+    .pipe(Layer.provideMerge(modelRuntime))
+  const modelServices = Layer.mergeAll(
+    ProviderAuthSessions.layer, OnboardingService.layer, DecisionExecutionService.layer, OnboardingProposalGate.layer,
+  ).pipe(Layer.provideMerge(modelSettings))
   const daemonLayer = inference
     ? brainLayer({ herdrPollIntervalMs, memoryIntervalMs: memoryClock?.intervalMs, now: memoryClock?.now })
-      .pipe(Layer.provide(inference), Layer.provideMerge(withProactive))
-    : withProactive
+      .pipe(Layer.provide(inference), Layer.provideMerge(modelServices))
+    : modelServices
   const runtime = ManagedRuntime.make(clock ? daemonLayer.pipe(Layer.provideMerge(clock)) : daemonLayer)
   try {
-    const app = await runtime.runPromise(Effect.gen(function* () {
+    const app = await runtime.runPromise(withAgentHomeWriterScope(Effect.gen(function* () {
       const { directory, token, home, piAgentDir } = yield* DaemonConfig
-      yield* Effect.promise(() => initializeSoul(directory))
+      const lock = yield* AgentHomeLock
+      const configLock = yield* AgentHomeConfigLock
+      const decisionExecution = yield* DecisionExecutionService
+      const models = yield* PiModelRuntime
+      const providers = {
+        updates: yield* BrainModelUpdates, files: yield* ModelsJsonStore, sessions: yield* ProviderAuthSessions,
+        localRuntimes: yield* LocalRuntimesProbe,
+      }
+      const pairing = yield* Pairing
+      const onboarding = yield* OnboardingService
+      yield* Effect.promise(() => configLock.withWrite(() => initializeSoul(directory)))
       const proactive = yield* ProactiveService
       yield* proactive.initialize()
       const herdr = yield* HerdrGateway
@@ -110,9 +148,10 @@ export async function createDaemon({
       }) : null
       if (worker) yield* worker.start()
       return createGateway(runtime, token, brain, {
-        directory, home, piAgentDir, schedules, assets, herdr, codingClis, herdrOrchestration, proactive, presence, proactiveRuns: worker?.runs,
+        directory, home, piAgentDir, lock, models, providers, pairing, schedules, assets, herdr, codingClis, herdrOrchestration,
+        proactive, presence, proactiveRuns: worker?.runs, onboarding, configLock, decisionExecution,
       })
-    }).pipe(Scope.provide(runtime.scope)))
+    })).pipe(Scope.provide(runtime.scope)))
     return { app, runtime, stop: () => runtime.dispose() }
   } catch (error) {
     await runtime.dispose()

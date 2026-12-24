@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
+import { open, rm } from 'node:fs/promises'
+import { mkdir, rename, writeFile } from './fenced-files.js'
 import { dirname, join, resolve } from 'node:path'
 
 import { UpdateHerdrSettingsInput, type HerdrSettingsSnapshot } from '@damiao/contracts'

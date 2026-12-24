@@ -29,7 +29,8 @@ export function proposeMiniAppTool(host: MiniAppHost['Service'], gate: BrainMini
       + 'Use a new version, inline scripts calling window.damiao.request(method, path, body, query) or '
       + 'window.damiao.request({ method, path, body, query }) and window.damiao.onUpdate(fn) '
       + '(do NOT use window.prompt/confirm/alert; use inline inputs instead), and a server module exporting '
-      + 'handle(req, ctx) using await ctx.readState() / await ctx.writeState(data) (or fs in ctx.dataDir) for persistence. '
+      + 'handle(req, ctx) using await ctx.readState() / await ctx.writeState(data) or ctx.files.readJson(name) / ctx.files.writeJson(name, data). '
+      + 'ctx.dataDir is read-only to the worker. '
       + 'Supply smokeRequests with sample paths, query and body when an endpoint requires input.',
     parameters: ProposeMiniApp,
     async execute(rawInput, signal) {

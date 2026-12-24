@@ -4,7 +4,9 @@ import {
   AssetRecord,
   AssistantSoul,
   Bootstrap,
-  BrainModelConfig,
+  IcebreakerDisclosedPayload, IcebreakerPreview, OnboardingStatus, OnboardingUpdatedSummary, type OnboardingModelPreviewQuery,
+  type DeclineCapabilityInput, type SkipIcebreakerInput, type StartOrRetryIcebreakerInput,
+  BrainModelUpdateResult,
   BrainModelSettings,
   AIConversationSearchResult,
   ConversationSearchResult,
@@ -17,8 +19,23 @@ import {
   ConnectorsV2ListPayload,
   ConnectorStatusSnapshot,
   Decision,
+  RetryDecisionExecutionInput,
   DeleteComposioAccountResult,
-  EffectiveBrainModel,
+  CreateIsolatedRelayProviderResult,
+  UpsertCustomProviderResult,
+  LocalRuntimesProbeSnapshot,
+  ProviderAuthSessionList,
+  ProviderAuthSessionSnapshot,
+  ProviderCatalogItem,
+  ProviderCatalogSnapshot,
+  ProviderModelsSnapshot,
+  type CreateIsolatedRelayProviderInput,
+  type RespondProviderAuthInput,
+  type StartProviderAuthInput,
+  type UpsertCustomProviderInput,
+  PairExchangeResult,
+  BrainModelConnectivityResult,
+  type BrainModelConnectivityInput,
   GenerateOrchestrationDraftResult,
   HerdrStatusSnapshot,
   OrchestrationPreferencesPayload,
@@ -79,7 +96,7 @@ import {
   type UpdateProactivePreferences,
   type UpdateSensorV2Input,
 } from '@damiao/contracts'
-import { Effect, Schema } from 'effect'
+import { Effect, Option, Schema } from 'effect'
 import {
   DecodeError,
   HttpError,
@@ -107,10 +124,7 @@ export const MiniAppUiPayload = Schema.Struct({
 })
 export type MiniAppUiPayload = typeof MiniAppUiPayload.Type
 
-export const BrainModelUpdateResultPayload = Schema.Struct({
-  brainConfig: BrainModelConfig,
-  effectiveBrainModel: EffectiveBrainModel,
-})
+export const BrainModelUpdateResultPayload = BrainModelUpdateResult
 export type BrainModelUpdateResultPayload = typeof BrainModelUpdateResultPayload.Type
 
 export const AbortBrainResultPayload = Schema.Struct({
@@ -225,7 +239,7 @@ export interface AnswerDecisionInput {
   readonly expectedVersion: number
   readonly status: 'approved' | 'rejected'
   readonly answer?: JsonValue
-  readonly clientRequestId?: ClientRequestId
+  readonly clientRequestId: ClientRequestId
 }
 
 export interface AdvanceLastSeenInput {
@@ -254,14 +268,13 @@ export function createApiClient(config: ApiClientConfig) {
   function requestJson<Value>(
     path: string,
     schema: Schema.Decoder<Value>,
-    options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal },
+    options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; unauthenticated?: boolean },
   ): Effect.Effect<Value, ApiError> {
     return Effect.gen(function* () {
-      const token = yield* requireToken()
       const headers: Record<string, string> = {
-        Authorization: `Bearer ${token}`,
         Accept: 'application/json',
       }
+      if (!options?.unauthenticated) headers.Authorization = `Bearer ${yield* requireToken()}`
       const body = options?.body
       const isFormData = body instanceof FormData
       if (body !== undefined && !isFormData) {
@@ -274,6 +287,7 @@ export function createApiClient(config: ApiClientConfig) {
           headers,
           body: isFormData ? body : body === undefined ? undefined : JSON.stringify(body),
           signal: options?.signal,
+          ...(options?.unauthenticated ? { redirect: 'error', credentials: 'omit', cache: 'no-store' } as const : {}),
         }),
         catch: (cause) => new NetworkError({
           message: cause instanceof Error ? cause.message : String(cause),
@@ -285,8 +299,15 @@ export function createApiClient(config: ApiClientConfig) {
         return yield* Effect.fail(new UnauthorizedError({ message }))
       }
       if (response.status === 409) {
-        const message = yield* Effect.promise(() => extractErrorMessage(response))
-        return yield* Effect.fail(new VersionConflictError({ message }))
+        const conflict = yield* Effect.promise(() => response.json().catch(() => null))
+        const parsed = Schema.decodeUnknownOption(Schema.Struct({
+          error: Schema.optionalKey(Schema.String), code: Schema.optionalKey(Schema.String),
+          decision: Schema.optionalKey(Decision),
+        }))(conflict)
+        const { error, code, decision } = Option.getOrUndefined(parsed) ?? {}
+        return yield* Effect.fail(new VersionConflictError({
+          message: error || response.statusText || 'HTTP 409', ...(code && { code }), ...(decision && { decision }),
+        }))
       }
       if (!response.ok) {
         const message = yield* Effect.promise(() => extractErrorMessage(response))
@@ -307,8 +328,79 @@ export function createApiClient(config: ApiClientConfig) {
   }
 
   return {
+    exchangePairCode(pairCode: string, signal?: AbortSignal) {
+      return requestJson('/v1/auth/pair/exchange', PairExchangeResult, {
+        method: 'POST', body: { code: pairCode }, signal, unauthenticated: true,
+      })
+    },
+    testBrainModel(input: BrainModelConnectivityInput, signal?: AbortSignal) {
+      return requestJson('/v1/system/brain-model/test', BrainModelConnectivityResult, {
+        method: 'POST', body: input, signal,
+      })
+    },
+    getProviders(options?: { readonly refresh?: boolean }, signal?: AbortSignal) {
+      return requestJson(`/v1/system/providers${options?.refresh ? '?refresh=1' : ''}`, ProviderCatalogSnapshot, { signal })
+    },
+    getProviderModels(providerId: string, signal?: AbortSignal) {
+      return requestJson(`/v1/system/providers/${encodeURIComponent(providerId)}/models`, ProviderModelsSnapshot, { signal })
+    },
+    listProviderAuthSessions(signal?: AbortSignal) {
+      return requestJson('/v1/system/provider-auth/sessions', ProviderAuthSessionList, { signal })
+    },
+    getProviderAuthSession(id: string, signal?: AbortSignal) {
+      return requestJson(`/v1/system/provider-auth/sessions/${encodeURIComponent(id)}`, ProviderAuthSessionSnapshot, { signal })
+    },
+    startProviderAuthSession(input: StartProviderAuthInput) {
+      return requestJson('/v1/system/provider-auth/sessions', ProviderAuthSessionSnapshot, { method: 'POST', body: input })
+    },
+    respondProviderAuthSession(id: string, input: RespondProviderAuthInput) {
+      return requestJson(`/v1/system/provider-auth/sessions/${encodeURIComponent(id)}/respond`, ProviderAuthSessionSnapshot, { method: 'POST', body: input })
+    },
+    cancelProviderAuthSession(id: string) {
+      return requestJson(`/v1/system/provider-auth/sessions/${encodeURIComponent(id)}/cancel`, ProviderAuthSessionSnapshot, { method: 'POST' })
+    },
+    logoutProviderAuth(providerId: string, confirmShared: boolean) {
+      return requestJson(`/v1/system/providers/${encodeURIComponent(providerId)}/auth${confirmShared ? '?confirmShared=1' : ''}`, BrainModelUpdateResult, { method: 'DELETE' })
+    },
+    createRelayProvider(input: CreateIsolatedRelayProviderInput, previewIcebreaker = false) {
+      return requestJson(`/v1/system/relay-providers${previewIcebreaker ? '?previewIcebreaker=1' : ''}`,
+        CreateIsolatedRelayProviderResult, { method: 'POST', body: input })
+    },
+    upsertCustomProvider(providerId: string, input: UpsertCustomProviderInput, previewIcebreaker = false) {
+      return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}${previewIcebreaker ? '?previewIcebreaker=1' : ''}`,
+        UpsertCustomProviderResult, { method: 'PUT', body: input })
+    },
+    deleteCustomProvider(providerId: string) {
+      return requestJson(`/v1/system/custom-providers/${encodeURIComponent(providerId)}`, BrainModelUpdateResult, { method: 'DELETE' })
+    },
+    probeLocalRuntimes(signal?: AbortSignal) {
+      return requestJson('/v1/system/local-runtimes/probe', LocalRuntimesProbeSnapshot, { signal })
+    },
     bootstrap(query?: { limit?: number; before?: EventSeq }, signal?: AbortSignal) {
       return requestJson(`/v1/bootstrap${buildPageQuery(query)}`, Bootstrap, { signal })
+    },
+
+    onboardingStatus(signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/status', OnboardingStatus, { signal })
+    },
+    icebreakerPreview(target: OnboardingModelPreviewQuery, signal?: AbortSignal) {
+      return requestJson(`/v1/onboarding/icebreaker/preview?${new URLSearchParams(target)}`, IcebreakerPreview, { signal })
+    },
+    icebreakerRelayDisclosure(signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/icebreaker/relay-disclosure', Schema.NullOr(IcebreakerDisclosedPayload), { signal })
+    },
+    startIcebreaker(input: StartOrRetryIcebreakerInput, retry = false, signal?: AbortSignal) {
+      return requestJson(`/v1/onboarding/icebreaker/${retry ? 'retry' : 'start'}`, OnboardingUpdatedSummary,
+        { method: 'POST', body: input, signal })
+    },
+    skipIcebreaker(input: SkipIcebreakerInput, signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/icebreaker/skip', OnboardingUpdatedSummary, { method: 'POST', body: input, signal })
+    },
+    dismissOnboardingRail(signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/rail/dismiss', OnboardingUpdatedSummary, { method: 'POST', body: {}, signal })
+    },
+    declineCapability(input: DeclineCapabilityInput, signal?: AbortSignal) {
+      return requestJson('/v1/onboarding/decline', OnboardingUpdatedSummary, { method: 'POST', body: input, signal })
     },
 
     getMessages(query?: MessagePageQuery, signal?: AbortSignal) {
@@ -409,12 +501,16 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson(`/v1/decisions/${encodeURIComponent(id)}/answer`, Decision, {
         method: 'POST',
         body: {
-          clientRequestId: input.clientRequestId ?? nextRequestId(),
+          clientRequestId: input.clientRequestId,
           expectedVersion: input.expectedVersion,
           status: input.status,
           ...(input.answer !== undefined ? { answer: input.answer } : {}),
         },
       })
+    },
+
+    retryDecisionExecution(id: DecisionId, input: RetryDecisionExecutionInput) {
+      return requestJson(`/v1/decisions/${encodeURIComponent(id)}/execution/retry`, Decision, { method: 'POST', body: input })
     },
 
     advanceLastSeen(input: AdvanceLastSeenInput) {

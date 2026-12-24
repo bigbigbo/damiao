@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readlink, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -151,14 +151,8 @@ const taskBoardFiles = (versionLabel: string): Record<string, string> => ({
   'ui/style.css': 'body { font-family: sans-serif; }',
   'ui/app.js': `window.__APP_VERSION__ = ${JSON.stringify(versionLabel)};`,
   'server/index.mjs': `
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-
 export default async function handle(req, ctx) {
-  const file = join(ctx.dataDir, 'items.json')
-  async function readItems() {
-    try { return JSON.parse(await readFile(file, 'utf8')) } catch { return [] }
-  }
+  const readItems = async () => (await ctx.files.readJson('items.json')) ?? []
   if (req.method === 'GET' && req.path === '/items') {
     return { status: 200, body: { version: ${JSON.stringify(versionLabel)}, items: await readItems() } }
   }
@@ -166,7 +160,7 @@ export default async function handle(req, ctx) {
     const items = await readItems()
     const next = req.body && typeof req.body.item === 'string' ? req.body.item : null
     if (next && !items.includes(next)) items.push(next)
-    await writeFile(file, JSON.stringify(items), 'utf8')
+    await ctx.files.writeJson('items.json', items)
     return { status: 200, body: { version: ${JSON.stringify(versionLabel)}, items } }
   }
   return { status: 404, body: { error: 'Not found' } }
@@ -280,6 +274,28 @@ test('an installed Mini-App serves only its preview until the enable decision is
     body: { ...command(proposal.body.version), status: 'rejected' },
   })
   assert.equal((await daemon.request<Bootstrap>('/bootstrap', 200)).body.enabledMiniApps[0]?.version, 'v1')
+})
+
+test('GET and HEAD after ownership loss cannot recreate app data or start another worker', async (context) => {
+  const { directory, start } = await fixture(context)
+  const daemon = await start()
+  await daemon.run(daemon.miniAppHost.installVersion({
+    appId: MiniAppId.make('task-board'), version: 'v1', manifest: taskBoardManifest('v1'), files: taskBoardFiles('v1'),
+  }))
+  await daemon.run(daemon.miniAppHost.enableVersion(MiniAppId.make('task-board'), 'v1'))
+  await daemon.request('/apps/task-board/api/items', 200)
+  assert.equal(await daemon.run(daemon.miniAppHost.activeWorkerCount()), 1)
+
+  const data = join(directory, 'apps', 'task-board', 'data')
+  await rmdir(data)
+  await rmdir(join(directory, 'daemon.lock'))
+  for (const method of ['GET', 'HEAD']) {
+    const res = await fetch(`${daemon.url}/apps/task-board/api/items`, { method, headers: daemon.headers })
+    await res.text()
+    assert.equal(res.status, 503)
+  }
+  await assert.rejects(stat(data), { code: 'ENOENT' })
+  assert.equal(await daemon.run(daemon.miniAppHost.activeWorkerCount()), 0)
 })
 
 test('isolated worker strips host env, jails cwd, enforces IPC whitelist, isolates crash/timeout, and reclaims idle workers', async (context) => {
@@ -787,18 +803,12 @@ const todo = {
     window.damiao.onUpdate(() => {})
   </script>`,
   serverMjs: `
-    import { readFile, writeFile } from 'node:fs/promises'
-    import { join } from 'node:path'
     export async function handle(req, ctx) {
-      const file = join(ctx.dataDir, 'items.json')
-      const items = await readFile(file, 'utf8').then(JSON.parse, (error) => {
-        if (error.code === 'ENOENT') return []
-        throw error
-      })
+      const items = (await ctx.files.readJson('items.json')) ?? []
       if (req.method === 'POST') {
         if (typeof req.body?.title !== 'string') return { status: 400, body: null }
         items.push(req.body.title)
-        await writeFile(file, JSON.stringify(items))
+        await ctx.files.writeJson('items.json', items)
       }
       return { status: 200, body: items }
     }`,
@@ -847,10 +857,13 @@ test('a Mini-App request mounts propose_mini_app, which validates the bundle and
 
   await ask('检查一下今天的进度')
   const ledgerTools = ['todo', 'focus', 'world_fact', 'proactive_preferences', 'create_side_chat']
-  assert.deepEqual(toolNames.get('检查一下今天的进度'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools])
+  const onboardingTools = ['suggest_capability_setup', 'propose_profile_update', 'propose_orchestration_setup']
+  assert.deepEqual(toolNames.get('检查一下今天的进度'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools, ...onboardingTools])
 
   const create = await ask('做一个全局待办小应用')
-  assert.deepEqual(toolNames.get('做一个全局待办小应用'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools, 'propose_mini_app'])
+  assert.deepEqual(toolNames.get('做一个全局待办小应用'), [
+    'search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools, 'propose_mini_app', ...onboardingTools,
+  ])
   const [pending] = (await daemon.request<Decision[]>('/decisions', 200)).body
   assert.ok(pending)
   assert.deepEqual([pending.kind, pending.status, pending.threadId], ['app_enable', 'pending', null])

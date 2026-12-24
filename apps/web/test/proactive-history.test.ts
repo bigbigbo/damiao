@@ -25,7 +25,7 @@ test('a standalone historical note renders its original Markdown body once with 
   ])
   assert.ok(links.every((link) => link.rel.includes('noopener')))
   assert.doesNotMatch(html, /href="(?:javascript|data):/iu)
-  const paragraphs = [...document.querySelectorAll('.damiao-assistant-bubble p')]
+  const paragraphs = [...document.querySelectorAll('[data-testid="assistant-reply-body-history"] p')]
   assert.deepEqual(paragraphs.map((paragraph) => paragraph.textContent), ['已核实，DEMO-42。', '另有 HTTP；脚本 数据'])
   assert.equal(paragraphs[0]?.parentElement, paragraphs[1]?.parentElement)
 })
@@ -42,8 +42,8 @@ test('historical attached refs retain missing text, without duplicate content or
       { kind: 'loop_capture', echo: '记下发布后的回归检查' },
     ],
   } }))
-  const bubble = new JSDOM(html).window.document.querySelector('.damiao-assistant-bubble')!
-  assert.deepEqual([...bubble.querySelectorAll('p')].map((p) => p.textContent), [
+  const body = new JSDOM(html).window.document.querySelector('[data-testid="assistant-reply-body-history"]')!
+  assert.deepEqual([...body.querySelectorAll('p')].map((p) => p.textContent), [
     '已确认工作范围。', '另有历史附注', '旧卡片回执', '已核实交付', '记下发布后的回归检查',
   ])
   assert.doesNotMatch(html, /忽略这条|下一条|撤销|attention-option/)
@@ -56,7 +56,7 @@ test('historical silent world facts remain one read-only timeline status row', (
   } }))
   const row = new JSDOM(html).window.document.querySelector('[data-testid="world-fact-status-history"]')!
   assert.equal(row.textContent, content)
-  assert.equal(row.querySelector('button,.damiao-assistant-bubble,[aria-live]'), null)
+  assert.equal(row.querySelector('button,[data-testid="assistant-reply-body-history"],[aria-live]'), null)
 })
 
 test('a normal quiet assistant message counts as unread without a notification', () => {

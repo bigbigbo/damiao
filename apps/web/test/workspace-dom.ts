@@ -21,7 +21,7 @@ export function mountDom(url = 'https://workspace.test') {
     Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
     Event: window.Event, KeyboardEvent: window.KeyboardEvent,
     HTMLButtonElement: window.HTMLButtonElement, HTMLFieldSetElement: window.HTMLFieldSetElement,
-    HTMLInputElement: window.HTMLInputElement, HTMLSlotElement: window.HTMLSlotElement,
+    HTMLInputElement: window.HTMLInputElement, HTMLTextAreaElement: window.HTMLTextAreaElement, HTMLSlotElement: window.HTMLSlotElement,
     HTMLIFrameElement: window.HTMLIFrameElement, ShadowRoot: window.ShadowRoot,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     MutationObserver: window.MutationObserver,

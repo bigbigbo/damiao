@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises'
+import { rm } from '../../platform/fenced-files.js'
 import { NotFoundError, SourceId, ValidationError, type ConfigFieldSchema, type JsonValue, type SensorDescriptor, type SensorEvent, type SensorFragmentInput, type SensorInstanceConfig, type SensorMode, type SensorPollResult, type SensorRuntimeHealth, type SensorStatusSnapshot } from '@damiao/contracts'
 import { Option, Schema } from 'effect'
 import type { AgentPatrolExecutor } from './agent-patrol.js'
@@ -309,6 +309,18 @@ export class SensorRuntime {
 
   listDescriptors(): readonly SensorDescriptor[] {
     return [...this.plugins.values()].map(toSensorDescriptor)
+  }
+
+  async enabledCount() {
+    const file = await readSensorConfigFile(this.directory)
+    let count = 0
+    for (const id of this.plugins.keys()) {
+      if (file.invalidRawSensors && id in file.invalidRawSensors) {
+        throw new ValidationError({ message: `Stored configuration for sensor "${id}" is invalid.` })
+      }
+      if (file.sensors[id]?.enabled) count++
+    }
+    return count
   }
 
   async getMaxFragments(): Promise<number> {

@@ -24,14 +24,14 @@ const LOCAL_CLIS = [
   { id: 'python3', name: 'Python 3', installUrl: 'https://www.python.org/downloads/' },
 ] as const
 
-const CODING_CLIS = [
-  { id: 'claude', name: 'Claude Code' },
-  { id: 'codex', name: 'Codex' },
-  { id: 'cursor-agent', name: 'Cursor Agent' },
-  { id: 'agy', name: 'Antigravity' },
-  { id: 'gemini', name: 'Gemini CLI' },
-  { id: 'opencode', name: 'OpenCode' },
-  { id: 'copilot', name: 'GitHub Copilot' },
+const CODING_CLI_VERSION_ONLY = [
+  { id: 'claude', name: 'Claude Code', authHint: '在终端运行 claude 按提示完成登录' },
+  { id: 'codex', name: 'Codex', authHint: '在终端运行 codex login' },
+  { id: 'cursor-agent', name: 'Cursor Agent', authHint: '按 Cursor Agent 文档完成登录' },
+  { id: 'agy', name: 'Antigravity', authHint: '按 Antigravity CLI 提示完成登录' },
+  { id: 'gemini', name: 'Gemini CLI', authHint: '在终端运行 gemini 按提示登录' },
+  { id: 'opencode', name: 'OpenCode', authHint: '在终端运行 opencode 连接提供方' },
+  { id: 'copilot', name: 'GitHub Copilot', authHint: '在终端运行 copilot 完成登录' },
 ] as const
 
 type Cli = { readonly id: string; readonly name: string; readonly installUrl: string | null }
@@ -49,8 +49,14 @@ async function executable(command: string): Promise<string | null> {
     } catch {
       return null
     }
+
   }))
   return matches.find((path) => path !== null) ?? null
+}
+
+export async function installedCodingCliIds() {
+  const found = await Promise.all(CODING_CLI_VERSION_ONLY.map(async ({ id }) => await executable(id) ? id : null))
+  return found.filter((id) => id !== null)
 }
 
 function firstLine(text: string): string | null {
@@ -143,9 +149,13 @@ export async function probeLocalClis(
   return { items, checkedAt: new Date().toISOString() }
 }
 
-export function probeCodingClis(runner: CommandRunner['Service'], lookup = executable) {
-  return Promise.all(CODING_CLIS.map((cli) =>
-    probeCli({ ...cli, installUrl: null }, runner, lookup, process.platform, async () => true, 2_000)))
+export function probeCodingClis(runner: CommandRunner['Service'], lookup = executable): Promise<LocalCliProbeItem[]> {
+  return Promise.all(CODING_CLI_VERSION_ONLY.map(async ({ authHint, ...cli }): Promise<LocalCliProbeItem> => {
+    const item = await probeCli({ ...cli, installUrl: null }, runner, lookup, process.platform, async () => true, 2_000)
+    return item.status === 'missing'
+      ? { ...item, authState: 'not_applicable', authHint: null }
+      : { ...item, authState: 'unknown', authHint }
+  }))
 }
 
 const CODING_CLI_TTL_MS = 5 * 60_000

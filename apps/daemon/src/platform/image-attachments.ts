@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
+import { mkdir, writeFile } from './fenced-files.js'
 import { join, resolve } from 'node:path'
 import { ValidationError, type ImageAttachment } from '@damiao/contracts'
 

@@ -6,31 +6,10 @@ export const PR_RADAR_ID = MiniAppId.make('pr-radar')
 
 const server = String.raw`
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 
 const repoPattern = ${GITHUB_REPO_PATTERN}
 const empty = { watchlist: [], prs: [], alerts: [], scannedAt: null }
 let writes = Promise.resolve()
-
-async function readState(file) {
-  try {
-    return JSON.parse(await readFile(file, 'utf8'))
-  } catch (error) {
-    if (error.code === 'ENOENT') return empty
-    throw error
-  }
-}
-
-async function saveState(file, state) {
-  const temporary = file + '.' + randomUUID()
-  try {
-    await writeFile(temporary, JSON.stringify(state), { mode: 0o600 })
-    await rename(temporary, file)
-  } finally {
-    await rm(temporary, { force: true })
-  }
-}
 
 function serialWrite(run) {
   const result = writes.then(run)
@@ -82,11 +61,12 @@ function updateWatchlist(current, body) {
 }
 
 export default async function handle(req, ctx) {
-  const file = join(ctx.dataDir, 'radar.json')
-  if (req.method === 'GET' && req.path === '/summary') return summarize(await readState(file))
+  const readState = async () => (await ctx.files.readJson('radar.json')) ?? empty
+  const saveState = (state) => ctx.files.writeJson('radar.json', state)
+  if (req.method === 'GET' && req.path === '/summary') return summarize(await readState())
   if (req.method === 'PUT' && req.path === '/watchlist') {
     return serialWrite(async () => {
-      const state = await readState(file)
+      const state = await readState()
       const watchlist = updateWatchlist(state.watchlist, req.body)
       if (!watchlist) return { status: 400, body: { error: '请输入 owner/repo，最多关注 20 个仓库。' } }
       const next = {
@@ -95,13 +75,13 @@ export default async function handle(req, ctx) {
         prs: state.prs.filter((pr) => watchlist.includes(pr.repo)),
         alerts: state.alerts.filter((alert) => watchlist.includes(alert.repo)),
       }
-      await saveState(file, next)
+      await saveState(next)
       return summarize(next)
     })
   }
   if (req.method === 'POST' && req.path === '/scan') {
     return serialWrite(async () => {
-      const state = await readState(file)
+      const state = await readState()
       let prs
       try {
         const results = await Promise.all(state.watchlist.map(async (repo) => {
@@ -113,7 +93,7 @@ export default async function handle(req, ctx) {
         return { status: 502, body: { error: error.message } }
       }
       const next = { ...state, prs, alerts: scanAlerts(prs, state.alerts), scannedAt: new Date().toISOString() }
-      await saveState(file, next)
+      await saveState(next)
       return summarize(next)
     })
   }

@@ -194,6 +194,22 @@ export class ConnectorRegistry {
     return [...this.plugins.values()].map(toDescriptor)
   }
 
+  async setupAvailability() {
+    const file = await readConnectorRegistryFile(this.directory)
+    let enabledCount = 0
+    const disabledIds = new Set<SourceId>()
+    for (const [id, plugin] of this.plugins) {
+      if (file.invalidRawConnectors && id in file.invalidRawConnectors) {
+        throw new ValidationError({ message: `Stored configuration for connector "${id}" is invalid.` })
+      }
+      const config = file.connectors[id]
+      if (config && config.kind !== plugin.kind) continue
+      if (config?.enabled) enabledCount++
+      else disabledIds.add(id)
+    }
+    return { enabledCount, disabledIds }
+  }
+
   async listEnabledMcpConnectorIds(): Promise<ReadonlySet<SourceId>> {
     const file = await readConnectorRegistryFile(this.directory)
     return new Set(Object.values(file.connectors)

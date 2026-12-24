@@ -15,7 +15,6 @@ import {
   Bookmark,
   Check,
   CheckCheck,
-  CircleX,
   Clock,
   Copy,
   CornerDownRight,
@@ -24,7 +23,7 @@ import {
   Reply,
   Share2,
 } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Schema } from 'effect'
 import { isWorldFactStatus } from '../lib/share-card.js'
 import type { MessageBookmarks } from '../queries/hooks.js'
@@ -36,7 +35,8 @@ import {
   formatShortTime,
 } from '../services/payloads.js'
 import { AssetCapsules } from './AssetCapsule.js'
-import { DecisionCard } from './DecisionCard.js'
+import { BrainFailureRecoveryCard } from './BrainFailureRecoveryCard.js'
+import { DecisionCard, type DecisionCardProps } from './DecisionCard.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { TurnTrace, type TraceDisclosure } from './TurnTrace.js'
 import { Badge } from './ui/badge.js'
@@ -68,12 +68,17 @@ export interface MessageItemProps {
   readonly assistantName?: string
   readonly disclosure?: TraceDisclosure | undefined
   readonly message: Message
+  readonly afterAssistantBubble?: ReactNode
   readonly readReceipt?: MessageReadReceipt
   readonly brainFailure?: string
+  readonly onConfigureModel?: () => void
+  readonly onRetry?: () => Promise<unknown>
+  readonly retryDisabled?: boolean
   readonly linkedThreadId?: ThreadId
   /** Live title of `linkedThreadId` from the threads cache, overriding the historical snapshot in `message.refs`. */
   readonly linkedThreadTitle?: string
   readonly linkedDecision?: Decision
+  readonly proposalActions?: DecisionCardProps['proposalActions']
   /** Artifacts written during the turn this reply closed; rendered as clickable capsules. */
   readonly assets?: ReadonlyArray<AssetRecord>
   readonly assetApi?: ApiClient
@@ -87,6 +92,7 @@ export interface MessageItemProps {
     readonly decision: Decision
     readonly status: 'approved' | 'rejected'
     readonly answer?: JsonValue
+    readonly clientRequestId?: Parameters<DecisionCardProps['onAnswer']>[0]['clientRequestId']
   }) => Promise<void>
   readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
 }
@@ -95,11 +101,16 @@ export function MessageItem({
   assistantName = defaultAssistantName,
   disclosure,
   message,
+  afterAssistantBubble,
   readReceipt,
   brainFailure,
+  onConfigureModel,
+  onRetry,
+  retryDisabled,
   linkedThreadId,
   linkedThreadTitle,
   linkedDecision,
+  proposalActions,
   assets,
   assetApi,
   bookmarks,
@@ -324,24 +335,17 @@ export function MessageItem({
               <CheckCheck className="h-3.5 w-3.5 text-emerald-600/90 dark:text-emerald-400/90" strokeWidth={1.75} />
               <span>{readLabel}</span>
             </span>
-          ) : brainFailure ? (
-            <span
-              data-testid={`message-brain-failure-${message.id}`}
-              title={brainFailure}
-              className="inline-flex max-w-full items-center gap-1 truncate text-[11px] text-[var(--damiao-danger-text)] sm:max-w-[360px]"
-            >
-              <CircleX className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">回复失败 · {brainFailure}</span>
-            </span>
-          ) : (
+          ) : !brainFailure ? (
             <span
               data-testid={`message-sent-status-${message.id}`}
               className="text-[11px] text-[var(--damiao-text-muted)]"
             >
               已发送
             </span>
-          )}
+          ) : null}
         </div>
+        {brainFailure ? <BrainFailureRecoveryCard reason={brainFailure} messageId={message.id}
+          onSettings={onConfigureModel} onRetry={onRetry} retryDisabled={retryDisabled} /> : null}
       </article>
     )
   }
@@ -442,6 +446,7 @@ export function MessageItem({
           truncated={trace.truncated} compact={message.threadId !== null} disclosure={disclosure} />
       ) : assistantBubble}
 
+      {afterAssistantBubble}
       <div className="w-full min-w-0 max-w-[92%] sm:max-w-[88%]">
         {assets && assets.length > 0 && onOpenAsset ? (
           <AssetCapsules assets={assets} api={assetApi} onOpenAsset={onOpenAsset} />
@@ -451,6 +456,7 @@ export function MessageItem({
           <div className="mt-2.5">
             <DecisionCard
               decision={linkedDecision}
+              proposalActions={proposalActions}
               onAnswer={onAnswerDecision}
               onOpenThread={onOpenThreadById}
               onOpenAnchorThread={openThread}

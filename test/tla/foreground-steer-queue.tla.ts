@@ -11,6 +11,8 @@ let removedB = false
 let removedC = false
 let a: 'open' | 'closing' | 'finished' = 'open'
 let stopped = false
+let proposalClosing = false
+let proposalCommitted = false
 let permit: 'A' | 'B' | 'C' | 'idle' = 'A'
 
 // turn-runtime.ts: steerTurn revalidates the scope and waiting state before
@@ -30,6 +32,7 @@ export function claim(id: 'B' | 'C', sameScope: boolean) {
 // pi-inference.ts: the Agent's message_start, not SDK enqueue, confirms delivery.
 // A confirmation can still settle the claim after the target begins closing.
 export function sdkAccept(id: 'B' | 'C') {
+  if (proposalClosing) return
   if (id === 'B' && b === 'steering') b = 'steered'
   if (id === 'C' && c === 'steering') c = 'steered'
 }
@@ -60,7 +63,15 @@ export function wakeWaiters() {
 }
 
 export function abort() {
-  if (a === 'open') stopped = true
+  if (a !== 'finished') stopped = true
+}
+
+// turn-runtime.ts: commitProposal closes admission and pi-inference.ts
+// declines undelivered steers. Already consumed steers still need an ACK.
+export function beginProposal() {
+  if (a !== 'open' || stopped) return
+  a = 'closing'
+  proposalClosing = true
 }
 
 /** @fair */
@@ -74,6 +85,7 @@ export function beginFinish() {
 export function finishA() {
   if (a !== 'closing' || b === 'steering' || c === 'steering'
     || (b === 'steered' && !acknowledgedB) || (c === 'steered' && !acknowledgedC)) return
+  if (proposalClosing && !stopped) proposalCommitted = true
   a = 'finished'
   permit = 'idle'
 }
@@ -115,6 +127,8 @@ export function reply() {
 export const fifo = () => (c !== 'started' && c !== 'replied') || b === 'replied' || acknowledgedB
 export const noDualDelivery = () =>
   (!acknowledgedB || b === 'steered') && (!acknowledgedC || c === 'steered')
+export const proposalWaitsForDrain = () => !proposalCommitted || (a === 'finished' && !stopped
+  && b !== 'steering' && c !== 'steering' && (b !== 'steered' || acknowledgedB) && (c !== 'steered' || acknowledgedC))
 
 /** @always */
 export const acceptedCannotStart = (before: { b: State; c: State }) =>

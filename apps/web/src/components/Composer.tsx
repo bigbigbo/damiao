@@ -2,7 +2,7 @@ import { defaultAssistantName, type QuoteRef } from '@damiao/contracts'
 import { useSelector } from '@xstate/react'
 import { Effect } from 'effect'
 import { ArrowUp, Paperclip, Square, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { ComposerAttachment } from '../machines/composerMachine.js'
 import type { ComposerPresence } from '../hooks/useProactivePresence.js'
 import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
@@ -27,6 +27,11 @@ export interface ComposerProps {
   readonly assistantName?: string
   readonly session?: ComposerSession
   readonly presence?: ComposerPresence
+  readonly modelReady?: boolean
+  readonly modelChip?: ReactNode
+  readonly onConfigureModel?: () => void
+  readonly onCompositionChange?: (composing: boolean) => void
+  readonly inputRef?: { current: HTMLTextAreaElement | null }
   readonly quote?: QuoteRef | null
   readonly onClearQuote?: (quote: QuoteRef) => void
   readonly uploadImage?: ApiClient['uploadImage']
@@ -44,6 +49,11 @@ export function Composer({
   assistantName = defaultAssistantName,
   session,
   presence,
+  modelReady,
+  modelChip,
+  onConfigureModel,
+  onCompositionChange,
+  inputRef,
   quote: externalQuote,
   onClearQuote,
   uploadImage,
@@ -54,6 +64,7 @@ export function Composer({
   const { send } = actor
   const fileInput = useRef<HTMLInputElement>(null)
   const [burst, setBurst] = useState(false)
+  const [blocked, setBlocked] = useState(false)
   const burstTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const composing = useRef(false)
@@ -63,6 +74,7 @@ export function Composer({
   const isSubmitting = snapshot.matches('submitting')
   const hasContentToSend = Boolean(draft.trim() || attachments.length)
   const showStopButton = isRunning && Boolean(onStop) && !hasContentToSend
+  if (modelReady !== false && blocked) setBlocked(false)
   const effectivePlaceholder = isRunning
     ? `${assistantName} 正在推进中，新消息将按顺序处理...`
     : placeholder
@@ -109,6 +121,10 @@ export function Composer({
     const quote = externalQuote === undefined ? current.context.quote : externalQuote
     const content = [draft.trim(), ...attachments.map(({ path }) => path)].filter(Boolean).join('\n')
     if (composing.current || !content || uploading > 0 || current.matches('submitting') || disabled || uploadSignal.aborted) return
+    if (modelReady === false) {
+      setBlocked(true)
+      return
+    }
     presence?.stop()
     clearTimeout(burstTimer.current)
     setBurst(true)
@@ -163,7 +179,7 @@ export function Composer({
           </ul>
         ) : null}
         <textarea
-          ref={textareaRef}
+          ref={(node) => { textareaRef.current = node; if (inputRef) inputRef.current = node }}
           id={testId ? `${testId}-input` : undefined}
           name={testId ?? 'composer-input'}
           aria-label={ariaLabel}
@@ -177,15 +193,18 @@ export function Composer({
           }}
           onCompositionStart={() => {
             composing.current = true
+            onCompositionChange?.(true)
             presence?.startComposition()
           }}
           onCompositionUpdate={() => presence?.input()}
           onCompositionEnd={() => {
             if (!composing.current) return
             composing.current = false
+            onCompositionChange?.(false)
             presence?.endComposition()
           }}
           onBlur={() => {
+            if (composing.current) onCompositionChange?.(false)
             composing.current = false
             presence?.stop()
           }}
@@ -211,11 +230,15 @@ export function Composer({
           </div>
         ) : null}
 
+        {blocked && modelReady === false ? <div role="alert" className="mx-3 mb-1 flex flex-wrap items-center gap-x-2 rounded-md bg-[var(--damiao-warning-surface)] px-2.5 py-1 text-xs text-[var(--damiao-warning-text)]">
+          <span>先连接模型再发送。草稿和附件已保留。</span>
+          {onConfigureModel ? <Button variant="ghost" size="xs" onClick={onConfigureModel}>去配置模型</Button> : null}
+        </div> : null}
         {uploading > 0 ? <p role="status" className="mx-4 text-xs text-[var(--damiao-text-secondary)]">正在上传图片 ({uploading})</p> : null}
         {uploadError ? <p role="alert" className="mx-4 text-xs text-[var(--damiao-danger-text)]">{uploadError}</p> : null}
 
         <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1">
             {uploadImage ? (
               <>
                 <input ref={fileInput} type="file" accept="image/*" multiple hidden
@@ -238,6 +261,7 @@ export function Composer({
                 </Button>
               </>
             ) : null}
+            {modelChip}
             <span className="hidden pl-1 text-[11px] text-[var(--damiao-text-muted)] sm:inline">
               {isRunning ? 'Enter 发送并排队 / Shift+Enter 换行' : 'Enter 发送 / Shift+Enter 换行'}
             </span>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { HerdrAvailabilityState, HerdrStatusSnapshot, OrchestrationPreferencesPayload } from '@damiao/contracts'
+import type { HerdrAvailabilityState, HerdrStatusSnapshot, LocalCliProbeItem, OrchestrationPreferencesPayload } from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SettingsTab } from '../src/machines/workspaceMachine.js'
 import { queryKeys } from '../src/queries/keys.js'
@@ -26,12 +26,22 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
     path: '/fixture/memory/ORCHESTRATION.md', content: '', exists: false, maxChars: 4096, revision: 'missing', fallbackSource: 'user_md',
   }
   const calls: { path: string; method: string; body: unknown }[] = []
+  let holdRefresh: Promise<void> | undefined
+  let failRefresh = false
+  const clis: Pick<LocalCliProbeItem, 'id' | 'status' | 'authState' | 'authHint' | 'detail'>[] = [
+    { id: 'codex', status: 'ready', authState: 'unknown', authHint: '在终端运行 codex login' },
+    { id: 'claude', status: 'needs_login', authHint: '在终端运行 claude' },
+    { id: 'gemini', status: 'ready', authState: 'needs_login', authHint: '在终端运行 gemini' },
+    { id: 'opencode', status: 'ready' },
+    { id: 'agy', status: 'missing', authState: 'not_applicable', authHint: null },
+    { id: 'copilot', status: 'error', authState: 'unknown', detail: '读取版本失败或超时。' },
+  ]
   const status = (): HerdrStatusSnapshot => ({
     state, skillEnabled: enabled, detail: '本机环境检查', binaryPath: state === 'absent' ? null : '/bin/herdr',
     version: state === 'absent' ? null : '0.9.5', checkedAt: '2026-12-06T12:00:00.000Z', installUrl: 'https://herdr.dev/',
     integrationWarnings: state === 'ready' ? ['codex: outdated (v7 < v10)'] : [],
-    detectedCodingClis: ['codex', 'claude'].map((id) => ({
-      id, name: id, command: id, status: id === 'codex' ? 'ready' : 'missing', path: null, version: null, detail: '', installUrl: null,
+    detectedCodingClis: clis.map(({ id, ...evidence }) => ({
+      id, name: id, command: id, path: null, version: null, detail: '', installUrl: null, ...evidence,
     })),
   })
   const caps = () => ({
@@ -45,7 +55,12 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
     calls.push({ path: url.pathname + url.search, method, body })
     const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
     switch (url.pathname) {
-      case '/v1/v2/herdr/status': return json(status())
+      case '/v1/v2/herdr/status':
+        if (url.searchParams.has('refresh')) {
+          await holdRefresh
+          if (failRefresh) return json({ error: '本机 CLI 刷新失败' }, 503)
+        }
+        return json(status())
       case '/v1/v2/herdr/enabled':
         enabled = body.enabled
         return json({ skillEnabled: enabled })
@@ -105,8 +120,31 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   await render(false)
   assert.equal(calls.length, 0)
   await render(true)
-  assert.deepEqual([...window.document.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()),
-    ['助手', '模型', '连接', '感知', '技能', 'Herdr', '主动与通知', '数据和隐私'])
+  const tablist = find('[role=tablist][aria-label="设置分类"]')
+  const groups = [...tablist.querySelectorAll<HTMLElement>('[data-tab-group]')]
+  assert.deepEqual(groups.map((group) => [
+    group.dataset.tabGroup,
+    group.getAttribute('role'),
+    group.querySelector(':scope > [aria-hidden=true]')?.textContent,
+    [...group.querySelectorAll('[role=tab]')].map((tab) => tab.textContent?.trim()),
+  ]), [
+    ['basic', 'presentation', '基础', ['助手', '模型']],
+    ['extensions', 'presentation', '进阶扩展', ['连接', '感知', '技能', '子代理与编排 (Herdr)', '主动与通知', '数据和隐私']],
+  ])
+  const tabs = [...tablist.querySelectorAll<HTMLElement>('[role=tab]')]
+  assert.equal(tabs.length, 8)
+  assert.ok([...tablist.querySelectorAll('[role]:not([role=presentation])')].every((node) => node.getAttribute('role') === 'tab'))
+  assert.deepEqual(tabs.slice(2).map((tab) => tab.dataset.testid),
+    ['connectors', 'sensors', 'skills', 'herdr', 'proactive', 'privacy'].map((id) => `settings-tab-${id}`))
+  assert.equal(tabs[5]?.getAttribute('aria-selected'), 'true')
+  assert.equal(window.document.getElementById(tabs[5]!.getAttribute('aria-controls')!)?.getAttribute('role'), 'tabpanel')
+  await act(() => tabs[1]!.focus())
+  for (const [key, label] of [['ArrowRight', '连接'], ['ArrowLeft', '模型'], ['Home', '助手'], ['End', '数据和隐私']] as const) {
+    await act(async () => {
+      window.document.activeElement?.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    assert.equal(window.document.activeElement?.textContent?.trim(), label, key)
+  }
   assert.match(content(), /Herdr 状态.*未安装.*安装与启动指南/s)
   assert.match(content(), /USER.md.*编排偏好会继续生效/)
   for (const [next, label] of [['stopped', '未启动'], ['incompatible', '版本不兼容'], ['ready', '已就绪']] as const) {
@@ -115,12 +153,48 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
     assert.equal(calls.at(-1)?.path, '/v1/v2/herdr/status?refresh=1')
     assert.match(content(), new RegExp(label))
   }
-  assert.match(content(), /\/bin\/herdr.*codex: outdated.*codex · 可用.*claude · 未安装/s)
-  assert.deepEqual(
-    [...window.document.querySelectorAll('[aria-label="本机 Coding CLI"] [data-tone]')].map((dot) => dot.getAttribute('data-tone')),
-    ['success', 'neutral'],
-    'CLI chips carry semantic tones',
-  )
+  assert.match(content(), /\/bin\/herdr.*codex: outdated/s)
+  const cliRefresh = find<HTMLButtonElement>('[aria-label="刷新本机 Coding CLI"]')
+  const cliSection = cliRefresh.closest('section')!
+  assert.equal(window.document.getElementById(cliSection.getAttribute('aria-labelledby')!)?.textContent, '本机 Coding CLI')
+  const available = find('[aria-label="可用"]')
+  assert.match(available.textContent ?? '', /codex.*已安装 · 登录未验证.*在终端运行 codex login.*opencode.*可用/s)
+  assert.deepEqual([...available.querySelectorAll('[data-tone]')].map((dot) => dot.getAttribute('data-tone')), ['neutral', 'success'])
+  assert.match(find('[aria-label="需登录"]').textContent ?? '', /claude.*需要登录.*在终端运行 claude.*gemini.*需要登录.*在终端运行 gemini/s)
+  const unavailable = cliSection.querySelector('details')!
+  assert.equal(unavailable.open, false)
+  assert.equal(unavailable.querySelector('summary')?.textContent?.trim(), '未安装 / 异常 (2)')
+  assert.match(unavailable.textContent ?? '', /agy.*未安装.*copilot.*检测失败.*读取版本失败或超时。/s)
+
+  const refreshGate = Promise.withResolvers<void>()
+  context.after(() => refreshGate.resolve())
+  holdRefresh = refreshGate.promise
+  const refreshCalls = () => calls.filter(({ path }) => path === '/v1/v2/herdr/status?refresh=1').length
+  const beforeRefresh = refreshCalls()
+  await click(cliRefresh)
+  assert.equal(cliRefresh.disabled, true)
+  assert.equal(cliRefresh.getAttribute('aria-busy'), 'true')
+  assert.match(cliRefresh.textContent ?? '', /刷新中/)
+  await click(cliRefresh)
+  assert.equal(refreshCalls(), beforeRefresh + 1)
+  clis.splice(0, 1, { id: 'codex', status: 'ready', authState: 'authenticated' })
+  await act(() => refreshGate.resolve())
+  await act(async () => { await delay(35) })
+  assert.equal(cliRefresh.disabled, false)
+  assert.match(available.textContent ?? '', /codex.*可用/s)
+  assert.doesNotMatch(available.textContent ?? '', /登录未验证/)
+
+  failRefresh = true
+  await click(cliRefresh)
+  assert.equal(refreshCalls(), beforeRefresh + 2)
+  const cliAlert = cliSection.querySelector('[role=alert]')
+  assert.match(cliAlert?.textContent ?? '', /本机 CLI 刷新失败/)
+  const alerts = cliSection.closest('[role=tabpanel]')!.querySelectorAll('[role=alert]')
+  assert.equal(alerts.length, 1, 'refresh failure does not render a second alert under Herdr status')
+  assert.ok(alerts[0] === cliAlert)
+  assert.equal(cliRefresh.disabled, false)
+  failRefresh = false
+
   assert.ok(enabledSwitch().checked)
   await click(enabledSwitch())
   assert.equal(enabledSwitch().checked, false)
@@ -139,7 +213,7 @@ test('Herdr settings gates queries, renders status, shares the skill toggle, and
   assert.match(switchHint?.textContent ?? '', /已有协调任务保持不变/)
 
   await type(editor(), '本地未保存偏好')
-  find<HTMLDetailsElement>('details').open = true
+  find('input[placeholder^="描述你的习惯"]').closest('details')!.open = true
   await type(find<HTMLInputElement>('input[placeholder^="描述你的习惯"]'), '独立复审')
   await click(button('生成草稿'))
   assert.equal(editor().value, '## 分工\n独立复审')
@@ -227,6 +301,7 @@ test('Herdr Settings keeps runtime and Hook configuration without terminal inter
     assert.ok(button, label)
     await act(() => button.click())
     await flush()
+    assert.match(text(), /本机未检测到可用的 Coding CLI/)
   }
   await act(() => root.render(createElement(QueryClientProvider, { client }, createElement(HerdrSettingsPanel, { api, onOpenSkills() {} }))))
   await flush()

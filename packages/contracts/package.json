@@ -14,7 +14,10 @@
     "url": "https://github.com/bigbigbo/damiao/issues"
   },
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./local-pairing": "./src/local-pairing.ts"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit"
   },

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { countOnboardingTurn, onboardingSummary, readOnboardingState, skipIcebreaker } from '../brain/onboarding-store.js'
+import { canPersistCapabilitySuggestion } from '../brain/capability-suggestions.js'
+import { pageActionReceipts } from './action-receipts.js'
 import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, isQuoteCandidate, quoteExcerpt, threadListLimit,
   type AdvanceLastSeen, type AgentEvent, type AnswerDecision, type Bootstrap, type BriefingCategory, type BriefingItem,
-  type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
+  type CapabilitySuggestionRef, type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
   type JsonValue, type LastSeen, type Message, type MessagePage, type MessageReadReceipt, type PageQuery, type Thread, type ThreadStatus,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
@@ -12,6 +15,8 @@ import {
 } from '../../platform/sqlite-store.js'
 import { checkAnswer, checkLastSeen, checkReply, checkThreadStatusChange, checkVersion, Conversation, required } from './domain.js'
 import { searchConversations } from './search.js'
+import { getDecision, pendingDecisions } from './decision-projection.js'
+import { OnboardingDecisionKind, type SupersedeOnboardingProposal } from '@damiao/contracts'
 
 const messageColumns = `
   id, seq, thread_id AS threadId, role, content, refs_json AS refs, version, created_at AS createdAt,
@@ -20,19 +25,10 @@ const messageColumns = `
 const threadColumns = `
   id, title, summary, status, version, updated_at AS updatedAt
 `
-const decisionColumns = `
-  id, thread_id AS threadId, kind, proposal_json AS proposal, answer_json AS answer,
-  status, expires_at AS expiresAt, version, created_at AS createdAt
-`
 type MessageRow = Omit<Message, 'refs' | 'silent'> & { refs: string; silent: string | null }
-type DecisionRow = Omit<Decision, 'proposal' | 'answer'> & { proposal: string; answer: string }
 
 function decodeMessage({ silent, ...row }: MessageRow): Message {
   return { ...row, refs: JSON.parse(row.refs), ...(silent === 'true' ? { silent: true } : {}) }
-}
-
-function decodeDecision(row: DecisionRow): Decision {
-  return { ...row, proposal: JSON.parse(row.proposal), answer: JSON.parse(row.answer) }
 }
 
 function getMessage(db: Connection, id: MessageId): Message {
@@ -48,17 +44,6 @@ function listThreads(db: Connection, status: ThreadStatus = 'open'): Thread[] {
   return db.prepare<[ThreadStatus], Thread>(`
     SELECT ${threadColumns} FROM threads WHERE status = ? ORDER BY updated_at DESC, id LIMIT ${threadListLimit}
   `).all(status)
-}
-
-function getDecision(db: Connection, id: DecisionId): Decision {
-  const row = db.prepare<[DecisionId], DecisionRow>(`SELECT ${decisionColumns} FROM decisions WHERE id = ?`).get(id)
-  return decodeDecision(required(row, 'Decision'))
-}
-
-function pendingDecisions(db: Connection): Decision[] {
-  return db.prepare<[], DecisionRow>(`
-    SELECT ${decisionColumns} FROM decisions WHERE status = 'pending' ORDER BY created_at, id
-  `).all().map(decodeDecision)
 }
 
 function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, before, after, aroundSeq }: PageQuery): MessagePage {
@@ -125,11 +110,15 @@ function readReceipts(db: Connection, messages: readonly Message[]): MessageRead
           SELECT 1 FROM json_each(reply.refs_json) AS card
           JOIN decisions ON decisions.id = (CASE WHEN card.type = 'object' THEN card.value END ->> '$.decisionId')
           WHERE decisions.proposal_json ->> '$.cardMessageId' = reply.id
+            AND decisions.kind = (CASE WHEN card.type = 'object' THEN card.value END ->> '$.kind')
+            AND decisions.thread_id IS reply.thread_id
+            AND (SELECT count(*) FROM json_each(CASE WHEN card.type = 'object' THEN card.value END)) = 2
         ) THEN 'proposed' ELSE 'replied' END,
         NULL, reply.created_at
       FROM messages AS reply CROSS JOIN json_each(reply.refs_json) AS ref
       JOIN sources AS source ON source.id = (CASE WHEN ref.type = 'object' THEN ref.value END ->> '$.messageId')
-      WHERE reply.role = 'assistant' AND (CASE WHEN ref.type = 'object' THEN ref.value END ->> '$.kind') = 'reply_to'
+      WHERE reply.role = 'assistant' AND reply.thread_id IS source.thread_id
+        AND (CASE WHEN ref.type = 'object' THEN ref.value END ->> '$.kind') = 'reply_to'
     ), ranked AS (
       SELECT *, ROW_NUMBER() OVER (PARTITION BY messageId ORDER BY seq DESC) AS rank FROM receipts
     )
@@ -139,7 +128,9 @@ function readReceipts(db: Connection, messages: readonly Message[]): MessageRead
 
 function threadPage(db: Connection, id: ThreadId, query: PageQuery) {
   const page = messagePage(db, id, query)
-  return { thread: getThread(db, id), ...page, readReceipts: readReceipts(db, page.messages) }
+  const actionReceipts = pageActionReceipts(db, page.messages)
+  return { thread: getThread(db, id), ...page, readReceipts: readReceipts(db, page.messages),
+    ...(actionReceipts.length ? { actionReceipts } : {}) }
 }
 
 function cursor(db: Connection) {
@@ -234,6 +225,8 @@ function bootstrap(db: Connection, query: PageQuery): Bootstrap {
   const page = messagePage(db, null, query)
   return {
     ...page,
+    actionReceipts: pageActionReceipts(db, page.messages),
+    onboarding: onboardingSummary(readOnboardingState(db)),
     readReceipts: readReceipts(db, page.messages),
     cursorSeq,
     lastSeen: seen,
@@ -272,12 +265,19 @@ function deriveAutoThreadTitle(content: string): string | null {
   return firstLine.length > 48 ? `${firstLine.slice(0, 48)}...` : firstLine
 }
 
+interface InternalMessageInput {
+  readonly content: string
+  readonly role?: Message['role']
+  readonly refs?: readonly JsonValue[]
+}
+
 function persistMessage(
-  { db, appendEvent }: WriteTransaction,
-  input: Pick<CreateMessage, 'content' | 'role' | 'refs'>,
+  tx: WriteTransaction,
+  input: InternalMessageInput,
   thread: Thread | null,
   { replyTo, silent, quiet, notifyVia }: { replyTo?: MessageId; silent?: true; quiet?: true; notifyVia?: 'web' | 'daemon' } = {},
 ) {
+  const { db, appendEvent } = tx
   const id = MessageId.make(randomUUID())
   const role = input.role ?? 'user'
   const threadId = thread?.id ?? null
@@ -302,7 +302,7 @@ function persistMessage(
   if (thread) {
     db.prepare('UPDATE threads SET version = ?, title = ?, updated_at = ? WHERE id = ?')
       .run(threadVersion, autoTitle ?? thread.title, event.createdAt, thread.id)
-  }
+  } else if (role === 'user' || role === 'assistant') skipIcebreaker(tx)
   return { message: getMessage(db, id), threadVersion }
 }
 
@@ -416,9 +416,10 @@ function createDecision({ db, appendEvent }: WriteTransaction, input: CreateDeci
   return getDecision(db, id)
 }
 
-function answerDecision({ db, appendEvent }: WriteTransaction, id: DecisionId, input: AnswerDecision): Decision {
+function answerDecision({ db, appendEvent, now }: WriteTransaction, id: DecisionId, input: AnswerDecision): Decision {
   const decision = getDecision(db, id)
-  checkAnswer(decision, input, Date.now())
+  if (Schema.is(OnboardingDecisionKind)(decision.kind)) throw new ConflictError({ message: 'Use the onboarding decision executor' })
+  checkAnswer(decision, input, Date.parse(now))
   db.prepare('UPDATE decisions SET status = ?, answer_json = ?, version = version + 1 WHERE id = ?')
     .run(input.status, JSON.stringify(input.answer ?? null), id)
   appendEvent({
@@ -456,17 +457,41 @@ function brainContext(db: Connection, id: MessageId): TurnContext {
   }
 }
 
-function brainReply(tx: WriteTransaction, source: Message, reply: BrainTurn) {
+function brainReply(tx: WriteTransaction, source: Message, reply: BrainTurn, candidate?: CapabilitySuggestionRef) {
   const thread = source.threadId === null ? null : getThread(tx.db, source.threadId)
+  const refs = reply.refs.filter((ref) => !(ref && typeof ref === 'object' && 'kind' in ref && ref.kind === 'capability_suggestion'))
+  if (!thread && source.role === 'user' && candidate && canPersistCapabilitySuggestion(tx.db, candidate)) refs.push(candidate)
   return persistMessage(tx, {
     role: 'assistant',
-    content: reply.content, refs: [...reply.refs, { kind: 'reply_to', messageId: source.id }],
+    content: reply.content, refs: [...refs, { kind: 'reply_to', messageId: source.id }],
   }, thread, { replyTo: source.id }).message
+}
+
+function supersedeProposal(tx: WriteTransaction, kind: OnboardingDecisionKind, input: SupersedeOnboardingProposal) {
+  const { supersedesDecisionId: id, expectedDecisionVersion: version } = input
+  const result = tx.db.prepare(`UPDATE decisions SET status = 'rejected', version = version + 1,
+    answer_json = '{"outcome":"superseded"}'
+    WHERE id = ? AND version = ? AND thread_id IS NULL AND kind = ? AND status = 'pending'
+      AND NOT EXISTS (SELECT 1 FROM decision_executions WHERE decision_id = decisions.id)`)
+    .run(id, version, kind)
+  if (result.changes !== 1) throw new ConflictError({ message: '仅可替代主对话中同类、尚未执行的待确认草稿。' })
+  tx.appendEvent({
+    type: 'decision.answered', entityId: id, version: version + 1,
+    summary: { kind, threadId: null, status: 'rejected', outcome: 'superseded' },
+  })
 }
 
 function brainProposal(
   tx: WriteTransaction, source: Message, requestId: ClientRequestId, reply: BrainTurn, proposal: TurnProposal,
 ): PendingDecision {
+  if (Schema.is(OnboardingDecisionKind)(proposal.kind)) {
+    if (source.threadId !== null || source.role !== 'user') throw new ValidationError({ message: '上手草稿只能由主对话生成。' })
+    if (tx.db.prepare(`SELECT 1 FROM decision_executions WHERE kind = ?
+        AND phase IN ('applying', 'partially_failed') LIMIT 1`).get(proposal.kind)) {
+      throw new ConflictError({ message: '请先重试剩余写入或人工结案，再创建同类草稿。' })
+    }
+    if (proposal.supersedes) supersedeProposal(tx, proposal.kind, proposal.supersedes)
+  }
   const id = DecisionId.make(randomUUID())
   const card = brainReply(tx, source, { ...reply, refs: [...reply.refs, { kind: proposal.kind, decisionId: id }] })
   createDecision(tx, {
@@ -483,9 +508,11 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
     bootstrap: (query) => store.read((db) => bootstrap(db, query)),
     messages: (query) => store.read((db) => {
       const page = messagePage(db, null, query)
+      const actionReceipts = pageActionReceipts(db, page.messages)
+      const result = actionReceipts.length ? { ...page, actionReceipts } : page
       return query.before !== undefined || query.aroundSeq !== undefined || query.after !== undefined
-        ? { ...page, readReceipts: readReceipts(db, page.messages) }
-        : page
+        ? { ...result, readReceipts: readReceipts(db, page.messages) }
+        : result
     }),
     search: (input) => searchConversations(store.read, input),
     messageBookmarkSource: (id) => store.read((db) => {
@@ -509,7 +536,10 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
     reply: (id, input) => store.command(`thread.reply:${id}`, input, (tx) => createMessage(tx, input, id)),
     pendingDecisions: () => store.read(pendingDecisions),
     decision: (id) => store.read((db) => getDecision(db, id)),
-    propose: (input) => store.command('decision.create', input, (tx) => createDecision(tx, input)),
+    propose: (input) => store.command('decision.create', input, (tx) => {
+      if (Schema.is(OnboardingDecisionKind)(input.kind)) throw new ValidationError({ message: '上手草稿只能由主对话生成。' })
+      return createDecision(tx, input)
+    }),
     answer: (id, input) => store.command(`decision.answer:${id}`, input, (tx) => answerDecision(tx, id, input)),
     brainContext: (id) => store.read((db) => brainContext(db, id)),
     coordinationContext: (id) => store.read((db) => {
@@ -521,9 +551,13 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
       return { message, history }
     }),
     acknowledgeMessage: (message, { note } = {}) => store.write((tx) => acknowledgeMessage(tx, message.id, note)),
-    saveBrainReply(source, reply) {
+    saveBrainReply(source, reply, options) {
       const clientRequestId = ClientRequestId.make(`brain:${source.id}`)
-      return store.command('brain.reply', { clientRequestId, expectedVersion: 0 }, (tx) => brainReply(tx, source, reply).id)
+      return store.command('brain.reply', { clientRequestId, expectedVersion: 0 }, (tx) => {
+        const message = brainReply(tx, source, reply, options?.capabilitySuggestion)
+        if (source.threadId === null && source.role === 'user' && options?.countOnboardingTurn) countOnboardingTurn(tx, source.id)
+        return message.id
+      })
     },
     saveBrainProposal(source, reply, proposal) {
       const clientRequestId = ClientRequestId.make(`brain:${source.id}`)

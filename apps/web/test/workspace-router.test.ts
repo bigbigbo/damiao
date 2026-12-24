@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import test, { type TestContext } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type Bootstrap, type ConversationSearchHit, type Message, type Schedule, type Thread } from '@damiao/contracts'
+import {
+  EventSeq, MessageId, ThreadId, type Bootstrap, type CapabilitySuggestionRef, type ConversationSearchHit,
+  type Message, type OnboardingBootstrapSummary, type Schedule, type Thread,
+} from '@damiao/contracts'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { queryKeys } from '../src/queries/keys.js'
@@ -9,6 +12,7 @@ import { applyBrainDelta, applySseEvent } from '../src/queries/sync.js'
 import { createWorkspaceRouter } from '../src/router.js'
 import { createApiClient } from '../src/services/api.js'
 import { mountDom } from './workspace-dom.js'
+import { unconfigured } from './onboarding-fixtures.js'
 
 const active: Thread = {
   id: ThreadId.make('thr_active'), title: '活跃旁聊', summary: null, status: 'open', version: 1,
@@ -32,6 +36,12 @@ const emptyProactiveState = {
   todos: [], focus: null, facts: [], preferences: {
     enabled: true, muted: false, engine: 'auto', dailyUsdCap: 0.25, windowHours: 48, dailyMessages: 3, excludedSources: [], rules: [],
   },
+}
+
+function buttonWithText(host: ParentNode, label: string) {
+  const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(({ textContent }) => textContent?.trim() === label)
+  assert.ok(button, `Missing button ${label}`)
+  return button
 }
 
 function threadPage(thread: Thread) {
@@ -1109,6 +1119,253 @@ test('a stream 401 disables proactive queries until reauthentication', async (co
   await click('form button[type="submit"]')
   await until(() => stateCalls > beforeReset)
   await until(() => query('#focus-feeds-title')?.textContent === '动态')
+})
+
+function capabilityWorkspace(categories: readonly CapabilitySuggestionRef['category'][]) {
+  const replies = categories.map((category, index): Message => {
+    const ref: CapabilitySuggestionRef = {
+      kind: 'capability_suggestion', category, targetTab: category, reasonSummary: 'Example task needs setup.',
+    }
+    return {
+      id: MessageId.make(`suggestion-${index}`), seq: EventSeq.make(index + 1), threadId: null, role: 'assistant',
+      content: `Example reply ${index}`, createdAt: active.updatedAt, version: 1, refs: [ref],
+    }
+  })
+  const onboarding: OnboardingBootstrapSummary = {
+    status: 'skipped', stateVersion: 1, claimId: null, messageId: null, messageSeq: null, error: null, mainTurnCount: 1,
+    railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+    declinedCapabilities: [], capabilitySuggestionsEnabled: true,
+  }
+  const effectiveBrainModel = {
+    ...unconfigured, provider: 'example', modelId: 'example-model', source: 'configured' as const,
+    modelReady: true, authStatus: 'ready' as const, hasAnyConfiguredProvider: true,
+  }
+  return { replies, onboarding, effectiveBrainModel }
+}
+
+test('inline capability cards yield the rail, route to settings, and hide only on confirmed declines', async (context) => {
+  const { replies, effectiveBrainModel, onboarding: initial } = capabilityWorkspace(['connectors', 'herdr', 'skills', 'sensors', 'sensors'])
+  let onboarding = initial
+  const declinedRequests: unknown[] = []
+  const workspace = await mountWorkspace(context, ['/'], (url, init) => {
+    if (url.pathname === '/v1/bootstrap') return Response.json({ ...snapshot, onboarding, effectiveBrainModel, messages: replies })
+    if (url.pathname === '/v1/messages') return Response.json({ messages: replies, nextBefore: null })
+    if (url.pathname === '/v1/onboarding/decline') {
+      declinedRequests.push(JSON.parse(String(init.body)))
+      if (declinedRequests.length === 1) return Response.json({ error: 'Example save failure.' }, { status: 503 })
+      const { capabilitySuggestionsEnabled: _enabled, ...summary } = onboarding
+      const next = { ...summary, stateVersion: 2, declinedCapabilities: ['sensors'] as const }
+      onboarding = { ...onboarding, ...next }
+      return Response.json(next)
+    }
+  })
+  const { query, until, act, click, render, window } = workspace
+  const rail = '[data-testid="onboarding-rail"]'
+  const cardSelector = '[data-testid="capability-suggestion"]'
+  const card = (i: number) => query(`#message-${replies[i]!.id} ${cardSelector}`)
+  const actOnCard = (i: number, label: string) => act(() => buttonWithText(card(i)!, label).click())
+  await until(() => card(4))
+  assert.equal(card(4)?.previousElementSibling?.getAttribute('data-testid'), `assistant-reply-body-${replies[4]!.id}`)
+  assert.ok(!query(rail), 'The visible card should make the rail yield')
+  await actOnCard(4, '本次略过')
+  assert.ok(!card(4), 'Skipping should hide only the selected card')
+  assert.ok(card(3))
+  assert.ok(query(rail))
+  assert.deepEqual(declinedRequests, [])
+
+  for (const [index, tab] of [[0, 'connectors'], [1, 'herdr'], [2, 'skills'], [3, 'sensors']] as const) {
+    await actOnCard(index, '去设置')
+    await until(() => query(`[data-testid="settings-tab-${tab}"]`)?.getAttribute('aria-selected') === 'true')
+    await click('[role="dialog"] button[aria-label="关闭"]')
+    await until(() => !query('[role="dialog"]'))
+    assert.ok(!card(index), `The ${tab} card should close on navigation`)
+  }
+  assert.deepEqual(declinedRequests, [])
+
+  await render(['/'])
+  await until(() => card(4))
+  await actOnCard(4, '不再建议此类')
+  await until(() => card(4)?.querySelector('[role="alert"]')?.textContent?.includes('Example save failure'))
+  assert.ok(!query(rail), 'A rejected request should not release the rail')
+  await actOnCard(4, '不再建议此类')
+  await until(() => !card(4) && !card(3) && query(rail))
+  assert.deepEqual(declinedRequests, [{ capability: 'sensors' }, { capability: 'sensors' }])
+
+  const api = createApiClient({ getToken: () => 'test-token' })
+  const { capabilitySuggestionsEnabled: _enabled, ...summary } = onboarding
+  const updated = { ...summary, stateVersion: 3, declinedCapabilities: ['connectors', 'sensors'] as const }
+  await act(() => applySseEvent(workspace.client, api, {
+    type: 'onboarding.updated', entityId: 'onboarding', seq: EventSeq.make(9), version: 3, summary: updated, createdAt: active.updatedAt,
+  }))
+  await until(() => !card(0))
+  onboarding = { ...onboarding, ...updated }
+  await render(['/'])
+  await until(() => card(2))
+  assert.ok(!card(0) && !card(4), 'Declined cards should stay hidden after loading persisted replies')
+
+  onboarding = { ...onboarding, capabilitySuggestionsEnabled: false }
+  await render(['/'])
+  await until(() => query(`#message-${replies[4]!.id}`))
+  assert.equal(window.document.querySelectorAll(cardSelector).length, 0)
+})
+
+for (const enabledAfterReconnect of [true, false]) {
+  test(`the cached suggestion keeps the rail hidden until reconnect confirms enabled=${enabledAfterReconnect}`, async (context) => {
+    const { replies, onboarding, effectiveBrainModel } = capabilityWorkspace(['sensors'])
+    const allowReconnect = Promise.withResolvers<void>()
+    const allowRefresh = Promise.withResolvers<void>()
+    let streamAttempts = 0
+    let disconnect!: () => void
+    let refreshing = false
+    const { act, query, until, window } = await mountWorkspace(context, ['/'], (url, init) => {
+      if (url.pathname === '/v1/bootstrap') {
+        const initial = { ...snapshot, onboarding, effectiveBrainModel, messages: replies }
+        if (url.searchParams.get('limit') !== '1') return Response.json(initial)
+        refreshing = true
+        return allowRefresh.promise.then(() => Response.json({
+          ...initial, onboarding: { ...onboarding, capabilitySuggestionsEnabled: enabledAfterReconnect },
+        }))
+      }
+      if (url.pathname === '/v1/messages') return Response.json({ messages: replies, nextBefore: null })
+      if (url.pathname === '/v1/events/stream') {
+        if (++streamAttempts > 1) return allowReconnect.promise.then(() => new Response(new ReadableStream({
+          start(controller) { init.signal?.addEventListener('abort', () => controller.close(), { once: true }) },
+        }), { headers: { 'Content-Type': 'text/event-stream' } }))
+        return new Response(new ReadableStream({
+          start(controller) { disconnect = () => controller.close() },
+        }), { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+    })
+    const card = () => query('[data-testid="capability-suggestion"]')
+    const rail = () => query('[data-testid="onboarding-rail"]')
+    await until(card)
+    assert.equal(rail(), null)
+    await act(() => disconnect())
+    await until(() => window.document.body.textContent?.includes('连接中断，自动重连中') && !card())
+    assert.equal(rail(), null, 'The disconnected state must not show the rail')
+    await act(() => buttonWithText(query('header')!, '重试').click())
+    await until(() => streamAttempts === 2)
+    assert.equal(rail(), null, 'The pending SSE connection must not show the rail')
+    await act(() => allowReconnect.resolve())
+    await until(() => refreshing && !window.document.body.textContent?.includes('连接中断，自动重连中'))
+    assert.equal(card(), null, 'The suggestion stays suspended until the flag is refreshed')
+    assert.equal(rail(), null, 'Reopening the stream must not release the rail before the snapshot')
+    await act(() => allowRefresh.resolve())
+    if (enabledAfterReconnect) {
+      await until(card)
+      assert.equal(rail(), null)
+    } else {
+      await until(rail)
+      assert.equal(card(), null)
+    }
+  })
+}
+
+test('replacing the token clears hidden, failed and pending capability suggestions from the prior workspace', async (context) => {
+  const { replies, onboarding, effectiveBrainModel } = capabilityWorkspace(['connectors', 'skills', 'sensors'])
+  const lateDecline = Promise.withResolvers<Response>()
+  let replacementBootstraps = 0
+  let declineRequests = 0
+  const { act, query, until, window, click, client } = await mountWorkspace(context, ['/'], (url, init) => {
+    if (url.pathname === '/v1/bootstrap') {
+      if (new Headers(init.headers).get('Authorization') === 'Bearer replacement-token') replacementBootstraps++
+      return Response.json({ ...snapshot, onboarding, effectiveBrainModel, messages: replies })
+    }
+    if (url.pathname === '/v1/messages') return Response.json({ messages: replies, nextBefore: null })
+    if (url.pathname === '/v1/onboarding/decline') {
+      if (++declineRequests === 1) return Response.json({ error: 'Example save failure.' }, { status: 503 })
+      return lateDecline.promise
+    }
+  })
+  const card = (i: number) => query(`#message-${replies[i]!.id} [data-testid="capability-suggestion"]`)
+  const actOnCard = (i: number, label: string) => act(() => buttonWithText(card(i)!, label).click())
+  await until(() => card(2))
+  await actOnCard(0, '本次略过')
+  assert.equal(card(0), null)
+  await actOnCard(1, '不再建议此类')
+  await until(() => card(1)?.querySelector('[role="alert"]'))
+  await actOnCard(2, '不再建议此类')
+  await until(() => declineRequests === 2 && card(2)?.textContent?.includes('正在记录…'))
+  const pending = client.getMutationCache().getAll().find(({ state }) => state.status === 'pending')
+  assert.ok(pending)
+
+  await click('[data-testid="sidebar-settings-button"]')
+  await until(() => query('#settings-daemon-token'))
+  await act(() => {
+    const input = query<HTMLInputElement>('#settings-daemon-token')!
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'replacement-token')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await click('#settings-daemon-token ~ button[type="submit"]')
+  await until(() => replacementBootstraps > 0 && card(2))
+  assert.ok(card(0), 'The new workspace may reuse a previously hidden message ID')
+  assert.equal(card(1)?.querySelector('[role="alert"]'), null)
+  assert.equal(buttonWithText(card(2)!, '不再建议此类').disabled, false)
+
+  const { capabilitySuggestionsEnabled: _enabled, ...summary } = onboarding
+  await act(() => lateDecline.resolve(Response.json({ ...summary, stateVersion: 2, declinedCapabilities: ['sensors'] })))
+  await until(() => pending.state.status === 'success')
+  assert.ok(card(2), 'The previous workspace must not hide a card in the replacement workspace')
+})
+
+test('secondary empty states link back without sending or replacing an existing main draft', async (context) => {
+  let sent = 0
+  const workspace = await mountWorkspace(context, ['/focus'], (url, init) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json(emptyProactiveState)
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/schedules') return Response.json({ items: [], legacy: [] })
+    if (url.pathname === '/v1/assets') return Response.json({ items: [], total: 0, rootDir: '/tmp/example' })
+    if (url.pathname === '/v1/threads' && url.searchParams.get('status') === 'closed') return Response.json([archived])
+    if (url.pathname === `/v1${activePath}` || url.pathname === `/v1${archivePath}`) {
+      return Response.json({ thread: url.pathname.endsWith(active.id) ? active : archived, messages: [], nextBefore: null })
+    }
+    if (url.pathname === '/v1/messages' && init.method === 'POST') sent++
+  })
+  const { act, query, click, until, render, window } = workspace
+  const action = async (label: string) => {
+    await until(() => [...query('main')!.querySelectorAll('button')].some(({ textContent }) => textContent?.trim() === label))
+    await act(() => buttonWithText(query('main')!, label).click())
+  }
+  const draft = () => query<HTMLTextAreaElement>('#main-composer-input')?.value
+  const edit = (selector: string, value: string, prototype: object) => act(() => {
+    const element = query(selector)!
+    Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value)
+    element.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await action('去设置开启感知')
+  await until(() => query('[data-testid="settings-tab-sensors"]')?.getAttribute('aria-selected') === 'true')
+  await click('[role="dialog"] button[aria-label="关闭"]')
+  await action('去主对话记一件正在跟的事')
+  await until(() => workspace.history.location.pathname === '/' && draft() === '帮我记下一件正在跟的事：')
+
+  await click('[data-testid="sidebar-schedules-button"]')
+  await action('回主对话设一个提醒')
+  await until(() => draft() === '帮我记下一件正在跟的事：')
+  await edit('#main-composer-input', '', window.HTMLTextAreaElement.prototype)
+  await click('[data-testid="sidebar-schedules-button"]')
+  await action('回主对话设一个提醒')
+  await until(() => draft() === '请提醒我：')
+
+  await edit('#main-composer-input', '', window.HTMLTextAreaElement.prototype)
+  await click('[data-testid="sidebar-library-button"]')
+  const search = '[data-testid="library-search-input"]'
+  await until(() => query('[data-testid="library-empty"]'))
+  await edit(search, 'unmatched', window.HTMLInputElement.prototype)
+  await until(() => query('[data-testid="library-empty"]')?.textContent?.includes('没有匹配'))
+  assert.doesNotMatch(query('[data-testid="library-empty"]')!.textContent!, /回主对话生成/u)
+  await edit(search, '', window.HTMLInputElement.prototype)
+  await action('回主对话生成第一份产出')
+  await until(() => draft() === '请帮我生成一份可保存到资料库的产出，主题是：')
+
+  await render([activePath])
+  const returnLink = '[data-testid="thread-panel"] a[href="/"]'
+  await until(() => query(returnLink)?.textContent === '返回主对话')
+  await click(returnLink)
+  await until(() => workspace.history.location.pathname === '/' && draft()?.startsWith('请帮我生成'))
+  await render([archivePath])
+  await until(() => query('[data-testid="thread-panel"]')?.textContent?.includes('该归档旁聊暂无历史消息'))
+  assert.ok(!query(returnLink), 'The archived empty state should not show the return link')
+  assert.equal(sent, 0)
 })
 
 test('sidechat, focus, and mini-app navigation use history and reload the split view', async (context) => {

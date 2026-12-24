@@ -104,7 +104,7 @@ type OfficeSnapshot = {
 test('herdr.read exposes a sanitized snapshot and degrades when Herdr cannot be read', async (context) => {
   const runner = fixtureRunner()
   const directory = await temporaryDirectory(context)
-  const store = SqliteStore.layer.pipe(Layer.provide(Layer.merge(
+  const store = SqliteStore.withConfigLock.pipe(Layer.provide(Layer.merge(
     Layer.succeed(DaemonConfig, { directory, token: '' }), EventPubSub.layer,
   )))
   const pluginHost = PluginHost.layer.pipe(Layer.provide(store))
@@ -298,7 +298,7 @@ test('herdr.read uses one online socket snapshot and probes precise failure reas
     return Effect.succeed({ stdout: status, stderr: '' })
   } }, async () => installed ? '/fixture/herdr' : null, Date.now, makeHerdrSocketClient(() => fake.path))
   const directory = await temporaryDirectory(context)
-  const store = SqliteStore.layer.pipe(Layer.provide(Layer.merge(
+  const store = SqliteStore.withConfigLock.pipe(Layer.provide(Layer.merge(
     Layer.succeed(DaemonConfig, { directory, token: '' }), EventPubSub.layer,
   )))
   const runtime = ManagedRuntime.make(HerdrReadPluginLayer.pipe(

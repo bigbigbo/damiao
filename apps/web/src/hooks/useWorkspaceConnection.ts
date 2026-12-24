@@ -6,35 +6,14 @@ import { Effect } from 'effect'
 import { useCallback, useMemo, useRef } from 'react'
 import { connectionMachine, type ConnectionMachineInput } from '../machines/connectionMachine.js'
 import { queryKeys } from '../queries/keys.js'
-import { applyBootstrapSnapshot, applyBrainDelta, applyBrainQueue, applySseEvent, getCachedThread, refreshWorkspaceMeta } from '../queries/sync.js'
+import { promoteIcebreaker, resetOnboarding, suspendCapabilitySuggestions } from '../queries/onboarding.js'
+import { applyBootstrapSnapshot, applyBrainDelta, applyBrainQueue, applySseEvent, getCachedThread, mergeLatestTimelinePage, refreshWorkspaceMeta } from '../queries/sync.js'
 import { getWorkspaceCanvas } from '../router.js'
 import { createApiClient } from '../services/api.js'
+import { initialHostCredentials, persistHostToken } from '../services/host-credentials.js'
 import { isConversationForeground, type ConversationNotifications } from '../services/conversationNotifications.js'
 import type { createConversationUnread } from '../services/conversationUnread.js'
 import { selectCanvas, selectVisibleConversation, type ConnectionState } from '../tea/workspace.js'
-
-const TOKEN_STORAGE_KEY = 'damiao.host-token'
-
-function readHostToken(): string | null {
-  if (typeof window === 'undefined') return null
-  const injected = (window as { __DAMIAO_TOKEN__?: unknown }).__DAMIAO_TOKEN__
-  if (typeof injected === 'string' && injected.trim()) return injected.trim()
-  try {
-    return window.localStorage?.getItem(TOKEN_STORAGE_KEY)?.trim() || null
-  } catch {
-    return null
-  }
-}
-
-function persistHostToken(token: string | null): void {
-  if (typeof window === 'undefined') return
-  try {
-    if (token?.trim()) window.localStorage?.setItem(TOKEN_STORAGE_KEY, token.trim())
-    else window.localStorage?.removeItem(TOKEN_STORAGE_KEY)
-  } catch {
-    // Ignore storage quota / privacy mode errors.
-  }
-}
 
 export function useWorkspaceConnection(
   unread: ReturnType<typeof createConversationUnread>,
@@ -44,16 +23,22 @@ export function useWorkspaceConnection(
 ) {
   const queryClient = useQueryClient()
   const router = useRouter()
-  const initialToken = useMemo(readHostToken, [])
-  const tokenRef = useRef(initialToken)
+  const credentials = useMemo(initialHostCredentials, [])
+  const tokenRef = useRef(credentials.initialToken ?? null)
   const streamAttemptRef = useRef(0)
+  const exchangeRef = useRef<Promise<string> | undefined>(undefined)
   const api = useMemo(
     () => createApiClient({ baseUrl: import.meta.env?.VITE_DAEMON_URL, getToken: () => tokenRef.current }),
     [],
   )
 
   const input = useMemo<ConnectionMachineInput>(() => ({
-    initialToken,
+    ...credentials,
+    // Strict Mode can restart the actor. Reuse the response instead of redeeming twice.
+    exchangePair: (pairCode) => exchangeRef.current ??= Effect.runPromise(
+      api.exchangePairCode(pairCode, AbortSignal.timeout(5000)),
+    ).then(({ token }) => token),
+    onPairExchanged: persistHostToken,
     loadBootstrap: (token, signal) => {
       tokenRef.current = token
       queryClient.removeQueries({ queryKey: queryKeys.meta })
@@ -68,6 +53,7 @@ export function useWorkspaceConnection(
           if (!signal.aborted) applyBrainQueue(queryClient, snapshot)
         },
         onOpen: () => {
+          if (attempt > 1) suspendCapabilitySuggestions(queryClient)
           onOpen()
           if (attempt > 1) {
             void refreshWorkspaceMeta(queryClient, api, signal)
@@ -86,6 +72,7 @@ export function useWorkspaceConnection(
       const desktop = typeof window !== 'undefined' && window.matchMedia('(min-width: 48rem)').matches
       const visible = selectVisibleConversation(canvas, currentThreadOpen, true, desktop)
       applyBootstrapSnapshot(queryClient, snapshot, currentThreadId)
+      void promoteIcebreaker(queryClient, api, (page) => mergeLatestTimelinePage(queryClient, page))
       void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })
       unread.select(isConversationForeground() ? visible : null)
       void unread.bootstrap(snapshot, api)
@@ -113,14 +100,21 @@ export function useWorkspaceConnection(
       void applySseEvent(queryClient, api, event, activeThreadId)
     },
     onDelta: (delta) => applyBrainDelta(queryClient, delta),
-  }), [api, handleThreadClosed, initialToken, notifications, queryClient, reopenThreadState, router, unread])
+  }), [api, credentials, handleThreadClosed, notifications, queryClient, reopenThreadState, router, unread])
 
   const [snapshot, send] = useActor(connectionMachine, { input })
   tokenRef.current = snapshot.context.token
   const resetAuthenticatedQueries = useCallback(() => {
+    resetOnboarding(queryClient)
+    queryClient.removeQueries({ queryKey: ['icebreakerCandidate'] })
+    queryClient.removeQueries({ queryKey: ['icebreakerRelayDisclosure'] })
     queryClient.removeQueries({ queryKey: queryKeys.meta })
     queryClient.removeQueries({ queryKey: queryKeys.proactive })
     queryClient.removeQueries({ queryKey: queryKeys.schedules })
+    queryClient.removeQueries({ queryKey: queryKeys.providers })
+    queryClient.removeQueries({ queryKey: queryKeys.providerAuthSessions })
+    queryClient.removeQueries({ queryKey: queryKeys.localRuntimes })
+    queryClient.removeQueries({ queryKey: queryKeys.brainModelSettings })
   }, [queryClient])
   const discardRejectedToken = useCallback(() => {
     resetAuthenticatedQueries()
@@ -137,6 +131,7 @@ export function useWorkspaceConnection(
     },
     clearToken() {
       tokenRef.current = null
+      resetAuthenticatedQueries()
       persistHostToken(null)
       send({ type: 'CLEAR_TOKEN' })
     },

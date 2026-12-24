@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout } from 'node:timers/promises'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { EventSeq, MessageId, Version, type CapabilitiesSnapshot, type UpdateCapabilities } from '@damiao/contracts'
 import { CapabilitySettings } from '../src/contexts/brain/capabilities.js'
 import { openPiSession } from '../src/contexts/brain/infra.js'
+import { BrainModelConfigStore } from '../src/contexts/brain/model-config.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { DaemonConfig } from '../src/platform/config.js'
 
@@ -137,13 +139,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   settings.update({ action: 'add', name: 'fixture', definition: definition(pidPath) })
   settings.update({ action: 'add', name: 'disabled', definition: definition(excludedPath) })
   settings.update({ action: 'edit', name: 'fixture', enabled: true })
+  const agentDir = join(root, 'pi')
+  const configStore = new BrainModelConfigStore(stateDir, { agentDir })
+  const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null })
   const openSession = () => openPiSession({
     cwd: project, instructions: 'Fixture', tools: [], onDelta() {},
     context: { history: [], message: {
       id: MessageId.make('fixture'), seq: EventSeq.make(1), threadId: null, role: 'user',
       content: 'ping', refs: [], version: Version.make(1), createdAt: new Date().toISOString(),
     } },
-  }, { stateDir })
+  }, { stateDir, agentDir, configStore, modelRuntime })
   const session = await openSession()
   context.after(() => session.dispose())
   assert.ok(session.resourceLoader.getSkills().skills.some(({ name }) => name === 'fixture-custom'))

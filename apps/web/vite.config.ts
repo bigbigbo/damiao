@@ -3,8 +3,11 @@ import { existsSync, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { isForwardingHeader, isLoopbackHostHeader, isLoopbackPeer, PairResult } from "@damiao/contracts/local-pairing";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { Schema } from "effect";
 import { defineConfig, type Plugin } from "vite";
 
 const PREVIEW_CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -77,28 +80,15 @@ function localHostTokenInjectPlugin(): Plugin {
       ) return;
 
       server.middlewares.use((request, _response, next) => {
-        const { headers, socket } = request;
-        const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(headers.host ?? "");
-        const localPeer = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(socket.remoteAddress ?? "");
-        const forwarded = Object.keys(headers).some((name) => /^(forwarded$|x-forwarded-|x-real-ip$|via$|tailscale-)/.test(name));
-        const site = headers["sec-fetch-site"];
-        if (
-          request.method !== "GET" || !headers.accept?.includes("text/html") ||
-          !localHost || !localPeer || forwarded ||
-          (site && site !== "none" && site !== "same-origin") ||
-          (headers.origin && headers.origin !== `http://${headers.host}`)
-        ) return next();
+        if (!isLocalDocument(request, false)) return next();
         localDocument.run(true, next);
       });
     },
     transformIndexHtml(html) {
       if (!localDocument.getStore()) return html;
-      const stateDir = resolve(
-        process.env.DAMIAO_DIR || join(homedir(), ".damiao"),
-      );
       try {
-        const token = readFileSync(join(stateDir, "token"), "utf8").trim();
-        if (/^[a-f0-9]{64}$/.test(token)) {
+        const token = readLocalHostToken();
+        if (token) {
           return html.replace(
             "<head>",
             `<head>\n    <script>window.__DAMIAO_TOKEN__ = ${JSON.stringify(token)};</script>`,
@@ -108,6 +98,91 @@ function localHostTokenInjectPlugin(): Plugin {
         // Daemon may still be starting; fall back to normal TokenGate flow.
       }
       return html;
+    },
+  };
+}
+
+function isLocalDocument({ method, headers, socket }: IncomingMessage, navigationOnly = true): boolean {
+  const site = headers["sec-fetch-site"];
+  const mode = headers["sec-fetch-mode"];
+  const dest = headers["sec-fetch-dest"];
+  return method === "GET" && Boolean(headers.accept?.includes("text/html"))
+    && isLoopbackHostHeader(headers.host ?? "") && isLoopbackPeer(socket.remoteAddress)
+    && !Object.keys(headers).some(isForwardingHeader)
+    && (!site || site === "none" || site === "same-origin")
+    && (!navigationOnly || ((!mode || mode === "navigate") && (!dest || dest === "document")))
+    && (!headers.origin || headers.origin.toLowerCase() === `http://${headers.host?.toLowerCase()}`);
+}
+
+function readLocalHostToken(): string | undefined {
+  const stateDir = resolve(process.env.DAMIAO_DIR || join(homedir(), ".damiao"));
+  const token = readFileSync(join(stateDir, "token"), "utf8").trim();
+  return /^[a-f0-9]{64}$/.test(token) ? token : undefined;
+}
+
+function requestPreviewCode(port: string, token: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(`http://127.0.0.1:${port}/v1/auth/pair`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Content-Length": "2" },
+      signal: AbortSignal.timeout(500),
+      agent: false,
+    }, (response) => {
+      if (response.statusCode !== 201) { response.resume(); resolve(undefined); return; }
+      let raw = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk: string) => {
+        raw += chunk;
+        if (raw.length > 1024) response.destroy(new Error("Oversized pairing response"));
+      });
+      response.on("error", reject);
+      response.on("end", () => {
+        try { resolve(JSON.parse(raw)); } catch (error) { reject(error); }
+      });
+    });
+    request.on("error", reject);
+    request.end("{}");
+  });
+}
+
+export function localPreviewPairPlugin(): Plugin {
+  const decode = Schema.decodeUnknownSync(PairResult, { onExcessProperty: "error" });
+  return {
+    name: "damiao-local-preview-pair",
+    configurePreviewServer(server) {
+      const { host, allowedHosts } = server.config.preview;
+      const loopback = ["127.0.0.1", "localhost", "::1"];
+      if (server.config.env.VITE_DAEMON_URL
+        || typeof host !== "string" || !loopback.includes(host)
+        || allowedHosts === true || allowedHosts?.some((name) => !loopback.includes(name))
+      ) return;
+      const index = resolve(server.config.root, server.config.build.outDir, "index.html");
+      server.middlewares.use(async (request, response, next) => {
+        const path = (request.url ?? "/").split("?")[0]!;
+        if (!isLocalDocument(request) || /^\/(?:v1|assets)(?:\/|$)/.test(path)
+          || (extname(path) && !path.endsWith(".html"))) return next();
+        let html: string;
+        try { html = readFileSync(index, "utf8"); } catch { return next(); }
+        try {
+          const port = process.env.DAMIAO_WEB_DAEMON_PORT || "17471";
+          if (!/^\d{1,5}$/.test(port)) throw new Error("Invalid daemon port");
+          const token = readLocalHostToken();
+          if (token) {
+            const { pairCode } = decode(await requestPreviewCode(port, token));
+            html = html.replace("<head>", `<head>\n<script>window.__DAMIAO_PAIR_CODE__=${JSON.stringify(pairCode)};</script>`);
+          }
+        } catch { /* Daemon unavailable; serve the regular TokenGate entry. */ }
+        response.setHeader("Content-Type", PREVIEW_CONTENT_TYPES[".html"]!);
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("X-Frame-Options", "DENY");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader("Vary", "Accept-Encoding");
+        const gzip = /(?:^|,)\s*gzip\s*(?:;\s*q=(?!0(?:\.0*)?\s*(?:,|$))[\d.]+)?\s*(?:,|$)/i
+          .test(request.headers["accept-encoding"] ?? "");
+        if (gzip) response.setHeader("Content-Encoding", "gzip");
+        response.end(gzip ? gzipSync(html) : html);
+      });
     },
   };
 }
@@ -214,7 +289,7 @@ if (allowedHosts.some((name) => name.startsWith(".") || name.includes("*"))) {
 }
 
 export default defineConfig({
-  plugins: [localHostTokenInjectPlugin(), depChangeRestartPlugin(), previewGzipPlugin(), react(), tailwindcss()],
+  plugins: [localHostTokenInjectPlugin(), depChangeRestartPlugin(), localPreviewPairPlugin(), previewGzipPlugin(), react(), tailwindcss()],
   optimizeDeps: {
     // Load lazy standalone ESM packages directly so Vite's dev dep optimizer cannot stall or
     // invalidate in-flight dynamic imports with 504 Outdated Optimize Dep.

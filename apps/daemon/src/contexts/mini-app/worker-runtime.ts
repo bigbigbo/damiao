@@ -1,12 +1,17 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdir, realpath } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { DecisionId, JsonValue, MiniAppId, MiniAppManifest } from '@damiao/contracts'
+import { AgentHomeUnavailable, type DecisionId, type JsonValue, type MiniAppId, type MiniAppManifest } from '@damiao/contracts'
 import { Effect } from 'effect'
+import type { AgentHomeLock } from '../../platform/agent-home-lock.js'
+import { mkdirSync } from '../../platform/fenced-files.js'
 import type { PluginHost } from '../../platform/plugin-host.js'
 import { MiniAppError, isReadOnlyCapability, type MiniAppInvokeInput, type MiniAppInvokeResult } from './domain.js'
 import { resolveCurrentVersion } from './app-storage.js'
 import { asJsonObject, type makeHostBridge } from './host-bridge.js'
+import { applyStorageOperation, decodeStorageOperation } from './worker-storage.js'
 
 const WORKER_RUNNER_PATH = fileURLToPath(new URL('./worker-runner.mjs', import.meta.url))
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
@@ -14,8 +19,9 @@ const DEFAULT_IDLE_TIMEOUT_MS = 60_000
 
 interface PendingWorkerRequest {
   readonly resolve: (value: MiniAppInvokeResult) => void
-  readonly reject: (error: MiniAppError) => void
+  readonly reject: (error: MiniAppError | AgentHomeUnavailable) => void
   readonly timer: ReturnType<typeof setTimeout>
+  readonly epoch: number
   gatedDecisionId?: DecisionId
 }
 
@@ -36,6 +42,8 @@ interface ManagedWorker {
 export function makeWorkerRuntime(
   plugins: PluginHost['Service'],
   proposeDecision: ReturnType<typeof makeHostBridge>['proposeDecision'],
+  fence: AgentHomeLock['Service'],
+  directory: string,
   options: { readonly requestTimeoutMs?: number; readonly idleTimeoutMs?: number },
 ) {
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
@@ -44,6 +52,23 @@ export function makeWorkerRuntime(
   const versionEpochs = new Map<string, number>()
   const switchingApps = new Set<string>()
   let requestCounter = 0
+  let closed = false
+  const unavailable = () => new AgentHomeUnavailable({ message: 'Mini-App worker is unavailable. Restart the daemon.' })
+
+  function assertAvailable() {
+    if (closed) throw unavailable()
+    fence.assertOwner()
+  }
+
+  function shutdown() {
+    if (closed) return
+    closed = true
+    fence.signal.removeEventListener('abort', shutdown)
+    for (const worker of workers.values()) disposeWorker(worker, 'SIGKILL')
+  }
+
+  if (fence.signal.aborted) shutdown()
+  else fence.signal.addEventListener('abort', shutdown, { once: true })
 
   function getVersionEpoch(appId: string): number {
     return versionEpochs.get(appId) ?? 0
@@ -60,6 +85,7 @@ export function makeWorkerRuntime(
   }
 
   function assertVersionEpochCurrent(appId: MiniAppId, expectedEpoch: number) {
+    assertAvailable()
     if (!isVersionStateCurrent(appId, expectedEpoch)) {
       throw new MiniAppError({
         code: 'crashed',
@@ -92,7 +118,7 @@ export function makeWorkerRuntime(
     for (const [reqId, pending] of worker.inFlight) {
       clearTimeout(pending.timer)
       worker.inFlight.delete(reqId)
-      pending.reject(new MiniAppError({ code: 'crashed', message }))
+      pending.reject(closed ? unavailable() : new MiniAppError({ code: 'crashed', message }))
     }
     if (signal && !worker.child.killed && worker.child.exitCode === null && worker.child.signalCode === null) {
       try {
@@ -115,12 +141,6 @@ export function makeWorkerRuntime(
     }
   }
 
-  function terminateWorker(appId: string, signal: NodeJS.Signals = 'SIGTERM') {
-    const worker = workers.get(appId)
-    if (!worker) return
-    disposeWorker(worker, signal)
-  }
-
   function scheduleIdleReclaim(worker: ManagedWorker) {
     if (worker.disposed || worker.inFlight.size > 0) return
     if (worker.idleTimer) clearTimeout(worker.idleTimer)
@@ -134,7 +154,7 @@ export function makeWorkerRuntime(
 
   function isWorkerChannelOpen(worker: ManagedWorker): boolean {
     return (
-      !worker.disposed
+      !closed && !worker.disposed
       && worker.child.exitCode === null
       && worker.child.signalCode === null
       && worker.child.connected
@@ -183,7 +203,6 @@ export function makeWorkerRuntime(
       `--allow-fs-read=${WORKER_RUNNER_PATH}`,
       `--allow-fs-read=${versionDir}/*`,
       `--allow-fs-read=${dataDir}/*`,
-      `--allow-fs-write=${dataDir}/*`,
       WORKER_RUNNER_PATH,
     ], {
       cwd: dataDir,
@@ -232,6 +251,26 @@ export function makeWorkerRuntime(
     child.on('message', (raw: unknown) => {
       if (!raw || typeof raw !== 'object') return
       const msg = raw as Record<string, unknown>
+
+      if (msg.type === 'storage_call') {
+        const { callId, requestId } = msg
+        if (typeof callId !== 'string' || typeof requestId !== 'string' || !isWorkerChannelOpen(worker)) return
+        const pending = worker.inFlight.get(requestId)
+        if (!pending || workers.get(appId) !== worker) return
+        let result: JsonValue
+        try {
+          assertVersionEpochCurrent(appId, pending.epoch)
+          const input = decodeStorageOperation(msg.operation)
+          result = fence.commit(() => applyStorageOperation(dataDir, input))
+        } catch {
+          sendWorkerReply(worker, requestId, {
+            type: 'storage_result', callId, ok: false, error: 'Mini-App storage operation rejected.',
+          })
+          return
+        }
+        sendWorkerReply(worker, requestId, { type: 'storage_result', callId, ok: true, result })
+        return
+      }
 
       if (msg.type === 'ready') {
         if (worker.startupTimer) {
@@ -297,6 +336,7 @@ export function makeWorkerRuntime(
 
         void (async () => {
           try {
+            assertAvailable()
             if (!manifest.permissions.includes(capability)) {
               sendWorkerReply(worker, reqId, {
                 type: 'host_result',
@@ -374,6 +414,7 @@ export function makeWorkerRuntime(
 
         void (async () => {
           try {
+            assertAvailable()
             const decision = await proposeDecision('external_write', enrichedProposal)
             const pendingReq = worker.inFlight.get(reqId)
             if (!pendingReq || worker.disposed) return
@@ -439,9 +480,15 @@ export function makeWorkerRuntime(
     dataDir: string,
     versionDir: string,
   ): Promise<ManagedWorker> {
-    await mkdir(dataDir, { recursive: true })
+    assertAvailable()
+    const expectedDir = join(directory, 'apps', appId, 'data')
+    fence.commit(() => {
+      if (realpathSync(appDir) !== join(directory, 'apps', appId)) throw unavailable()
+      mkdirSync(dataDir, { recursive: true })
+    })
     dataDir = await realpath(dataDir)
     assertVersionEpochCurrent(appId, expectedEpoch)
+    if (dataDir !== expectedDir) throw unavailable()
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       assertVersionEpochCurrent(appId, expectedEpoch)
@@ -508,8 +555,9 @@ export function makeWorkerRuntime(
       }
 
       assertVersionEpochCurrent(appId, expectedEpoch)
-      const spawned = spawnWorker(appId, version, manifest, serverEntryPath, dataDir, versionDir)
-      await spawned.ready
+      const spawned = fence.commit(() => spawnWorker(appId, version, manifest, serverEntryPath, dataDir, versionDir))
+      await spawned.ready.catch((error) => { assertAvailable(); throw error })
+      assertAvailable()
       if (!isVersionStateCurrent(appId, expectedEpoch)) {
         if (!spawned.disposed) {
           disposeWorker(spawned, 'SIGTERM', `Mini-App "${appId}" switched active version during startup`)
@@ -544,6 +592,7 @@ export function makeWorkerRuntime(
     params: Record<string, string>,
     deadlineMs: number = requestTimeoutMs,
   ): Promise<MiniAppInvokeResult> {
+    assertAvailable()
     const { appId } = worker
     return new Promise<MiniAppInvokeResult>((resolveReq, rejectReq) => {
       const reqId = `req-${++requestCounter}`
@@ -595,7 +644,7 @@ export function makeWorkerRuntime(
       }, deadlineMs)
       timer.unref()
 
-      worker.inFlight.set(reqId, { resolve: resolveReq, reject: rejectReq, timer })
+      worker.inFlight.set(reqId, { resolve: resolveReq, reject: rejectReq, timer, epoch: expectedEpoch })
 
       if (!isVersionStateCurrent(appId, expectedEpoch) || workers.get(appId) !== worker || !isWorkerChannelOpen(worker)) {
         failSend()
@@ -641,10 +690,6 @@ export function makeWorkerRuntime(
     getOrSpawnWorker,
     sendRequest,
     activeWorkerCount: () => workers.size,
-    shutdown: () => {
-      for (const appId of [...workers.keys()]) {
-        terminateWorker(appId, 'SIGKILL')
-      }
-    },
+    shutdown,
   }
 }

@@ -1,7 +1,9 @@
-import { lstat, mkdir, writeFile } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
+import { mkdir, writeFile } from '../platform/fenced-files.js'
 import { join } from 'node:path'
 import { readMemoryFile, writeMemoryFile } from '../contexts/brain/memory-files.js'
 import { initializeProactivePreferencesFile } from '../contexts/proactive/preference-file.js'
+import { userMemoryTemplate } from '../platform/onboarding-history.js'
 
 const todoGuidance = '- 主对话待办与正在办：按用户要求用 `todo` 记录和更新待办，用 `focus` 设置或清空正在办，用 `world_fact` 记录态势。准点提醒用 `schedule`，记录待办不意味着自动监控。`memory/FOCUS.md` 是只读投影，长期目标写入 `memory/GOALS.md`。'
 const preferenceGuidance = '- 提醒偏好和记忆：用户对主动消息的反馈记入 `memory/PROACTIVE_PREFERENCES.md`。更新记忆文件时先读后改，原地替换旧结论。用户消息都要有简短自然的可见回复。'
@@ -44,12 +46,6 @@ export async function scaffoldAgentHomeLayout(directory: string): Promise<void> 
     }
   }
 
-  await writeIfMissing(join(directory, 'memory', 'USER.md'), [
-    '# 全局个人偏好 (USER.md)',
-    '',
-    '- 沟通风格：结论先行、给明确选项，不倒底层原始报错与过程噪音。',
-    '- 授权边界：对外发消息、删除重要数据、强制推送等不可逆动作先确认；本地探查与隔离 Worktree 内的编码、单测免确认。',
-    '',
-  ].join('\n'))
+  await writeIfMissing(join(directory, 'memory', 'USER.md'), userMemoryTemplate)
 }
 

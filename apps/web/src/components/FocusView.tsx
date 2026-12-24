@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { useProactiveFeeds, useProactiveState, useReopenProactiveTodo } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatShortTime, isWhitelistedBriefingEvent, presentBriefingItem } from '../services/payloads.js'
+import { EmptyStateAction } from './EmptyStateAction.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
 import { cn } from './ui/cn.js'
@@ -14,6 +15,8 @@ interface FocusViewProps {
   readonly brief: Bootstrap['brief']
   readonly onOpenThread?: (threadId: ThreadId) => void
   readonly onOpenMiniApp?: (appId: string) => void
+  readonly onStartTodo?: () => void
+  readonly onOpenSensorSettings?: () => void
 }
 
 const muted = 'text-xs text-[var(--damiao-text-muted)]'
@@ -187,7 +190,7 @@ export function MiniAppBrief({ brief, onOpenMiniApp, onOpenThread }: Pick<FocusV
   )
 }
 
-export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onOpenMiniApp }: FocusViewProps) {
+export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onOpenMiniApp, onStartTodo, onOpenSensorSettings }: FocusViewProps) {
   const [selectedSource, setSelectedSource] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [now, setNow] = useState(Date.now)
@@ -281,7 +284,10 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
             ) : null}
             {!queriesEnabled || feeds.isPending || (feeds.isSuccess && !feedItems.length) ? (
               <div className="rounded-2xl border border-dashed border-[var(--damiao-border-default)] bg-[var(--damiao-surface-subtle)] px-4 py-6 text-center">
-                {!queriesEnabled || feeds.isPending ? <p role="status" className={muted}>正在读取动态…</p> : <p className={muted}>这段时间暂无动态。</p>}
+                {!queriesEnabled || feeds.isPending ? <p role="status" className={muted}>正在读取动态…</p> : <>
+                  <p className={muted}>这段时间暂无动态。</p>
+                  <EmptyStateAction onClick={onOpenSensorSettings}>去设置开启感知</EmptyStateAction>
+                </>}
               </div>
             ) : null}
             {queriesEnabled && feeds.isError ? (
@@ -304,7 +310,10 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
             {data ? (
               <>
                 <StateSection title="待办" icon={ListTodo} count={openTodos.length}>
-                  {openTodos.length ? <TodoList todos={openTodos} /> : <p className={muted}>当前没有待办。</p>}
+                  {openTodos.length ? <TodoList todos={openTodos} /> : <>
+                    <p className={muted}>当前没有待办。</p>
+                    <EmptyStateAction onClick={onStartTodo}>去主对话记一件正在跟的事</EmptyStateAction>
+                  </>}
                   {historicalTodos.length ? (
                     <div className="border-t border-[var(--damiao-border-hairline)] pt-1.5">
                       <Button size="xs" variant="ghost" className="w-full justify-between px-0" aria-expanded={historyOpen} aria-controls={historyId} onClick={() => setHistoryOpen(!historyOpen)}>

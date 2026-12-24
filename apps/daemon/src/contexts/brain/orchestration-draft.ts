@@ -22,7 +22,9 @@ export function makeOrchestrationDraftGenerator({ config, engine, codingClis, or
       catch: () => new InferenceError({ message: '无法读取编排偏好。' }),
     }))
     const request = orchestrationDraftUserPrompt.render({
-      localClis: clis.map(({ command, status }) => ({ name: command, status: status === 'ready' ? 'ready' : 'missing' })),
+      localClis: clis.map(({ command, status, authState }) => ({
+        name: command, status, ...(authState !== undefined && { authState }),
+      })),
       currentMarkdown: content,
       request: prompt,
     })

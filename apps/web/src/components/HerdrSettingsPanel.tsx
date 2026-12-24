@@ -3,6 +3,7 @@ import type {
   GenerateOrchestrationDraftInput,
   HerdrAvailabilityState,
   HerdrStatusSnapshot,
+  LocalCliProbeItem,
   LocalCliProbeStatus,
   OrchestrationPreferencesPayload,
 } from '@damiao/contracts'
@@ -46,6 +47,64 @@ const fieldClass = 'damiao-field w-full rounded-lg border border-[var(--damiao-b
 const errorClass = 'wrap-anywhere text-xs leading-5 text-[var(--damiao-danger-text,var(--destructive))]'
 const pathChip = 'wrap-anywhere rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-chip)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--damiao-text-secondary)]'
 
+function codingCliGroup({ status, authState }: LocalCliProbeItem) {
+  if (status === 'needs_login' || authState === 'needs_login') return 'needs_login'
+  return status === 'ready' ? 'ready' : 'unavailable'
+}
+
+function CodingCliList({ label, items }: { readonly label: string; readonly items: readonly LocalCliProbeItem[] }) {
+  return (
+    <ul aria-label={label} className="space-y-1">
+      {items.map((item) => {
+        const group = codingCliGroup(item)
+        const meta = group === 'ready' && item.authState === 'unknown'
+          ? { label: '已安装 · 登录未验证', tone: 'neutral' } as const
+          : cliMeta[group === 'needs_login' ? group : item.status]
+        const hint = group === 'unavailable' ? item.detail : item.authHint
+        return (
+          <li key={item.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <Badge variant="outline" className="gap-1.5 text-[10px]">
+              <code>{item.command}</code>
+              <ConnectionStatus label={meta.label} tone={meta.tone} />
+            </Badge>
+            {hint && <span className={cn(mutedText, 'wrap-anywhere')}>{hint}</span>}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function CodingCliGroups({ items }: { readonly items: readonly LocalCliProbeItem[] }) {
+  const groups: Record<ReturnType<typeof codingCliGroup>, LocalCliProbeItem[]> = { ready: [], needs_login: [], unavailable: [] }
+  for (const item of items) groups[codingCliGroup(item)].push(item)
+  const { ready, needs_login: needsLogin, unavailable } = groups
+  return (
+    <>
+      {ready.length > 0 ? (
+        <div className="space-y-1">
+          <h4 className={mutedText}>可用</h4>
+          <CodingCliList label="可用" items={ready} />
+        </div>
+      ) : <p className={mutedText}>本机未检测到可用的 Coding CLI。</p>}
+      {needsLogin.length > 0 && (
+        <div className="space-y-1">
+          <h4 className={mutedText}>需登录</h4>
+          <CodingCliList label="需登录" items={needsLogin} />
+        </div>
+      )}
+      {unavailable.length > 0 && (
+        <details className="text-xs text-[var(--damiao-text-secondary)]">
+          <summary className="cursor-pointer py-1">
+            未安装 / 异常 ({unavailable.length})
+          </summary>
+          <CodingCliList label="未安装 / 异常" items={unavailable} />
+        </details>
+      )}
+    </>
+  )
+}
+
 /** One settings row: label plus hint on the left, control on the right, separated by hairlines only. */
 function SettingRow({ title, hint, control, extra, htmlFor, hintId }: {
   readonly title: ReactNode
@@ -78,6 +137,7 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
   const requestId = useId()
   const skillId = useId()
   const skillHintId = useId()
+  const codingCliId = useId()
   const status = useQuery({
     queryKey: queryKeys.herdrStatus,
     staleTime: 30_000,
@@ -93,7 +153,7 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
   const current = status.data
 
   const refresh = useMutation({
-    mutationFn: () => Effect.runPromise(api.getHerdrStatus(true)),
+    mutationFn: (_source: 'herdr' | 'codingClis') => Effect.runPromise(api.getHerdrStatus(true)),
     onMutate: () => client.cancelQueries({ queryKey: queryKeys.herdrStatus }),
     onSuccess(next) { client.setQueryData(queryKeys.herdrStatus, next) },
   })
@@ -136,6 +196,8 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
   const content = draft?.content ?? document?.content ?? ''
   const overLimit = document !== undefined && content.length > document.maxChars
   const busyStatus = refresh.isPending || toggle.isPending || runtimeAction.isPending
+  const refreshingClis = refresh.isPending && refresh.variables === 'codingClis'
+  const herdrStatusError = (refresh.variables === 'herdr' ? refresh.error : null) ?? status.error
   const state = current ? stateMeta[current.state] : null
   const visibleHooks = current?.runtime?.integrations.filter(({ available, state }) => available || state !== 'not_installed') ?? []
 
@@ -162,14 +224,14 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
               <SquareTerminal className="size-4 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
               <span>Herdr 状态</span>
             </CardTitle>
-            <Button type="button" variant="outline" size="xs" disabled={busyStatus} onClick={() => refresh.mutate()}>
-              <RefreshCw aria-hidden="true" className={cn('size-3.5', refresh.isPending && 'animate-spin')} />
+            <Button type="button" variant="outline" size="xs" disabled={busyStatus} onClick={() => refresh.mutate('herdr')}>
+              <RefreshCw aria-hidden="true" className={cn('size-3.5', refresh.isPending && !refreshingClis && 'animate-spin')} />
               刷新状态
             </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-3 pb-3.5">
-          {(refresh.error ?? status.error) && <p role="alert" className={errorClass}>{formatApiError(refresh.error ?? status.error)}</p>}
+          {herdrStatusError && <p role="alert" className={errorClass}>{formatApiError(herdrStatusError)}</p>}
           {status.isPending && !current && <p className={secondaryText}>正在检查 Herdr…</p>}
           {current && state && (
             <>
@@ -262,20 +324,20 @@ export function HerdrSettingsPanel({ api, onOpenSkills }: { readonly api: ApiCli
                   </ul>
                 </section>
               )}
-              <div className="space-y-1.5 border-t border-[var(--damiao-border-hairline)] pt-3">
-                <p className="text-xs font-medium text-[var(--damiao-text-primary)]">本机 Coding CLI</p>
-                <ul aria-label="本机 Coding CLI" className="flex flex-wrap gap-1.5">
-                  {current.detectedCodingClis.map((cli) => (
-                    <li key={cli.id}>
-                      <Badge variant="outline" className="gap-1.5 font-mono text-[10px]">
-                        <ConnectionStatus label={`${cli.command} · ${cliMeta[cli.status].label}`} tone={cliMeta[cli.status].tone} />
-                      </Badge>
-                    </li>
-                  ))}
-                </ul>
-              </div>
             </>
           )}
+          <section aria-labelledby={codingCliId} className="space-y-2 border-t border-[var(--damiao-border-hairline)] pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 id={codingCliId} className="text-xs font-medium text-[var(--damiao-text-primary)]">本机 Coding CLI</h3>
+              <Button type="button" variant="outline" size="xs" aria-label="刷新本机 Coding CLI" aria-busy={refreshingClis}
+                disabled={busyStatus || status.isFetching} onClick={() => refresh.mutate('codingClis')}>
+                <RefreshCw aria-hidden="true" className={cn('size-3.5', refreshingClis && 'animate-spin')} />
+                {refreshingClis ? '刷新中…' : '刷新'}
+              </Button>
+            </div>
+            {refresh.variables === 'codingClis' && refresh.error && <p role="alert" className={errorClass}>{formatApiError(refresh.error)}</p>}
+            {current && <CodingCliGroups items={current.detectedCodingClis} />}
+          </section>
         </CardContent>
       </Card>
 

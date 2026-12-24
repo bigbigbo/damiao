@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EventSeq, MessageId, ThreadId, type BrainDelta, type BrainQueueSnapshot, type Message, type MessagePage, type MessageReadReceipt, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
+import { EventSeq, MessageId, ThreadId, type ActionReceiptView, type BrainDelta, type BrainQueueSnapshot, type Message, type MessagePage, type MessageReadReceipt, type Thread, type TurnBlock, type TurnTraceRef } from '@damiao/contracts'
 import { notifyManager, QueryClient, QueryClientProvider, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { groupTurnBlocks, projectBrainDelta } from '../src/queries/activityProjection.js'
@@ -9,6 +9,7 @@ import { queryKeys, type StreamingDraft } from '../src/queries/keys.js'
 import { applyBrainDelta, applySseEvent } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { decodeBrainDeltaFrame } from '../src/services/sse.js'
+import { emptyOnboarding } from '../src/tea/onboarding.js'
 import { mountDom } from './workspace-dom.js'
 
 const updatedAt = '2026-01-02T03:04:05.000Z'
@@ -238,7 +239,8 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   const { MainTimeline } = await import('../src/components/MainTimeline.js')
   const { MessageItem } = await import('../src/components/MessageItem.js')
   const root = createRoot(window.document.getElementById('root')!)
-  context.after(async () => { await act(() => root.unmount()); restore() })
+  const client = new QueryClient()
+  context.after(async () => { await act(() => root.unmount()); client.clear(); restore() })
 
   const written: string[] = []
   window.document.execCommand = (command) => {
@@ -260,12 +262,27 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   ]
   const sender = message('user')
   const draft: StreamingDraft = { id: source, threadId: null, content: '', updatedAt, blocks }
+  const receipt: ActionReceiptView = {
+    id: 'receipt-schedule', originMessageId: source, threadId: null, actionKind: 'schedule_created',
+    entityId: 'fixture-schedule', title: 'Fixture reminder', nextFireAt: null, seq: EventSeq.make(3), createdAt: updatedAt,
+  }
+  const onboarding = {
+    ...emptyOnboarding(),
+    summary: {
+      status: 'skipped' as const, stateVersion: 1, claimId: null, messageId: null, messageSeq: null, error: null,
+      mainTurnCount: 1, declinedCapabilities: [], capabilitySuggestionsEnabled: true,
+      railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+    },
+  }
+  const capabilitySuggestions = { available: true, hidden: new Set<MessageId>(), onSkip() {}, onSettings() {}, async onDecline() {} }
   let stops = 0
-  const render = async (messages: Message[], streamingDrafts: StreamingDraft[], isBrainRunning = false) => act(() => root.render(createElement(MainTimeline, {
-    messages, streamingDrafts, isBrainRunning, pendingDecisions: [], isLoading: false, isFetchingOlder: false, hasOlderMessages: false,
-    onLoadOlder() {}, onOpenThreadById() {}, async onSendMessage() {}, async onAnswerDecision() {},
-    onStopBrain() { stops += 1 },
-  })))
+  const render = async (messages: Message[], streamingDrafts: StreamingDraft[], isBrainRunning = false) => act(() =>
+    root.render(createElement(QueryClientProvider, { client }, createElement(MainTimeline, {
+      messages, streamingDrafts, isBrainRunning, pendingDecisions: [], isLoading: false, isFetchingOlder: false, hasOlderMessages: false,
+      onboarding, capabilitySuggestions, actionReceipts: [receipt, receipt],
+      onLoadOlder() {}, onOpenThreadById() {}, async onSendMessage() {}, async onAnswerDecision() {},
+      onStopBrain() { stops += 1 },
+    }))))
   const query = (selector: string) => window.document.querySelector<HTMLElement>(selector)
   const toggle = (kind: 'thinking-block' | 'tool-group') => query(`[data-testid="turn-${kind}"] button`)!
   const click = async (node: HTMLElement) => act(async () => { node.click() })
@@ -311,7 +328,10 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   const trace: TurnTraceRef = { kind: 'turn_trace', finalTextId: 'answer', blocks: [
     ...blocks, ...more.map((block) => block.id === 'answer' && block.kind === 'text' ? { ...block, text: '' } : block),
   ] }
-  const reply = message('assistant', { refs: [trace, { kind: 'reply_to', messageId: source }, { kind: 'schedule', title: 'Fixture title' }] })
+  const reply = message('assistant', { refs: [
+    trace, { kind: 'reply_to', messageId: source }, { kind: 'schedule', title: 'Fixture title' },
+    { kind: 'capability_suggestion', category: 'skills', targetTab: 'skills', reasonSummary: 'Fixture suggestion' },
+  ] })
   await render([sender, reply], [{ ...draft, settledBy: replyId }])
   assert.equal(query(`[data-testid="streaming-draft-${source}"]`), null)
   assert.equal(window.document.querySelectorAll('[data-testid="turn-trace"]').length, 1)
@@ -319,6 +339,11 @@ test('live disclosures survive final text and the saved handoff; reload folds th
   assert.equal(toggle('tool-group').getAttribute('aria-expanded'), 'false')
   assert.ok(window.document.body.textContent?.includes(thought))
   assert.equal(query(`[data-testid="message-schedule-meta-${replyId}"]`)?.textContent, 'Fixture title')
+  const scroll = query('[data-testid="main-timeline-scroll"]')!
+  assert.ok(scroll.contains(query('[data-testid="action-receipt-bar"]')))
+  assert.equal(scroll.querySelectorAll('[data-testid="action-receipt-bar"] li').length, 1)
+  assert.equal(query('[data-testid="turn-trace"]')?.nextElementSibling?.getAttribute('data-testid'), 'capability-suggestion')
+  assert.ok(!scroll.contains(query('.damiao-timeline-dock')))
 
   await render([sender, reply], [{ ...draft, settledBy: replyId }], true)
   assert.ok(query('[data-testid="streaming-draft-pending"]'), 'A delivered draft does not hide another turn starting')

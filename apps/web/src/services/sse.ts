@@ -1,4 +1,4 @@
-import { AgentEvent, BrainDelta as BrainDeltaFrame, BrainQueueSnapshot, type EventSeq } from '@damiao/contracts'
+import { AgentEvent, BrainDeltaFrame, BrainQueueSnapshot, type EventSeq } from '@damiao/contracts'
 import { Context, Effect, Layer, Schema } from 'effect'
 import {
   CursorExpiredError,
@@ -65,8 +65,7 @@ export function parseSseFrames(input: string): ParsedSseChunk {
   return { frames, remainder: normalized.slice(start) }
 }
 
-export { BrainActivityStep as BrainActivityStepFrame } from '@damiao/contracts'
-export { BrainDeltaFrame }
+export { BrainActivityStepFrame, BrainDeltaFrame } from '@damiao/contracts'
 
 const decodeAgentEvent = Schema.decodeUnknownEffect(AgentEvent)
 const decodeBrainDelta = Schema.decodeUnknownEffect(BrainDeltaFrame)

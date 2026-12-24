@@ -1,0 +1,1032 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type Decision, type HerdrStatusSnapshot,
+  type Message, type OnboardingStatus, type OnboardingUpdatedSummary,
+} from '@damiao/contracts'
+import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, createElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { DamiaoLiveDesk } from '../src/components/DamiaoLiveDesk.js'
+import type { MainTimelineProps } from '../src/components/MainTimeline.js'
+import { createComposerSession } from '../src/machines/composerSessions.js'
+import { useAnswerDecision, useBrainModelSettings, useProposalHerdrRuntime, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
+import { queryKeys } from '../src/queries/keys.js'
+import { refreshOnboardingPreview, useOnboarding } from '../src/queries/onboarding.js'
+import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
+import { applyBootstrapSnapshot, applySseEvent } from '../src/queries/sync.js'
+import { createApiClient } from '../src/services/api.js'
+import { createConversationNotifications } from '../src/services/conversationNotifications.js'
+import { deriveDamiaoScene } from '../src/services/damiaoScene.js'
+import { emptyOnboarding } from '../src/tea/onboarding.js'
+import { fixtureTime, sessionId, authSnapshot, brain, catalog, credential, models, provider, unconfigured } from './onboarding-fixtures.js'
+import { mountDom } from './workspace-dom.js'
+import { DecisionCard } from '../src/components/DecisionCard.js'
+
+const sessionsPath = '/v1/system/provider-auth/sessions'
+const brainPath = '/v1/system/brain-model'
+const providerPath = '/v1/system/providers'
+const relayPath = '/v1/system/relay-providers'
+const noProbe = { checkedAt: fixtureTime, candidates: [] }
+const unusedApi = createApiClient({ getToken: () => 'fixture', fetchImpl: async () => Response.json(null, { status: 404 }) })
+const emptyMain: MainTimelineProps = {
+  messages: [], pendingDecisions: [], streamingDrafts: [], hasOlderMessages: false,
+  isFetchingOlder: false, isLoading: false, onLoadOlder() {}, onOpenThreadById() {},
+  async onSendMessage() {}, async onAnswerDecision() {},
+}
+const greetingPreview: OnboardingStatus['preview'] = { fetchBindable: true, effectiveMaxTokens: 220, authorizedTarget: {
+  provider: 'fixture', modelId: 'fixture-model', targetOriginAndPath: 'http://127.0.0.1:8080/v1', modelConfigRevision: 'fixture-revision',
+  disclosedPayload: { timeBucket: 'morning', assistantName: '大喵', modelLabel: '当前已连接模型', installedClis: [], enabledSkillsCount: 0 },
+} }
+
+const profileDecision: Decision = {
+  id: DecisionId.make('fixture-profile'), threadId: null, kind: 'profile_update', version: 1,
+  status: 'pending', answer: null, expiresAt: null, createdAt: fixtureTime,
+  proposal: {
+    cardMessageId: 'fixture-profile-card', sourceMessageId: 'fixture-source',
+    draft: { assistantName: 'Fixture assistant', personality: 'Give concise updates.', userPreferredName: 'Example',
+      userPreferenceBullets: ['先给证据'] },
+    baseline: { soul: 'a'.repeat(64), userMd: 'b'.repeat(64) },
+    preview: { soulBefore: 'Old voice', soulAfter: 'New voice', userManagedBefore: '', userManagedAfter: '先给证据' },
+  },
+}
+const partialProfile: Decision = {
+  ...profileDecision,
+  execution: {
+    executionVersion: 3, phase: 'partially_failed', lastError: '文件已在其他地方修改。', updatedAt: fixtureTime,
+    steps: [
+      { stepKey: 'soul', label: '助手名称与语气 (SOUL.md)', status: 'applied', error: null, appliedAt: fixtureTime },
+      { stepKey: 'user_md', label: '你的称呼与偏好 (USER.md)', status: 'failed_conflict', error: '文件已在其他地方修改。', appliedAt: null },
+    ],
+  },
+}
+const manualProfile: Decision = {
+  ...partialProfile, status: 'approved', version: 2,
+  answer: { outcome: 'partial_manual_close', appliedSteps: ['soul'], skippedSteps: ['user_md'], closedAt: fixtureTime },
+  execution: { ...partialProfile.execution!, phase: 'resolved_manual', executionVersion: 4 },
+}
+
+async function mount(t: TestContext) {
+  const dom = mountDom()
+  environmentManager.setIsServer(() => typeof window === 'undefined')
+  const { window } = dom
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(window.document.getElementById('root')!)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { gcTime: Infinity } } })
+  t.after(async () => {
+    await act(() => root.unmount())
+    await client.cancelQueries()
+    client.clear()
+    dom.restore()
+  })
+  function get<T extends HTMLElement = HTMLElement>(selector: string, inElement: ParentNode = window.document) {
+    const found = inElement.querySelector<T>(selector)
+    assert.ok(found, `Missing ${selector}`)
+    return found
+  }
+  function button(text: string, inElement: ParentNode = window.document) {
+    const found = [...inElement.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent?.trim() === text)
+    assert.ok(found, `Missing button ${text}`)
+    return found
+  }
+  async function until(assertion: () => void) {
+    for (let i = 0; i < 250; i++) {
+      try { assertion(); return } catch { await act(() => delay(12)) }
+    }
+    assertion()
+  }
+  function input(element: HTMLInputElement | HTMLSelectElement, value: string) {
+    if (element instanceof window.HTMLSelectElement) {
+      element.value = value
+      element.dispatchEvent(new window.Event('change', { bubbles: true }))
+    } else {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(element, value)
+      element.dispatchEvent(new window.Event('input', { bubbles: true }))
+    }
+  }
+  return { window, client, get, button, until, input,
+    render: (element: ReactNode) => act(() => root.render(createElement(QueryClientProvider, { client }, element))),
+    text: () => window.document.body.textContent ?? '',
+  }
+}
+
+test('profile card freezes both HTTP request IDs, surfaces baseline conflicts and keeps manual close in the timeline', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  let current = profileDecision
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = []
+  const api = createApiClient({
+    getToken: () => 'fixture', generateRequestId: () => { throw new Error('API must not generate a new decision request ID') },
+    async fetchImpl(url, init) {
+      if (init?.method === 'GET') return Response.json(current)
+      const path = String(url)
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      requests.push({ path, body })
+      const retry = path.endsWith('/execution/retry')
+      const count = requests.filter((request) => request.path === path).length
+      if (count === 1) throw new Error('The response was lost')
+      if (retry) {
+        current = manualProfile
+      } else if (count === 2) {
+        return Response.json({ error: '配置基线已变化。', code: 'baseline_changed' }, { status: 409 })
+      } else {
+        current = partialProfile
+      }
+      return Response.json(current)
+    },
+  })
+  const message: Message = {
+    role: 'assistant', threadId: null, id: MessageId.make('fixture-profile-card'),
+    seq: EventSeq.make(7), content: '性格草稿', refs: [{ kind: 'profile_update', decisionId: profileDecision.id }],
+    createdAt: fixtureTime, version: 1,
+  }
+  const messages = [message]
+  function Fixture() {
+    const cards = useTimelineProposalCards(api, messages, true)
+    const answer = useAnswerDecision(api)
+    const retry = useRetryDecisionExecution(api)
+    return createElement(MainTimeline, {
+      ...emptyMain, messages, proposalCards: cards,
+      onAnswerDecision: async ({ decision, status, answer: payload, clientRequestId }) => {
+        assert.ok(clientRequestId)
+        await answer.mutateAsync({ decisionId: decision.id, expectedVersion: decision.version, status, answer: payload, clientRequestId })
+      },
+      proposalActions: { onRetry: (decision, input) => retry.mutateAsync({ ...input, decisionId: decision.id }) },
+    })
+  }
+  const click = (label: string) => act(async () => { ui.button(label).click() })
+  await ui.render(createElement(Fixture))
+  await ui.until(() => assert.match(ui.text(), /查看差异/))
+  assert.match(ui.text(), /服务端合并保障：完整保留既有其他段落字节不变/)
+  await click('确认写入并生效')
+  await ui.until(() => assert.match(ui.text(), /The response was lost/))
+  await click('确认写入并生效')
+  await ui.until(() => assert.match(ui.text(), /配置基线已变化/))
+  await click('确认写入并生效')
+  await ui.until(() => assert.match(ui.text(), /部分写入未完成/))
+  assert.deepEqual(requests.slice(0, 3).map(({ body }) => body.clientRequestId), Array(3).fill(requests[0]?.body.clientRequestId))
+  assert.ok(requests[0]?.body.clientRequestId)
+  assert.doesNotMatch(ui.text(), /确认写入并生效|再聊两句微调|暂不保存/)
+  assert.match(ui.text(), /查看冲突/)
+  await click('保留已生效部分并人工结案')
+  await ui.until(() => assert.match(ui.text(), /The response was lost/))
+  await click('保留已生效部分并人工结案')
+  await ui.until(() => assert.match(ui.text(), /部分保留 · 人工结案/))
+  assert.equal(requests[3]?.body.clientRequestId, requests[4]?.body.clientRequestId)
+  assert.notEqual(requests[3]?.body.clientRequestId, requests[0]?.body.clientRequestId)
+  assert.equal(requests[4]?.body.expectedExecutionVersion, 3)
+  assert.doesNotMatch(ui.text(), /已写入并生效|重试剩余写入/)
+  assert.deepEqual(ui.client.getQueryData(queryKeys.decisions), [])
+  assert.doesNotMatch(ui.text(), /\p{Extended_Pictographic}/u)
+  current = partialProfile
+  await act(() => applySseEvent(ui.client, api, {
+    seq: EventSeq.make(8), type: 'decision.execution_updated', entityId: profileDecision.id,
+    version: partialProfile.execution!.executionVersion, summary: { kind: profileDecision.kind }, createdAt: fixtureTime,
+  }))
+  assert.match(ui.text(), /部分保留 · 人工结案/)
+  assert.deepEqual(ui.client.getQueryData(queryKeys.decisions), [])
+})
+
+test('profile card can reject an unexecuted draft and reuse the same request ID after a lost response', async (t) => {
+  const ui = await mount(t)
+  let loseResponse = true
+  const answer = t.mock.fn(async (_input: Parameters<Parameters<typeof DecisionCard>[0]['onAnswer']>[0]) => {
+    if (loseResponse) {
+      loseResponse = false
+      throw new Error('Lost rejection response')
+    }
+  })
+  await ui.render(createElement(DecisionCard, { decision: profileDecision, onAnswer: answer }))
+  await act(async () => { ui.button('暂不保存').click() })
+  await ui.until(() => assert.match(ui.text(), /Lost rejection response/))
+  await act(async () => { ui.button('暂不保存').click() })
+  assert.deepEqual(answer.mock.calls.map(({ arguments: [input] }) => input.status), ['rejected', 'rejected'])
+  assert.ok(answer.mock.calls[0]?.arguments[0].clientRequestId)
+  assert.equal(answer.mock.calls[0]?.arguments[0].clientRequestId, answer.mock.calls[1]?.arguments[0].clientRequestId)
+  await ui.render(createElement(DecisionCard, { decision: partialProfile, onAnswer: answer }))
+  assert.doesNotMatch(ui.text(), /暂不保存/)
+})
+
+test('orchestration card separates runtime consent, refresh, unverified CLI login and skill approval', async (t) => {
+  const ui = await mount(t)
+  const decision: Decision = {
+    ...profileDecision, id: DecisionId.make('fixture-orchestration'), kind: 'orchestration_setup',
+    proposal: {
+      cardMessageId: 'fixture-profile-card', sourceMessageId: 'fixture-source', content: 'Keep the worktree separate.',
+      enableHerdr: true, baseline: { orchestration: 'missing', skills: 'missing', skillEnabled: false },
+      herdrState: 'absent', codingClis: [{ id: 'codex', name: 'Codex', installed: true, authStatus: 'unknown' }],
+    },
+  }
+  const requests: Array<{ path: string; body?: unknown }> = []
+  let state: HerdrStatusSnapshot['state'] = 'absent'
+  const api = createApiClient({
+    getToken: () => 'fixture',
+    async fetchImpl(url, init) {
+      requests.push({ path: String(url), ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) })
+      const status: HerdrStatusSnapshot = {
+        state, binaryPath: null, version: null, detail: '', installUrl: 'https://example.test',
+        managedInstallPath: '/fixture/bin/herdr', skillEnabled: false, integrationWarnings: [], checkedAt: fixtureTime,
+        detectedCodingClis: [{
+          id: 'codex', name: 'Codex', command: 'codex', authState: 'unknown', status: 'ready', path: '/fixture/bin/codex',
+          version: null, detail: '', installUrl: null,
+        }],
+      }
+      return Response.json(status)
+    },
+  })
+  const answer = t.mock.fn(async (_input: Parameters<Parameters<typeof DecisionCard>[0]['onAnswer']>[0]) => {})
+  function Fixture() {
+    const herdr = useProposalHerdrRuntime(api, true)
+    return createElement(DecisionCard, { decision, onAnswer: answer, proposalActions: { herdr } })
+  }
+  const assertRulesOnly = () => {
+    assert.equal(ui.button('保存规则并启用技能').disabled, true)
+    assert.equal(ui.button('仅保存编排规则').disabled, false)
+    assert.match(ui.text(), /Herdr 运行时未就绪时仅可保存编排规则/)
+  }
+  await ui.render(createElement(Fixture))
+  await ui.until(() => assert.equal(ui.get<HTMLDetailsElement>('details').open, false))
+  assert.match(ui.text(), /Herdr 运行时：未安装.*Herdr 派工技能：未开启.*已安装 · 登录未验证/)
+  assert.match(ui.text(), /暂不保存不会自动停止已启动的 Herdr 进程/)
+  assertRulesOnly()
+  assert.equal(requests.some(({ path }) => path.endsWith('/ensure')), false)
+  const consent = ui.get<HTMLDetailsElement>('details')
+  await act(() => { consent.open = true })
+  await act(async () => { ui.button('确认安装并启动托管 Herdr', consent).click() })
+  await ui.until(() => assert.deepEqual(requests.find(({ path }) => path.endsWith('/ensure'))?.body, { installManaged: true }))
+  const refreshTo = async (next: HerdrStatusSnapshot['state'], label: string) => {
+    await ui.until(() => assert.equal(ui.button('刷新').disabled, false))
+    state = next
+    await act(async () => { ui.button('刷新').click() })
+    await ui.until(() => assert.ok(ui.text().includes(`Herdr 运行时：${label}`)))
+  }
+  await refreshTo('stopped', '未启动')
+  assertRulesOnly()
+  await refreshTo('incompatible', '版本不兼容')
+  assertRulesOnly()
+  await act(async () => { ui.button('保存规则并启用技能').click() })
+  assert.equal(answer.mock.callCount(), 0)
+  await act(async () => { ui.button('仅保存编排规则').click() })
+  await refreshTo('ready', '已就绪')
+  assert.equal(requests.filter(({ path }) => path.endsWith('?refresh=1')).length, 3)
+  assert.equal(ui.button('保存规则并启用技能').disabled, false)
+  assert.doesNotMatch(ui.text(), /运行时未就绪/)
+  await act(async () => { ui.button('保存规则并启用技能').click() })
+  assert.deepEqual(answer.mock.calls.map(({ arguments: [input] }) => input.answer), [{ enableHerdr: false }, { enableHerdr: true }])
+  assert.notEqual(answer.mock.calls[0]?.arguments[0].clientRequestId, answer.mock.calls[1]?.arguments[0].clientRequestId)
+  await ui.render(createElement(DecisionCard, {
+    decision: { ...decision, execution: partialProfile.execution }, onAnswer: answer,
+    proposalActions: { onRetry: t.mock.fn(async () => {}) },
+  }))
+  assert.match(ui.text(), /部分写入未完成.*重试剩余写入/)
+  assert.doesNotMatch(ui.text(), /暂不保存|仅保存编排规则保存规则并启用技能/)
+  await ui.render(createElement(DecisionCard, {
+    decision: { ...decision, status: 'approved', answer: manualProfile.answer, execution: manualProfile.execution }, onAnswer: answer,
+  }))
+  assert.match(ui.text(), /部分保留 · 人工结案/)
+  assert.doesNotMatch(ui.text(), /已写入并生效/)
+})
+
+test('ready consent never infers on mount and yields to draft, attachments, a quote, and IME', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const session = createComposerSession()
+  session.actor.start()
+  t.after(() => session.dispose())
+  const action = t.mock.fn()
+  const onboarding = {
+    ...emptyOnboarding(1),
+    summary: {
+      status: 'pending', stateVersion: 1, claimId: null, messageId: null, messageSeq: null, error: null,
+      mainTurnCount: 0, declinedCapabilities: [],
+      railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+      preview: greetingPreview,
+    },
+  } as const
+  await ui.render(createElement(MainTimeline, {
+    ...emptyMain, effectiveBrainModel: { ...unconfigured, modelReady: true }, composerSession: session,
+    onboarding, onOnboardingAction: action,
+  }))
+  const ready = () => Boolean(ui.window.document.querySelector('[data-testid=ready-to-wake-card]'))
+  assert.equal(ready(), true)
+  const input = ui.get('textarea')
+  await act(() => input.dispatchEvent(new ui.window.CompositionEvent('compositionstart', { bubbles: true })))
+  assert.equal(ready(), false)
+  await act(() => input.dispatchEvent(new ui.window.CompositionEvent('compositionend', { bubbles: true })))
+  assert.equal(ready(), true)
+  const attachment = { file: new File(['fixture'], 'fixture.png', { type: 'image/png' }), name: 'fixture.png', path: '/fixture/image.png' }
+  await act(() => session.actor.send({ type: 'UPLOAD_SUCCEEDED', attachment }))
+  assert.equal(ready(), false)
+  await act(() => session.actor.send({ type: 'RESET' }))
+  await act(() => session.actor.send({
+    type: 'CHANGE_QUOTE', quote: { kind: 'quote', messageId: MessageId.make('fixture'), role: 'assistant', excerpt: 'quoted' },
+  }))
+  assert.equal(ready(), false)
+  await act(() => session.actor.send({ type: 'CHANGE_QUOTE', quote: null }))
+  await act(() => session.actor.send({ type: 'CHANGE_DRAFT', value: 'draft' }))
+  assert.equal(ready(), false)
+  assert.equal(action.mock.callCount(), 0)
+  assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, 'draft')
+  await act(() => session.actor.send({ type: 'CHANGE_DRAFT', value: '' }))
+  await act(() => ui.button('唤醒大喵打个招呼').click())
+  assert.equal(action.mock.callCount(), 1)
+  assert.deepEqual(action.mock.calls[0]?.arguments, ['start', onboarding])
+})
+
+const generating: OnboardingUpdatedSummary = {
+  status: 'icebreaker_generating', stateVersion: 3, claimId: MessageId.make('fixture-claim'),
+  messageId: null, messageSeq: null, error: null, mainTurnCount: 0, declinedCapabilities: [],
+  railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+}
+const greetingBootstrap = (onboarding: Bootstrap['onboarding']): Bootstrap => ({
+  messages: [], nextBefore: null, cursorSeq: EventSeq.make(7),
+  lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 }, brief: [], pendingDecisions: [], enabledMiniApps: [],
+  ...(onboarding && { onboarding }),
+})
+const greetingStatus = (summary: OnboardingUpdatedSummary): OnboardingStatus => ({
+  ...summary, preview: greetingPreview, capabilitySuggestionsEnabled: true, attempt: 1, startedAt: null,
+  requestDispatchedAt: null, deadlineAt: null, sentAt: null,
+  piSyncedAt: null, firstModelReadyAt: fixtureTime, completedAt: null, updatedAt: fixtureTime,
+})
+const onboardingEvent = (summary: OnboardingUpdatedSummary) => ({
+  seq: EventSeq.make(8), type: 'onboarding.updated', entityId: 'onboarding',
+  version: summary.stateVersion, summary, createdAt: fixtureTime,
+})
+
+test('onboarding status initializes the capability flag without a bootstrap', async (t) => {
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+    assert.equal(url, '/v1/onboarding/status')
+    return Response.json(greetingStatus(generating))
+  } })
+  await refreshOnboardingPreview(client, api, 0)
+  assert.equal(client.getQueryData<ReturnType<typeof emptyOnboarding>>(queryKeys.onboarding)?.summary?.capabilitySuggestionsEnabled, true)
+})
+
+for (const outcome of ['interrupted', 'pending', 'target_changed'] as const) {
+  test(`SSE ${outcome} refreshes consent and enables the matching greeting action`, async (t) => {
+    const ui = await mount(t)
+    const { MainTimeline } = await import('../src/components/MainTimeline.js')
+    const oldPreview = { ...greetingPreview, authorizedTarget: { ...greetingPreview.authorizedTarget!,
+      modelConfigRevision: 'old-revision', disclosedPayload: { ...greetingPreview.authorizedTarget!.disclosedPayload, modelLabel: '旧模型' },
+    } }
+    const failed = outcome !== 'pending'
+    const summary: OnboardingUpdatedSummary = {
+      ...generating, status: failed ? 'icebreaker_failed' : 'pending', stateVersion: 4,
+      error: outcome === 'pending' ? null : { code: outcome, message: 'fixture failure' },
+    }
+    const snapshot = outcome === 'target_changed'
+      ? { ...summary, stateVersion: 3, error: { code: 'interrupted' as const, message: 'old failure' }, preview: oldPreview }
+      : generating
+    applyBootstrapSnapshot(ui.client, greetingBootstrap(snapshot))
+    const requests: string[] = []
+    const response = Promise.withResolvers<Response>()
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+      requests.push(`${init?.method ?? 'GET'} ${url}`)
+      return response.promise
+    } })
+    const action = t.mock.fn()
+    function Timeline() {
+      const onboarding = useOnboarding()
+      return createElement(MainTimeline, { ...emptyMain, effectiveBrainModel: { ...unconfigured, modelReady: true },
+        onboarding, onOnboardingAction: action })
+    }
+    await ui.render(createElement(Timeline))
+    if (outcome !== 'target_changed') assert.match(ui.text(), /正在生成初次问候/)
+    let applying!: Promise<void>
+    await act(() => { applying = applySseEvent(ui.client, api, onboardingEvent(summary)) })
+    const selector = failed ? '[data-testid=icebreaker-recovery-card]' : '[data-testid=ready-to-wake-card]'
+    const transitionText = outcome === 'target_changed' ? /fixture failure/ : failed ? /问候没有完成/ : /大脑已连接，等你唤醒/
+    await ui.until(() => assert.match(ui.get(selector).textContent ?? '', transitionText))
+    const card = ui.get(selector)
+    assert.equal(card.querySelector('summary'), null)
+    const label = failed ? '重试问候' : '唤醒大喵打个招呼'
+    if (failed) assert.equal(ui.button(label, card).disabled, true)
+    else assert.ok(!card.textContent?.includes(label))
+    assert.deepEqual(requests, ['GET /v1/onboarding/status'])
+    await act(async () => { response.resolve(Response.json(greetingStatus(summary))); await applying })
+    await ui.until(() => assert.match(card.textContent ?? '', /查看外发摘要.*当前已连接模型/))
+    const primary = ui.button(label, card)
+    assert.equal(primary.disabled, false)
+    await act(() => primary.click())
+    assert.equal(action.mock.calls[0]?.arguments[0], failed ? 'retry' : 'start')
+  })
+}
+
+test('a delayed onboarding preview cannot overwrite a different workspace or a newer SSE state', async (t) => {
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const pending: OnboardingUpdatedSummary = { ...generating, status: 'pending', stateVersion: 4 }
+  for (const switchWorkspace of [true, false]) {
+    applyBootstrapSnapshot(client, greetingBootstrap({ ...generating, capabilitySuggestionsEnabled: true }))
+    const started = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<Response>()
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+      assert.equal(url, '/v1/onboarding/status')
+      started.resolve()
+      return response.promise
+    } })
+    const refreshing = applySseEvent(client, api, onboardingEvent(pending))
+    await started.promise
+    // A new workspace starts at a lower version, so a version check alone cannot reject the response.
+    if (switchWorkspace) applyBootstrapSnapshot(client, greetingBootstrap({ ...generating, stateVersion: 1 }))
+    else await applySseEvent(client, api, onboardingEvent({ ...generating, stateVersion: 5 }))
+    const current = client.getQueryData(queryKeys.onboarding)
+    response.resolve(Response.json(greetingStatus(pending)))
+    await refreshing
+    assert.equal(client.getQueryData(queryKeys.onboarding), current)
+  }
+})
+
+test('main timeline receipt buttons open the corresponding sidebar destination', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const message: Message = {
+    id: MessageId.make('fixture-origin'), seq: EventSeq.make(4), version: 1, threadId: null,
+    content: 'fixture action', role: 'user', refs: [], createdAt: fixtureTime,
+  }
+  const kinds = ['todo_created', 'focus_set', 'schedule_created'] as const
+  const receipts: ActionReceiptView[] = kinds.map((actionKind, index) => ({
+    actionKind, id: actionKind, title: actionKind, entityId: `entity-${index}`, originMessageId: message.id, threadId: null,
+    nextFireAt: index === 2 ? fixtureTime : null, seq: EventSeq.make(5 + index), createdAt: fixtureTime,
+  }))
+  const view = t.mock.fn<NonNullable<MainTimelineProps['onViewActionReceipt']>>()
+  await ui.render(createElement(MainTimeline, { ...emptyMain, messages: [message], actionReceipts: receipts, onViewActionReceipt: view }))
+  const bar = ui.get('[data-testid=action-receipt-bar]')
+  for (const actionKind of kinds) await act(() => ui.get(`[aria-label="查看${actionKind}"]`, bar).click())
+  assert.deepEqual(view.mock.calls.map(({ arguments: args }) => args[0]), ['focus', 'focus', 'schedules'])
+})
+
+test('wakeup first run prioritizes probed loopbacks, opens the three-field relay inline, and saves without inferring', async (t) => {
+  const ui = await mount(t)
+  const { WakeupStageCard } = await import('../src/components/WakeupStageCard.js')
+  const calls: string[] = []
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    calls.push(`${init?.method} ${url}`)
+    if (url === providerPath) return Response.json(catalog([provider('anthropic'), provider('openai'), provider('github-copilot')]))
+    if (url === sessionsPath) return Response.json([])
+    if (url === '/v1/system/local-runtimes/probe') return Response.json({
+      ...noProbe, candidates: [{ runtime: 'ollama', baseUrl: 'http://[::1]:11434/v1',
+        api: 'openai-completions', authMode: 'none', models: [{ id: 'fixture-local' }] }],
+    })
+    if (url === relayPath) {
+      assert.deepEqual(JSON.parse(String(init?.body)), {
+        baseUrl: 'http://[::1]:11434/v1', credential: { mode: 'env_var', envVarName: 'EXAMPLE_KEY' },
+        modelId: 'fixture-local', baseModelRef: null, explicitApi: 'openai-completions', selectAsActiveBrain: true,
+      })
+      return Response.json({ ...brain, providerId: 'relay-fixture-local', modelId: 'fixture-local', provider: provider('relay-fixture-local') }, { status: 201 })
+    }
+    assert.fail(String(url))
+  } })
+  function Stage() {
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(WakeupStageCard, { runtime, model: unconfigured, onSettings() {} })
+  }
+  await ui.render(createElement(Stage))
+  await ui.until(() => assert.match(ui.text(), /\[::1\]:11434.*Claude.*OpenAI.*GitHub Copilot.*接入中转站/))
+  assert.equal(ui.get('[data-testid=wakeup-stage-card]').dataset.mode, 'connect')
+  assert.equal(ui.window.document.querySelector('[role=dialog]'), null)
+  await act(() => ui.button('接入中转站').click())
+  const form = ui.get<HTMLFormElement>('form')
+  assert.equal(ui.get<HTMLDetailsElement>('details', form).open, false)
+  assert.deepEqual([...form.querySelectorAll('input:not([type=radio]):not(details input)')].map((el) =>
+    el.closest('label')?.textContent?.trim() ?? el.getAttribute('aria-label')), ['Base URL', '输入专用 API Key', '模型 ID'])
+  assert.match(form.textContent!, /连接并测试/)
+  assert.match(form.textContent!, /可能产生微量模型计费/)
+  await act(() => ui.get<HTMLInputElement>('input[type=radio]:not(:checked)', form).click())
+  await act(() => {
+    ui.input(ui.get<HTMLInputElement>('input[placeholder^=https]', form), 'http://[::1]:11434/v1')
+    ui.input(ui.get<HTMLInputElement>('input[aria-label="输入环境变量名"]', form), 'EXAMPLE_KEY')
+    ui.input(ui.get<HTMLInputElement>('label input[maxlength="200"]', form), 'fixture-local')
+  })
+  await act(() => ui.button('仅保存配置', form).click())
+  await ui.until(() => assert.match(ui.text(), /配置已保存/))
+  assert.equal(calls.filter((call) => call.endsWith(relayPath)).length, 1)
+  assert.equal(calls.some((call) => call.endsWith('/test')), false)
+  assert.doesNotMatch(ui.text(), /唤醒打招呼/)
+})
+
+test('wakeup with discovered credentials selects a model and reports the real test result', async (t) => {
+  const ui = await mount(t)
+  const { WakeupStageCard } = await import('../src/components/WakeupStageCard.js')
+  const writes: { path: string; body: unknown }[] = []
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    if (url === providerPath) return Response.json(catalog([provider('openai', { authStatus: credential('environment') })]))
+    if (url === sessionsPath) return Response.json([])
+    if (url === `${providerPath}/openai/models`) return Response.json({ providerId: 'openai', models })
+    const target = { provider: 'openai', modelId: 'fixture-two' }
+    writes.push({ path: String(url), body: JSON.parse(String(init?.body)) })
+    if (url === brainPath) return Response.json({ ...brain, effectiveBrainModel: { ...unconfigured, ...target, source: 'configured', modelReady: true } })
+    if (url === `${brainPath}/test`) return Response.json({
+      ...target, checkedAt: fixtureTime, latencyMs: 17, ok: false, errorCode: 'rate_limited', errorMessage: '测试配额不足', replyPreview: null,
+    })
+    assert.fail(String(url))
+  } })
+  function Stage() {
+    return createElement(WakeupStageCard, {
+      runtime: useProviderAuthRuntime(api, true), model: { ...unconfigured, hasAnyConfiguredProvider: true }, onSettings() {},
+    })
+  }
+  await ui.render(createElement(Stage))
+  await ui.until(() => assert.equal(ui.get('[data-testid=wakeup-stage-card]').dataset.mode, 'choose_model'))
+  const selector = () => [...ui.get('[data-testid=provider-model-picker]').querySelectorAll('select')].at(-1)!
+  await ui.until(() => assert.equal(selector().options.length, 2))
+  assert.match(ui.text(), /环境变量.*仅保存模型.*保存并测试连通性/)
+  assert.deepEqual(writes, [])
+  await act(() => ui.input(selector(), 'fixture-two'))
+  await act(() => ui.button('保存并测试连通性').click())
+  await ui.until(() => assert.match(ui.text(), /连通性测试失败 · rate_limited：测试配额不足 · 17 ms/))
+  assert.deepEqual(writes, [brainPath, `${brainPath}/test`].map((path) => ({ path, body: { provider: 'openai', modelId: 'fixture-two' } })))
+})
+
+test('OAuth refresh recovery ignores a late poll, displays device actions independently, polls to terminal and refreshes', { timeout: 12_000 }, async (t) => {
+  const ui = await mount(t)
+  const { WakeupStageCard } = await import('../src/components/WakeupStageCard.js')
+  const open = t.mock.method(ui.window, 'open', () => null)
+  const clipboard = t.mock.fn(async (_text: string) => {})
+  t.mock.getter(globalThis, 'navigator', () => ({ clipboard: { writeText: clipboard } }))
+  const now = new Date()
+  const device = {
+    type: 'device_code', userCode: 'TEST-CODE', verificationUri: 'https://auth.example.invalid/device',
+    expiresInSeconds: 30, intervalSeconds: 5, copyCodeOnConfirm: true, openBrowserOnConfirm: true, at: now.toISOString(),
+  } as const
+  const active = authSnapshot({ notices: [device], expiresAt: new Date(now.valueOf() + 60_000).toISOString() })
+  const stale = Promise.withResolvers<Response>()
+  const refreshedCatalog = Promise.withResolvers<Response>()
+  let sessionReads = 0
+  let catalogReads = 0
+  let brainReads = 0
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    if (url === sessionsPath) return Response.json([active])
+    if (url === `${sessionsPath}/${sessionId}/respond`) {
+      assert.deepEqual(JSON.parse(String(init?.body)), { promptId: 'fixture-text', value: '' })
+      return Response.json({ ...active, revision: 3, status: 'verifying', activePrompt: null })
+    }
+    if (url === `${sessionsPath}/${sessionId}` && ++sessionReads === 1) return stale.promise
+    if (url === `${sessionsPath}/${sessionId}`) return Response.json({
+      ...active, revision: 4, status: 'synced_with_warning', finishedAt: fixtureTime, activePrompt: null, notices: [],
+      warning: '凭据已保存，但未能同步模型设置，请重新同步。',
+    })
+    if (url === providerPath) {
+      return ++catalogReads === 1 ? Response.json(catalog([provider('github-copilot')])) : refreshedCatalog.promise
+    }
+    if (url === `${providerPath}/github-copilot/models`) return Response.json({ providerId: 'github-copilot', models })
+    if (url === brainPath) { brainReads++; return Response.json({ ...brain, models: [] }) }
+    if (url === '/v1/system/local-runtimes/probe') return Response.json(noProbe)
+    assert.fail(String(url))
+  } })
+  function Stage() {
+    useBrainModelSettings(api, true)
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(WakeupStageCard, { runtime, model: unconfigured, onSettings() {} })
+  }
+  await ui.render(createElement(Stage))
+  await ui.until(() => {
+    assert.match(ui.text(), /TEST-CODE/)
+    assert.match(ui.text(), /设备码有效剩余 0:[23]\d/)
+    assert.equal(sessionReads, 1)
+  })
+  const progress = ui.get<HTMLProgressElement>('progress[aria-label="设备码剩余有效期"]')
+  assert.equal(progress.max, 30)
+  await ui.until(() => assert.ok(progress.value > 0 && progress.value < progress.max))
+  await act(() => ui.button('复制设备码').click())
+  await act(() => ui.button('打开授权页').click())
+  assert.equal(open.mock.callCount(), 1)
+  assert.deepEqual(clipboard.mock.calls[0]?.arguments, ['TEST-CODE'])
+  assert.match(ui.text(), /设备码已复制.*弹窗未打开/)
+  assert.equal(ui.get<HTMLAnchorElement>('a[href^="https://auth.example.invalid"]').rel, 'noreferrer')
+  const replace = t.mock.fn()
+  const child = { opener: {}, location: { replace } }
+  open.mock.mockImplementation(() => child as unknown as Window)
+  clipboard.mock.mockImplementation(async () => { throw new Error('Permission denied') })
+  await act(() => ui.button('打开授权页').click())
+  await act(() => ui.button('复制设备码').click())
+  assert.equal(child.opener, null)
+  assert.deepEqual(replace.mock.calls[0]?.arguments, [device.verificationUri])
+  assert.match(ui.text(), /剪贴板不可用.*已打开授权页/)
+  await act(() => ui.get<HTMLFormElement>('[data-testid=provider-auth-interaction] form')
+    .dispatchEvent(new ui.window.Event('submit', { bubbles: true, cancelable: true })))
+  await ui.until(() => assert.match(ui.text(), /正在确认授权状态/))
+  await act(() => stale.resolve(Response.json({ ...active, revision: 2 })))
+  assert.doesNotMatch(ui.text(), /可留空的 OAuth 输入/)
+  await ui.until(() => {
+    assert.match(ui.text(), /凭据已保存，但未能同步模型设置/)
+    assert.match(ui.text(), /正在检查已发现的凭据/)
+    assert.equal(catalogReads, 2)
+    assert.equal(brainReads, 2)
+  })
+  assert.equal(sessionReads, 2)
+  assert.doesNotMatch(ui.text(), /TEST-CODE|取消会话/)
+  assert.doesNotMatch(ui.text(), /没有可选模型/)
+  await act(() => refreshedCatalog.resolve(Response.json(catalog([
+    provider('github-copilot', { authStatus: credential('stored') }),
+  ]))))
+  await ui.until(() => assert.match(ui.text(), /fixture-one/))
+  await act(() => delay(2_100))
+  assert.equal(sessionReads, 2)
+})
+
+test('authorization links accept only HTTP(S), and unsafe prompt input explains why it cannot submit', async (t) => {
+  const ui = await mount(t)
+  const { ProviderAuthInteraction } = await import('../src/components/ProviderAuthInteraction.js')
+  const onRespond = t.mock.fn()
+  const open = t.mock.method(ui.window, 'open', () => null)
+  const valid = 'https://auth.example.invalid/link'
+  const blocked = 'data:text/plain,fixture'
+  const active = authSnapshot({ notices: [
+    { type: 'auth_url', url: blocked, at: fixtureTime, instructions: null },
+    { type: 'info', at: fixtureTime, message: '授权帮助', links: [
+      { url: blocked, label: '不可打开' }, { url: valid, label: '查看说明' }, { url: '/relative', label: '相对地址' },
+    ] },
+  ] })
+  await ui.render(createElement(ProviderAuthInteraction, { session: active, busy: false, onRespond, onCancel() {} }))
+  assert.deepEqual([...ui.window.document.querySelectorAll('a')].map(({ href }) => href), [valid])
+  assert.doesNotMatch(ui.text(), /打开授权页/)
+  assert.equal(open.mock.callCount(), 0)
+  const input = ui.get<HTMLInputElement>('form input')
+  await act(() => ui.input(input, '  !fixture'))
+  assert.equal(input.getAttribute('aria-invalid'), 'true')
+  assert.match(ui.get('[role=alert]').textContent ?? '', /不能以 ! 开头/)
+  assert.equal(ui.button('继续').disabled, true)
+  await act(() => ui.input(input, 'fixture\tvalue'))
+  assert.match(ui.get('[role=alert]').textContent ?? '', /不能包含控制字符/)
+  assert.equal(ui.button('继续').disabled, true)
+  assert.equal(onRespond.mock.callCount(), 0)
+})
+
+test('model settings has no manual fallback, protects read-only entries, and confirms shared overwrite, cancel and logout', async (t) => {
+  const ui = await mount(t)
+  const { SettingsDialog } = await import('../src/components/SettingsDialog.js')
+  const calls: { method: string; url: string; body: unknown }[] = []
+  const shared = provider('openai', { authStatus: credential('stored', true) })
+  const readonly = provider('fixture-readonly', { origin: 'models_json', authStatus: credential('models_json_command', true) })
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    const method = init?.method ?? 'GET'
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    calls.push({ method, url: String(url), body })
+    if (url === providerPath || url === `${providerPath}?refresh=1`) return Response.json(catalog([shared, readonly]))
+    if (url === brainPath) return Response.json({ ...brain, models: [] })
+    if (url === sessionsPath && method === 'GET') return Response.json([])
+    if (url === sessionsPath && method === 'POST') return Response.json(authSnapshot({
+      providerId: 'openai', method: 'api_key', activePrompt: { type: 'secret', promptId: 'key', message: '输入 API Key' },
+    }))
+    if (url === `${sessionsPath}/${sessionId}`) return Response.json(authSnapshot({ providerId: 'openai', method: 'api_key' }))
+    if (url === `${sessionsPath}/${sessionId}/cancel`) return Response.json(authSnapshot({
+      providerId: 'openai', method: 'api_key', revision: 2, status: 'cancelled', finishedAt: fixtureTime,
+      warning: '取消前凭据可能已保存，请检查共享配置。',
+    }))
+    if (url === `${providerPath}/openai/auth?confirmShared=1`) return Response.json(brain)
+    assert.fail(String(url))
+  } })
+  function Settings() {
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(SettingsDialog, {
+      api, open: true, activeTab: 'model', providerRuntime: runtime, hasToken: true, connectionState: 'streaming',
+      cursorSeq: null, effectiveBrainModel: unconfigured, notifications: createConversationNotifications(() => {}),
+      onOpenChange() {}, onSelectTab() {}, onUpdateToken() {}, onClearToken() {}, onForceResync() {},
+      onOpenThread() {}, async onReopenThread() {},
+    })
+  }
+  await ui.render(createElement(Settings))
+  await ui.until(() => assert.match(ui.text(), /fixture-readonly/))
+  assert.equal(ui.get('[data-testid=brain-provider-select]').tagName, 'SELECT')
+  assert.equal(ui.get('[data-testid=brain-model-select]').tagName, 'SELECT')
+  assert.equal(ui.get<HTMLButtonElement>('[data-testid=save-brain-model-button]').disabled, true)
+  const readonlyRow = [...ui.window.document.querySelectorAll('li')].find((el) => el.textContent?.includes('fixture-readonly'))!
+  assert.match(readonlyRow.textContent!, /只读配置/)
+  assert.doesNotMatch(readonlyRow.textContent!, /编辑|删除|登出/)
+  await act(() => ui.input(ui.get<HTMLInputElement>('input[type=search]'), 'fixture-readonly'))
+  assert.equal(ui.window.document.querySelectorAll('[aria-label=提供方列表] li').length, 1)
+  await act(() => ui.input(ui.get<HTMLInputElement>('input[type=search]'), 'openai'))
+  await act(() => ui.button('API Key').click())
+  assert.match(ui.text(), /替换凭据.*~\/.pi\/agent\/auth.json/)
+  assert.equal(calls.some(({ method }) => method === 'POST'), false)
+  await act(() => ui.button('确认替换共享凭据').click())
+  await ui.until(() => assert.equal(ui.get<HTMLInputElement>('[data-testid=provider-auth-interaction] input').type, 'password'))
+  assert.deepEqual(calls.find(({ method }) => method === 'POST')?.body,
+    { providerId: 'openai', method: 'api_key', confirmOverwrite: true })
+  await act(() => ui.button('取消会话').click())
+  await ui.until(() => assert.match(ui.text(), /取消前凭据可能已保存/))
+  await act(() => ui.button('返回提供方').click())
+  await act(() => ui.button('登出').click())
+  assert.equal(calls.some(({ method }) => method === 'DELETE'), false)
+  await act(() => ui.button('确认登出').click())
+  await ui.until(() => assert.ok(calls.some(({ method, url }) => method === 'DELETE' && url.endsWith('?confirmShared=1'))))
+  await ui.until(() => assert.equal(ui.button('刷新').disabled, false))
+  await act(() => ui.button('刷新').click())
+  await ui.until(() => assert.ok(calls.some(({ url }) => url === `${providerPath}?refresh=1`)))
+})
+
+test('custom endpoints can be saved from a direct local probe and removed only after confirmation', async (t) => {
+  const ui = await mount(t)
+  const { ProviderAuthPanel } = await import('../src/components/ProviderAuthPanel.js')
+  const localPath = '/v1/system/custom-providers/local-ollama-ipv6'
+  const writes: string[] = []
+  let entry: ReturnType<typeof provider> | null = null
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    if (url === providerPath) return Response.json(catalog(entry ? [entry] : []))
+    if (url === sessionsPath) return Response.json([])
+    if (url === '/v1/system/local-runtimes/probe') return Response.json({
+      ...noProbe, candidates: [{ runtime: 'ollama', baseUrl: 'http://[::1]:11434/v1', api: 'openai-completions',
+        authMode: 'none', models: [{ id: 'fixture-local' }] }],
+    })
+    if (url === localPath && init?.method === 'PUT') {
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        providerId: 'local-ollama-ipv6', name: 'Ollama 本机', baseUrl: 'http://[::1]:11434/v1',
+        api: 'openai-completions', models: [{ id: 'fixture-local' }], authMode: 'none',
+      })
+      entry = provider('local-ollama-ipv6', { origin: 'models_json', editableCustom: true,
+        customAuthMode: 'none', supportsApiKeyLogin: false, authStatus: credential('models_json_key') })
+      writes.push('upsert')
+      return Response.json(entry)
+    }
+    if (url === brainPath && init?.method === 'PUT') {
+      writes.push('select')
+      assert.deepEqual(JSON.parse(String(init.body)), { provider: 'local-ollama-ipv6', modelId: 'fixture-local' })
+      return Response.json(brain)
+    }
+    if (url === localPath && init?.method === 'DELETE') {
+      entry = null
+      writes.push('delete')
+      return Response.json(brain)
+    }
+    if (url === `${providerPath}/local-ollama-ipv6/models`) return Response.json({ providerId: 'local-ollama-ipv6', models })
+    assert.fail(String(url))
+  } })
+  function Panel() {
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(ProviderAuthPanel, { runtime, wakeup: true, effectiveModel: unconfigured })
+  }
+  await ui.render(createElement(Panel))
+  await ui.until(() => assert.match(ui.text(), /使用本机模型/))
+  await act(() => ui.button('使用本机模型').click())
+  assert.equal(ui.get<HTMLInputElement>('input[placeholder^=https]').value, 'http://[::1]:11434/v1')
+  assert.match(ui.text(), /本地无鉴权/)
+  await act(() => ui.button('仅保存配置').click())
+  await ui.until(() => assert.match(ui.text(), /配置已保存/))
+  await act(() => ui.button('完成').click())
+  await ui.until(() => assert.match(ui.text(), /删除/))
+  await act(() => ui.button('删除').click())
+  assert.deepEqual(writes, ['upsert', 'select'])
+  await act(() => ui.button('确认删除').click())
+  await ui.until(() => assert.deepEqual(writes, ['upsert', 'select', 'delete']))
+})
+
+test('the ready-model add entry keeps discovery visible and tests relay and local endpoints without activating them', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const ready = { ...unconfigured, provider: 'openai', modelId: 'fixture-one', modelReady: true, hasAnyConfiguredProvider: true }
+  const calls: string[] = []
+  const localId = 'local-ollama-ipv6'
+  const relayId = 'relay-fixture-model'
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    if (url === providerPath) return Response.json(catalog([
+      provider('openai', { authStatus: credential('environment') }), provider('anthropic'), provider('github-copilot'),
+    ]))
+    if (url === sessionsPath) return Response.json([])
+    if (url === '/v1/system/local-runtimes/probe') return Response.json({
+      ...noProbe, candidates: [{ runtime: 'ollama', baseUrl: 'http://[::1]:11434/v1',
+        api: 'openai-completions', authMode: 'none', models: [{ id: 'fixture-local' }] }],
+    })
+    if (url === relayPath) {
+      calls.push('relay')
+      assert.equal(JSON.parse(String(init?.body)).selectAsActiveBrain, false)
+      return Response.json({
+        ...brain, effectiveBrainModel: ready, providerId: relayId, modelId: 'fixture-relay', provider: provider(relayId),
+      }, { status: 201 })
+    }
+    if (url === `/v1/system/custom-providers/${localId}` && init?.method === 'PUT') {
+      calls.push('custom')
+      return Response.json(provider(localId, { origin: 'models_json', editableCustom: true, customAuthMode: 'none' }))
+    }
+    if (url === brainPath && init?.method === 'PUT') calls.push('unexpected activation')
+    if (url === `${brainPath}/test`) {
+      const target = JSON.parse(String(init?.body))
+      calls.push(target.provider)
+      return Response.json({ ...target, checkedAt: fixtureTime, latencyMs: 5, ok: true,
+        replyPreview: 'OK', errorCode: null, errorMessage: null })
+    }
+    assert.fail(String(url))
+  } })
+  function Timeline() {
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(MainTimeline, { ...emptyMain, effectiveBrainModel: ready, providerRuntime: runtime, onOpenModelSettings() {} })
+  }
+  await ui.render(createElement(Timeline))
+  await act(() => ui.get('.damiao-model-chip').click())
+  await act(() => ui.button('新增提供方').click())
+  const dialog = ui.get('[role=dialog]')
+  await ui.until(() => assert.match(dialog.textContent ?? '', /\[::1\]:11434.*Claude.*OpenAI.*GitHub Copilot.*接入中转站/))
+  assert.equal(dialog.querySelector('[data-testid=provider-model-picker]'), null)
+  await act(() => ui.button('接入中转站', dialog).click())
+  const form = ui.get<HTMLFormElement>('form', dialog)
+  assert.equal(ui.get<HTMLInputElement>('input[type=checkbox]', form).checked, false)
+  await act(() => {
+    ui.input(ui.get<HTMLInputElement>('input[placeholder^=https]', form), 'https://relay.example.invalid/v1')
+    ui.input(ui.get<HTMLInputElement>('input[type=password]', form), 'fixture-key')
+    ui.input(ui.get<HTMLInputElement>('input[maxlength="200"]', form), 'fixture-relay')
+  })
+  await act(() => ui.button('保存并测试', form).click())
+  await ui.until(() => assert.match(dialog.textContent ?? '', /连通性测试通过/))
+  assert.ok(ui.button('测试连通性', form))
+  await act(() => ui.button('完成', form).click())
+  await act(() => ui.button('使用本机模型', dialog).click())
+  const custom = ui.get<HTMLFormElement>('form', dialog)
+  assert.equal(ui.get<HTMLInputElement>('input[type=checkbox]', custom).checked, false)
+  await act(() => ui.button('保存并测试', custom).click())
+  await ui.until(() => assert.deepEqual(calls, ['relay', relayId, 'custom', localId]))
+  assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one')
+})
+
+test('composer protects draft, image and quote until readiness, and recovery actions remain explicit', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const copy = t.mock.fn(async (_text: string) => {})
+  t.mock.getter(globalThis, 'navigator', () => ({ clipboard: { writeText: copy } }))
+  const session = createComposerSession()
+  t.after(() => session.dispose())
+  session.actor.start()
+  const quote = { kind: 'quote', messageId: MessageId.make('fixture-quote'), role: 'assistant', excerpt: '原文摘录' } as const
+  const attachment = { file: new File(['fixture'], 'fixture.png', { type: 'image/png' }), name: 'fixture.png', path: '/fixture/image.png' }
+  session.actor.send({ type: 'CHANGE_DRAFT', value: '请查看这张图' })
+  session.actor.send({ type: 'UPLOAD_SUCCEEDED', attachment })
+  session.actor.send({ type: 'CHANGE_QUOTE', quote })
+  const old: Message = {
+    id: MessageId.make('fixture-old-message'), role: 'user', threadId: null, content: '原失败问题',
+    refs: [quote], version: 1, seq: EventSeq.make(7), createdAt: fixtureTime,
+  }
+  const reason = '一段应完整保留的失败原因\n上游返回模型暂不可用'
+  const onSendMessage = t.mock.fn(async (_payload: unknown) => {})
+  const onOpenModelSettings = t.mock.fn()
+  function Timeline({ ready }: { ready: boolean | null }) {
+    const runtime = useProviderAuthRuntime(unusedApi, false)
+    return createElement(MainTimeline, {
+      ...emptyMain, messages: [old], brainFailures: { [old.id]: reason }, providerRuntime: runtime,
+      isLoading: ready === null,
+      effectiveBrainModel: ready === null ? null : ready
+        ? { ...unconfigured, modelReady: true, provider: 'openai', modelId: 'org/fixture-one' } : unconfigured,
+      composerSession: session, onSendMessage, onOpenModelSettings,
+    })
+  }
+  await ui.render(createElement(Timeline, { ready: null }))
+  assert.equal(ui.get<HTMLButtonElement>('[aria-label="发送消息"]').disabled, true)
+  await act(() => ui.get('textarea').dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  assert.equal(onSendMessage.mock.callCount(), 0)
+  assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, '请查看这张图')
+  assert.match(ui.get('[aria-label="待发送图片"]').textContent ?? '', /fixture.png/)
+  await ui.render(createElement(Timeline, { ready: false }))
+  assert.match(ui.text(), /草稿、图片和引用会留在原处/)
+  assert.match(ui.text(), /未连接模型/)
+  await act(() => ui.get('[aria-label="发送消息"]').click())
+  await act(() => ui.get('textarea').dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  assert.match(ui.text(), /先连接模型再发送。草稿和附件已保留/)
+  assert.equal(onSendMessage.mock.callCount(), 0)
+  assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, '请查看这张图')
+  assert.match(ui.get('[aria-label="待发送图片"]').textContent ?? '', /fixture.png/)
+  assert.match(ui.get('[data-testid=composer-quote]').textContent ?? '', /原文摘录/)
+  await act(() => ui.button('去配置模型', ui.get('[data-testid=main-composer]')).click())
+  assert.equal(ui.window.document.activeElement, ui.get('[data-testid=wakeup-stage-card] [tabindex="-1"]'))
+  assert.equal(ui.window.document.querySelector('[data-testid=wakeup-stage-card] [hidden]'), null)
+
+  const recovery = ui.get(`[data-testid=message-brain-failure-${old.id}]`)
+  await act(() => ui.get('summary', recovery).click())
+  assert.equal(ui.get<HTMLDetailsElement>('details', recovery).open, true)
+  assert.equal(ui.get('pre', recovery).textContent, reason)
+  await act(async () => { ui.button('复制原因', recovery).click() })
+  assert.deepEqual(copy.mock.calls[0]?.arguments, [reason])
+  assert.equal(ui.button('重试本条消息', recovery).disabled, true)
+  await ui.render(createElement(Timeline, { ready: true }))
+  assert.match(ui.text(), /fixture-one/)
+  await act(() => ui.button('去配置模型', recovery).click())
+  assert.equal(onOpenModelSettings.mock.callCount(), 1)
+  await act(async () => { ui.button('重试本条消息', recovery).click() })
+  await ui.until(() => assert.match(recovery.textContent!, /已重发/))
+  assert.deepEqual(onSendMessage.mock.calls[0]?.arguments, [{ content: old.content, quote }])
+  assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, '请查看这张图')
+  await act(async () => { ui.get('[aria-label="发送消息"]').click() })
+  await ui.until(() => assert.equal(ui.get<HTMLTextAreaElement>('textarea').value, ''))
+  assert.deepEqual(onSendMessage.mock.calls[1]?.arguments, [{ content: `请查看这张图\n${attachment.path}`, quote }])
+})
+
+test('quick chip releases in-flight tests on target changes, quick switches, and unmount', async (t) => {
+  const ui = await mount(t)
+  const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
+  const called: string[] = []
+  const probes: { modelId: string; signal: AbortSignal; response: PromiseWithResolvers<Response> }[] = []
+  let current = { ...unconfigured, provider: 'openai', modelId: 'fixture-one', modelReady: true }
+  const discovered = models.map(({ id, name, reasoning }) => ({ id, name, reasoning, provider: 'openai', recommendedFor: '', strengths: [] }))
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+    if (url === providerPath) return Response.json(catalog([provider('openai', { authStatus: credential('environment') })]))
+    if (url === sessionsPath) return Response.json([])
+    if (url === `${brainPath}/test`) {
+      called.push('test')
+      const { modelId } = JSON.parse(String(init?.body))
+      assert.ok(init?.signal)
+      const response = Promise.withResolvers<Response>()
+      probes.push({ modelId, signal: init.signal, response })
+      return response.promise
+    }
+    if (url === brainPath) {
+      if (init?.method === 'PUT') {
+        called.push('switch')
+        current = { ...current, modelId: JSON.parse(String(init.body)).modelId }
+      }
+      return Response.json({ ...brain, effectiveBrainModel: current, models: discovered })
+    }
+    assert.fail(String(url))
+  } })
+  const settings = t.mock.fn()
+  const add = t.mock.fn()
+  function Quick() {
+    const runtime = useProviderAuthRuntime(api, true)
+    const result = useBrainModelSettings(api, true).data
+    return createElement(BrainModelQuickChip, { runtime, model: result?.effectiveBrainModel ?? null,
+      models: result?.models ?? [], onSettings: settings, onAdd: add })
+  }
+  await ui.render(createElement(Quick))
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
+  await act(() => ui.get('.damiao-model-chip').click())
+  await ui.until(() => assert.equal(ui.get<HTMLSelectElement>('select').options.length, 2))
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[0]?.modelId, 'fixture-one')
+  assert.equal(probes[0]?.signal.aborted, false)
+  current = { ...current, modelId: 'fixture-two' }
+  await act(() => {
+    ui.client.setQueryData(queryKeys.brainModelSettings, { ...brain, effectiveBrainModel: current, models: discovered })
+  })
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-two'))
+  assert.equal(probes[0]?.signal.aborted, true)
+  assert.equal(ui.button('测试连通性').disabled, false)
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[1]?.modelId, 'fixture-two')
+  const result = (modelId: string, latencyMs: number) => Response.json({
+    provider: 'openai', modelId, checkedAt: fixtureTime, latencyMs, ok: true,
+    replyPreview: 'OK', errorCode: null, errorMessage: null,
+  })
+  await act(() => probes[0]!.response.resolve(result('fixture-one', 100)))
+  assert.doesNotMatch(ui.text(), /100 ms/)
+  assert.equal(probes[1]?.signal.aborted, false)
+  await act(() => probes[1]!.response.resolve(result('fixture-two', 5)))
+  await ui.until(() => assert.match(ui.text(), /连通性测试通过 · 5 ms/))
+  assert.deepEqual(called, ['test', 'test'])
+  await act(() => ui.button('模型设置').click())
+  assert.equal(settings.mock.callCount(), 1)
+  await act(() => ui.get('.damiao-model-chip').click())
+  await act(() => ui.button('新增提供方').click())
+  assert.equal(add.mock.callCount(), 1)
+  await act(() => ui.get('.damiao-model-chip').click())
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[2]?.signal.aborted, false)
+  const choices = ui.get<HTMLSelectElement>('select')
+  assert.equal(choices.disabled, false)
+  await act(() => ui.input(choices, choices.options[0]!.value))
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
+  assert.equal(probes[2]?.signal.aborted, true)
+  probes[2]!.response.resolve(result('fixture-two', 10))
+  await act(() => ui.button('测试连通性').click())
+  assert.equal(probes[3]?.signal.aborted, false)
+  await ui.render(null)
+  assert.equal(probes[3]?.signal.aborted, true)
+  probes[3]!.response.resolve(result('fixture-one', 10))
+})
+
+test('Live Desk rests only when the unready model is not working or disconnected', () => {
+  const scene = deriveDamiaoScene({ mood: 'idle', modelReady: false, unreadTotal: 2 })
+  assert.equal(scene.label, '小憩待唤醒')
+  assert.equal(deriveDamiaoScene({ mood: 'replying', modelReady: false }).id, 'working')
+  assert.equal(deriveDamiaoScene({ mood: 'resting', modelReady: false }).subtitle, '等待连接')
+  const markup = renderToStaticMarkup(createElement(DamiaoLiveDesk, { mood: 'idle', modelReady: false }))
+  assert.match(markup, /sleeping/)
+  assert.match(markup, /等待唤醒 · 先连上大脑/)
+  assert.doesNotMatch(markup, /桌边待命/)
+})
+
+test('timeline renders a linked unknown decision safely, rejects a forged card, and keeps legacy standalone decisions', async () => {
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const client = new QueryClient()
+  const message: Message = {
+    id: MessageId.make('fixture-proposal-card'), role: 'assistant', threadId: null, content: '提案说明',
+    seq: EventSeq.make(3), createdAt: fixtureTime, version: 1,
+    refs: [{ kind: 'future_kind', decisionId: 'fixture-proposal' }, { kind: 'external_write', decisionId: 'fixture-spoof' }],
+  }
+  const future: Decision = {
+    id: DecisionId.make('fixture-proposal'), kind: 'future_kind', proposal: { cardMessageId: message.id }, answer: null,
+    threadId: null, status: 'pending', expiresAt: null, createdAt: fixtureTime, version: 1,
+  }
+  const spoof = { ...future, id: DecisionId.make('fixture-spoof'), kind: 'external_write',
+    proposal: { cardMessageId: 'other-message', title: '不可见伪造提案' } }
+  const standalone = { ...future, id: DecisionId.make('fixture-legacy'), kind: 'external_write', proposal: { title: '独立旧提案' } }
+  const standaloneNull = { ...standalone, id: DecisionId.make('fixture-null'), proposal: { cardMessageId: null, title: '空值独立提案' } }
+  const standaloneEmpty = { ...standalone, id: DecisionId.make('fixture-empty'), proposal: { cardMessageId: '', title: '空串独立提案' } }
+  const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MainTimeline, {
+    ...emptyMain, messages: [message], pendingDecisions: [future, spoof, standalone, standaloneNull, standaloneEmpty],
+  })))
+  assert.equal(markup.match(/unknown-decision-card/g)?.length, 1)
+  assert.match(markup, /future_kind · 只读/)
+  assert.match(markup, /独立旧提案/)
+  assert.match(markup, /空值独立提案/)
+  assert.match(markup, /空串独立提案/)
+  assert.doesNotMatch(markup, /不可见伪造提案/)
+})

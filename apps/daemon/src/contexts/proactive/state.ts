@@ -35,7 +35,7 @@ function todoRowById(db: Connection, id: string): TodoRow {
   if (!row) throw new NotFoundError({ message: '待办不存在。' })
   return row
 }
-const todoById = (db: Connection, id: string) => decodeTodo(todoRowById(db, id))
+export const todoById = (db: Connection, id: string) => decodeTodo(todoRowById(db, id))
 
 export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Type, now: Date, sourceRef: string | null,
   sources: readonly FeedSource[] = []) {
@@ -101,10 +101,12 @@ export function updateTodo(db: Connection, id: string, input: typeof UpdateProac
   return todoById(db, todo.id)
 }
 
+const focusColumns = `id, todo_id AS todoId, subject, label, started_at AS startedAt, ended_at AS endedAt, version`
 export function currentFocus(db: Connection) {
-  return db.prepare<[], ProactiveFocus>(`SELECT id, todo_id AS todoId, subject, label, started_at AS startedAt,
-    ended_at AS endedAt, version FROM focus WHERE ended_at IS NULL`).get() ?? null
+  return db.prepare<[], ProactiveFocus>(`SELECT ${focusColumns} FROM focus WHERE ended_at IS NULL`).get() ?? null
 }
+export const focusById = (db: Connection, id: string) =>
+  db.prepare<[string], ProactiveFocus>(`SELECT ${focusColumns} FROM focus WHERE id = ?`).get(id) ?? null
 
 function endFocus(db: Connection, at: string, todoId?: string) {
   return todoId === undefined

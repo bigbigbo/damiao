@@ -5,6 +5,7 @@ import { useChangeSchedule, useRunScheduleNow, type useSchedules } from '../quer
 import type { ApiClient } from '../services/api.js'
 import { formatApiError, HttpError, VersionConflictError } from '../services/errors.js'
 import { Badge } from './ui/badge.js'
+import { EmptyStateAction } from './EmptyStateAction.js'
 import { Button } from './ui/button.js'
 import { cn } from './ui/cn.js'
 
@@ -169,7 +170,9 @@ function ScheduleRow({ item, api }: { item: Schedule; api: ApiClient }) {
   )
 }
 
-export function ScheduleSection({ api, schedules }: { api: ApiClient; schedules: ReturnType<typeof useSchedules> }) {
+export function ScheduleSection({ api, schedules, onStartReminder }: {
+  api: ApiClient; schedules: ReturnType<typeof useSchedules>; onStartReminder?: (() => void) | undefined
+}) {
   const { data, isLoading, error } = schedules
   const openItems = data?.items.filter(isOpenSchedule) ?? []
   const closedItems = data?.items.filter((item) => !isOpenSchedule(item)) ?? []
@@ -180,7 +183,10 @@ export function ScheduleSection({ api, schedules }: { api: ApiClient; schedules:
       </h2>
       {isLoading ? <p role="status" className="text-sm text-[var(--damiao-text-secondary)]">正在读取定时任务…</p> : null}
       {error ? <p role="alert" className="text-sm text-[var(--damiao-danger-text)]">{formatApiError(error)}</p> : null}
-      {data && !data.items.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">还没有定时任务。可以在对话中请助手按时提醒或核实状态。</p> : null}
+      {data && !data.items.length ? <div>
+        <p className="text-sm text-[var(--damiao-text-secondary)]">还没有定时任务。可以在对话中请助手按时提醒或核实状态。</p>
+        <EmptyStateAction onClick={onStartReminder}>回主对话设一个提醒</EmptyStateAction>
+      </div> : null}
       {data && data.items.length > 0 && !openItems.length ? <p className="text-sm text-[var(--damiao-text-secondary)]">当前没有进行中的定时任务。</p> : null}
       {openItems.length ? <ul data-testid="open-schedules" className="divide-y divide-[var(--damiao-border-hairline)] rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)]">
         {openItems.map((item) => <ScheduleRow key={item.id} api={api} item={item} />)}

@@ -3,6 +3,8 @@ import { Effect, Layer, Option, PubSub, Scope, Semaphore } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import { HerdrGateway } from '../../platform/herdr-gateway.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
+import { withAgentHomeWriterScope } from '../../platform/agent-home-lock.js'
+import { AgentHomeConfigLock } from '../../platform/agent-home-config-lock.js'
 import { AssetsService } from '../assets/service.js'
 import { CodingCliProbe } from '../connectors/cli-probes.js'
 import { AmbientContextService } from '../connectors/domain.js'
@@ -21,6 +23,7 @@ import { HerdrObserver } from './herdr-observer.js'
 import { inferenceError } from './inference-errors.js'
 import { makeOrchestrationDraftGenerator } from './orchestration-draft.js'
 import { OrchestrationPreferences } from './orchestration-prefs.js'
+import { OnboardingProposalGate } from './onboarding-proposal-gate.js'
 import { appendSpokenProactiveToPiSession } from './pi-session.js'
 import { defaultSoul, readSoul } from './soul.js'
 import { makeTurnAssembler } from './turn-assembly.js'
@@ -37,13 +40,15 @@ export { buildSystemPrompt, buildUserPrompt, DEFAULT_TAIL_CHAR_BUDGET, loadStand
 export { summarizeHerdrFocusLabel } from './turn-assembly.js'
 
 export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryIntervalMs?: number; now?: () => Date }) {
-  return Layer.effect(BrainService, Effect.gen(function* () {
+  return Layer.effect(BrainService, withAgentHomeWriterScope(Effect.gen(function* () {
     const conversation = yield* Conversation
     const engine = yield* BrainInference
     const herdr = yield* HerdrGateway
     const workerOrchestration = yield* HerdrOrchestrationService
     const codingClis = yield* CodingCliProbe
     const store = yield* SqliteStore
+    const configLock = yield* AgentHomeConfigLock
+    const proposalGate = yield* OnboardingProposalGate
     const miniAppHost = Option.getOrUndefined(yield* Effect.serviceOption(MiniAppHost))
     const proactive = Option.getOrUndefined(yield* Effect.serviceOption(ProactiveService))
     const schedules = Option.getOrUndefined(yield* Effect.serviceOption(Schedules))
@@ -101,7 +106,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
     yield* Effect.acquireRelease(Effect.succeed(coordinator), () => Effect.promise(() => coordinator.stop()))
     yield* Effect.acquireRelease(Effect.sync(() => observer.start()), () => Effect.promise(() => observer.stop()))
     if (backgroundCap > 0) {
-      yield* startMemoryConsolidation(config, now, inferWithinBudget, scheduler.runInBackground, options?.memoryIntervalMs)
+      yield* startMemoryConsolidation(config, now, inferWithinBudget, scheduler.runInBackground, configLock, options?.memoryIntervalMs)
     }
 
     const assembleTurn = makeTurnAssembler({
@@ -110,7 +115,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       wakeHerdr: () => { observer.refresh(); coordinator.wake() },
     })
     const { proactiveAgent, syncProactive } = makeProactiveAgent({ config, engine, provider, assembleTurn })
-    const turns = makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn })
+    const turns = makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn, proposalGate })
     yield* turns.followMessages(scope)
 
     return BrainService.of({
@@ -127,5 +132,5 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       steerTurn: turns.steerTurn,
       abortTurn: turns.abortTurn,
     })
-  }))
+  })))
 }

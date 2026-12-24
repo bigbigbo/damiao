@@ -11,7 +11,7 @@ import {
   AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, defaultAssistantName,
   type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
-import { Effect, Schema } from 'effect'
+import { Effect, Layer, Schema } from 'effect'
 import {
   BrainInference, BrainModelConfigStore, DEFAULT_TAIL_CHAR_BUDGET, PiInference,
   appendSpokenProactiveToPiSession, buildUserPrompt, describePiToolStep, openPiSession,
@@ -25,6 +25,8 @@ import { DaemonConfig } from '../src/platform/config.js'
 import { SqliteStore } from '../src/platform/sqlite-store.js'
 import { scheduledQueryInstructions } from '../src/contexts/schedules/query.js'
 import { readSoul } from '../src/contexts/brain/soul.js'
+import { PiModelRuntime } from '../src/contexts/brain/pi-model-runtime.js'
+import { AgentHomeLock } from '../src/platform/agent-home-lock.js'
 
 const nativeTools = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'tool_search']
 const mainSessionId = '00000000-0000-4000-8000-000000000001'
@@ -134,9 +136,17 @@ async function configureLoopback({ home, stateDir }: Awaited<ReturnType<typeof f
   await writeFile(join(home, '.pi', 'agent', 'models.json'), JSON.stringify({ providers: { loopback: provider } }))
   await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
   return (request: InferenceRequest) => Effect.runPromise(BrainInference.use((engine) => engine.infer(request)).pipe(
-    Effect.provide(PiInference), Effect.provideService(DaemonConfig, { directory: stateDir, token: '' }),
+    Effect.provide(isolatedInference(stateDir)),
   ))
 }
+
+const isolatedInference = (directory: string) => PiInference.pipe(
+  Layer.provide(PiModelRuntime.layer),
+  Layer.provide(Layer.merge(
+    Layer.succeed(DaemonConfig, { directory, token: '' }),
+    AgentHomeLock.forDirectory(Effect.succeed(directory)),
+  )),
+)
 
 function reopenMainSession(stateDir: string) {
   const sessionsDir = join(stateDir, 'sessions')
@@ -753,7 +763,7 @@ test('PiInference streams the persistent session and confirms only steers taken 
   await new BrainModelConfigStore(stateDir).setConfig({ provider: 'loopback', modelId: 'test' })
 
   const infer = (request: InferenceRequest) => Effect.runPromise(BrainInference.use((engine) => engine.infer(request)).pipe(
-    Effect.provide(PiInference), Effect.provideService(DaemonConfig, { directory: stateDir, token: '' }),
+    Effect.provide(isolatedInference(stateDir)),
   ))
   const deltas: string[] = []
   const steps: BrainActivityStep[] = []
@@ -993,7 +1003,12 @@ test('real Stage 2 Pi shares main tools, MCP, skills and standing context, write
   assert.equal(await readFile(artifact!, 'utf8'), 'Verified draft')
   const [foreground, background] = scripted.requests
   const names = (request: typeof foreground) => request!.tools!.map(({ function: tool }) => tool.name).sort()
-  assert.deepEqual(names(background).filter((name) => name !== 'proactive_checkpoint_note'), names(foreground))
+  const foregroundOnly = ['propose_profile_update', 'propose_orchestration_setup', 'suggest_capability_setup']
+  assert.ok(names(foreground).includes('suggest_capability_setup'))
+  assert.deepEqual(names(background), [
+    ...names(foreground).filter((name) => !foregroundOnly.includes(name)),
+    'proactive_checkpoint_note',
+  ].sort())
   for (const name of [...nativeTools, 'schedule', 'todo', 'focus', 'world_fact', 'proactive_preferences', 'search_conversations', 'asset_path', 'asset', connectorTool]) {
     assert.ok(names(background).includes(name), name)
   }
@@ -1121,7 +1136,7 @@ test('conversation search uses the configured Pi provider only on demand and the
   assert.ok(requests.every(({ tools }) => !tools?.length))
   assert.match(wireText(1, 'user').join('\n'), /压测峰值稳定/)
   assert.doesNotMatch(wireText(1, 'user').join('\n'), new RegExp(page.messages[0]!.id))
-  await assert.rejects(stat(join(dirs.stateDir, 'sessions')), { code: 'ENOENT' })
+  assert.deepEqual(await readdir(join(dirs.stateDir, 'sessions')), [])
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const degraded = await search()
@@ -1291,6 +1306,31 @@ test('a persisted Pi turn keeps a real Mini-App proposal and a created side chat
   await settled(({ messages }) => messages.at(-1)?.content === '已继续。')
   assert.deepEqual(wireText(3, 'user'), ['做一个面板', '为审核开个旁聊', '继续在这里确认'])
   assert.match(wireText(3, 'tool').join('\n'), /pending_decision[\s\S]*专项讨论/)
+})
+
+test('stopping after a committed todo but before any text preserves its Pi branch and does not count a successful turn', {
+  timeout: 15_000,
+}, async (context) => {
+  const dirs = await fixture(context)
+  const continuation = new EventEmitter()
+  const { provider, wireText } = await loopbackModel(context, dirs.root, [
+    toolCallReply('todo', { action: 'add', title: 'Fixture todo' }),
+    () => { continuation.emit('started') }, textReply('继续。'),
+  ])
+  const { chat, json, settled } = await startLoopbackDaemon(dirs, provider)
+  const started = once(continuation, 'started')
+  const { message } = await chat('记一个测试待办')
+  await started
+  assert.deepEqual(await json('/brain/abort', { messageId: message.id }), { aborted: true, messageId: message.id })
+  const snapshot = await settled(({ readReceipts }) => readReceipts?.some(({ messageId }) => messageId === message.id) === true)
+  assert.deepEqual(snapshot.messages.map(({ role }) => role), ['user'])
+  assert.equal(snapshot.actionReceipts?.[0]?.originMessageId, message.id)
+  assert.equal(snapshot.actionReceipts?.[0]?.title, 'Fixture todo')
+  assert.equal(snapshot.onboarding?.mainTurnCount, 0)
+  await chat('继续对话')
+  const next = await settled(({ messages }) => messages.at(-1)?.content === '继续。')
+  assert.match(wireText(2, 'tool').join('\n'), /Fixture todo/)
+  assert.equal(next.onboarding?.mainTurnCount, 1)
 })
 
 test('tailWithinBudget keeps the newest messages that fit, and tool steps and quoted prompts are described for people', () => {

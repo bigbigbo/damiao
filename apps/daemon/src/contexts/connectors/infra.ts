@@ -2,6 +2,7 @@ import { ConflictError, NotFoundError, ValidationError, type DomainError, type S
 import { Effect, Layer, Option } from 'effect'
 import { CommandRunner } from '../../platform/command-runner.js'
 import { DaemonConfig } from '../../platform/config.js'
+import { withAgentHomeWriterScope } from '../../platform/agent-home-lock.js'
 import { HerdrGateway, makeHerdrGateway } from '../../platform/herdr-gateway.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
 import { readPreferences } from '../proactive/preferences.js'
@@ -42,7 +43,7 @@ function toDomainError(error: unknown): DomainError {
 }
 
 export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) {
-  return Layer.effect(AmbientContextService, Effect.gen(function* () {
+  return Layer.effect(AmbientContextService, withAgentHomeWriterScope(Effect.gen(function* () {
     const { directory } = yield* DaemonConfig
     const store = yield* SqliteStore
     const runnerOpt = yield* Effect.serviceOption(CommandRunner)
@@ -318,5 +319,5 @@ export function makeAmbientContextLayer(options: AmbientConnectorsOptions = {}) 
         catch: toServiceError,
       }),
     })
-  }))
+  })))
 }

@@ -3,6 +3,7 @@ import {
   type AdvanceLastSeen, type AnswerDecision, type Bootstrap, type Command, type CreateDecision, type CreateMessage, type CreateThread,
   type ConversationSearchInput, type ConversationSearchResult,
   type Decision, type DecisionId, type DomainError, type EventSeq, type LastSeen,
+  type CapabilitySuggestionRef,
   type Message, type MessageId, type MessagePage, type MessageReadReceipt, type MessageResult, type PageQuery,
   type RenameThread, type Thread, type ThreadId, type ThreadPage, type ThreadStatus,
 } from '@damiao/contracts'
@@ -31,7 +32,9 @@ export class Conversation extends Context.Service<Conversation, {
   brainContext(id: MessageId): Result<TurnContext>
   coordinationContext(id: MessageId): Result<TurnContext>
   acknowledgeMessage(message: Message, options?: { note?: string }): Result<MessageReadReceipt>
-  saveBrainReply(message: Message, reply: BrainTurn): Result<MessageId>
+  saveBrainReply(message: Message, reply: BrainTurn, options?: {
+    countOnboardingTurn?: true; capabilitySuggestion?: CapabilitySuggestionRef | undefined
+  }): Result<MessageId>
   saveBrainProposal(message: Message, reply: BrainTurn, proposal: TurnProposal): Result<PendingDecision>
   advanceLastSeen(input: AdvanceLastSeen): Result<LastSeen>
 }>()('@damiao/daemon/Conversation') {}

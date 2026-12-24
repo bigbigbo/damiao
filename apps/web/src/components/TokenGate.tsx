@@ -59,6 +59,10 @@ export function TokenGate({ error, isConnecting, onSubmitToken }: TokenGateProps
               </div>
             ) : null}
 
+            <p className="text-xs leading-relaxed text-[var(--damiao-text-secondary)]">
+              在本机仓库目录的终端运行 <code className="break-words font-mono">pnpm --filter @damiao/daemon pair</code>，即可按提示完成本机配对。
+            </p>
+
             <div className="flex items-start gap-2 rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] px-3 py-2 text-[11px] leading-4 text-[var(--damiao-text-secondary)]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
               <span>

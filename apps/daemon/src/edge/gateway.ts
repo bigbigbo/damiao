@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -12,8 +12,11 @@ import {
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
   UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
+  AgentHomeUnavailable, BrainModelConnectivityInput, BrainModelSelectionError,
+  DeclineCapabilityInput, DismissOnboardingRailInput, OnboardingModelPreviewQuery, SkipIcebreakerInput, StartOrRetryIcebreakerInput,
+  OnboardingDecisionKind, RetryDecisionExecutionInput,
 } from '@damiao/contracts'
-import { Cause, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
+import { Cause, Clock, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
 import type { createProactivePresence } from '../contexts/proactive/presence.js'
 import type { ProactiveService } from '../contexts/proactive/service.js'
@@ -25,6 +28,9 @@ import type { HerdrOrchestration } from '../contexts/brain/herdr-dispatch.js'
 import { OrchestrationPreferences, probeHerdrEnvironment } from '../contexts/brain/orchestration-prefs.js'
 import type { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { readSoul, writeSoul } from '../contexts/brain/soul.js'
+import type { OnboardingService } from '../contexts/brain/onboarding-service.js'
+import { capabilitySuggestionsEnabled } from '../contexts/brain/capability-suggestions.js'
+import type { DecisionExecutionService } from '../contexts/brain/decision-execution.js'
 import {
   AmbientConnectorError, AmbientContextService, AmbientReadOnlyViolationError, SensorReadOnlyViolationError,
 } from '../contexts/connectors/index.js'
@@ -36,16 +42,23 @@ import {
 import type { Schedules } from '../contexts/schedules/infra.js'
 import { sanitizeHerdrExcerpt } from '../platform/herdr-redaction.js'
 import { HERDR_TARGET_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../platform/herdr-gateway.js'
+import { managedHerdrPath } from '../platform/herdr-runtime.js'
 import { readHerdrSettings, writeHerdrSettings } from '../platform/herdr-settings.js'
 import { DaemonConfig } from '../platform/config.js'
 import { saveImageAttachment } from '../platform/image-attachments.js'
 import { SqliteStore } from '../platform/sqlite-store.js'
 import { collectLiveActivitySnapshot } from './live-activity.js'
+import type { AgentHomeLock } from '../platform/agent-home-lock.js'
+import type { AgentHomeConfigLock } from '../platform/agent-home-config-lock.js'
+import { type PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
+import { testModelConnectivity } from '../contexts/brain/connectivity-test.js'
+import { checkBrainModelSelection, publishBrainModel } from '../contexts/brain/brain-model-updates.js'
+import { matchesHostToken, mountPairing, type Pairing } from './pairing.js'
+import { mountProviderRoutes, type ProviderRoutes } from './provider-routes.js'
+import { jsonBody, optionalJsonBody } from './request-body.js'
 
-type GatewayRuntime = ManagedRuntime.ManagedRuntime<
-  Conversation | DaemonConfig | SqliteStore | MiniAppHost | AmbientContextService,
-  unknown
->
+type GatewayServices = Conversation | DaemonConfig | SqliteStore | MiniAppHost | AmbientContextService
+type GatewayRuntime = Pick<ManagedRuntime.ManagedRuntime<GatewayServices, unknown>, 'runPromise' | 'runPromiseExit'>
 
 const InstallMiniAppBody = Schema.Struct({
   appId: MiniAppId,
@@ -61,29 +74,12 @@ const AbortBrainBody = Schema.Struct({
   messageId: Schema.optionalKey(Schema.NullOr(MessageId)),
 })
 
-function jsonBody<Value>(context: Context, schema: Schema.Decoder<Value>, strict = false) {
-  return Effect.tryPromise({
-    try: () => context.req.json<unknown>(),
-    catch: () => new ValidationError({ message: 'Expected a JSON object' }),
-  }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(schema, strict ? { onExcessProperty: 'error' } : undefined)))
-}
-
-/** Decodes a body that may be empty: an absent body counts as `{}`. */
-function optionalJsonBody<Value>(context: Context, schema: Schema.Decoder<Value>, strict = false) {
-  return Effect.promise(() => context.req.text()).pipe(
-    Effect.flatMap((text) => Effect.try({
-      try: () => (text.trim().length > 0 ? JSON.parse(text) : {}) as unknown,
-      catch: () => new ValidationError({ message: 'Expected a JSON object' }),
-    })),
-    Effect.flatMap(Schema.decodeUnknownEffect(schema, strict ? { onExcessProperty: 'error' } : undefined)),
-  )
-}
-
 async function eventStream(
   context: Context,
   runtime: GatewayRuntime,
   brain?: BrainService['Service'],
   presence?: GatewayOptions['presence'],
+  onboarding?: GatewayOptions['onboarding'],
 ) {
   const after = await runtime.runPromise(Effect.gen(function* () {
     const query = context.req.header('Last-Event-ID') ?? context.req.query('after')
@@ -116,14 +112,18 @@ async function eventStream(
         const saved = store.followEvents(after).pipe(
           Stream.map((event) => ({ id: String(event.seq), data: JSON.stringify(event) })),
         )
+        const greeting = onboarding ? yield* PubSub.subscribe(onboarding.deltas) : undefined
         const frames = live ? Stream.merge(saved, Stream.fromSubscription(live).pipe(
           Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
         )) : saved
+        const withGreeting = greeting ? Stream.merge(frames, Stream.fromSubscription(greeting).pipe(
+          Stream.map((delta) => ({ event: 'brain.delta', data: JSON.stringify(delta) })),
+        )) : frames
         yield* Effect.promise(() => stream.write(': connected\n\n'))
-        const allFrames = brain && queue ? Stream.merge(frames,
+        const allFrames = brain && queue ? Stream.merge(withGreeting,
           Stream.concat(Stream.succeed(undefined), Stream.fromSubscription(queue)).pipe(
             Stream.map(() => ({ event: 'brain.queue', data: JSON.stringify(brain.queueSnapshot()) })),
-          )) : frames
+          )) : withGreeting
         yield* Stream.runForEach(allFrames, (frame) => Effect.promise(() => stream.writeSSE(frame)))
       })), { signal: controller.signal })
       if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) throw Cause.squash(exit.cause)
@@ -139,6 +139,11 @@ export interface GatewayOptions {
   readonly home?: string
   readonly piAgentDir?: string
   readonly modelConfig?: BrainModelConfigStore
+  readonly models?: PiModelRuntime['Service']
+  readonly providers?: ProviderRoutes
+  readonly lock?: AgentHomeLock['Service']
+  readonly pairing?: Pairing['Service']
+  readonly isLoopbackRequest?: typeof import('./pairing.js').isLoopbackRequest
   readonly schedules?: Schedules['Service']
   readonly assets?: Assets
   readonly herdr?: HerdrGateway['Service']
@@ -147,6 +152,9 @@ export interface GatewayOptions {
   readonly proactive?: ProactiveService['Service']
   readonly presence?: ReturnType<typeof createProactivePresence>
   readonly proactiveRuns?: () => Promise<ProactiveRunsPayload>
+  readonly onboarding?: OnboardingService['Service']
+  readonly configLock?: AgentHomeConfigLock['Service']
+  readonly decisionExecution?: DecisionExecutionService['Service']
 }
 
 const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
@@ -157,20 +165,48 @@ const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
 }
 
 export function createGateway(
-  runtime: GatewayRuntime,
+  gatewayRuntime: GatewayRuntime,
   token: string,
   brain?: BrainService['Service'],
   options?: GatewayOptions,
 ) {
   const app = new Hono().basePath('/v1')
+  const mutations = new AsyncLocalStorage<AbortSignal>()
+  const withMutationSignal = (options?: { signal?: AbortSignal }) => {
+    const signal = mutations.getStore()
+    return signal ? { signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal } : options
+  }
+  const runtime = {
+    runPromise<A, E>(effect: Effect.Effect<A, E, GatewayServices>, runOptions?: { signal?: AbortSignal }) {
+      return gatewayRuntime.runPromise(effect, withMutationSignal(runOptions))
+    },
+    runPromiseExit<A, E>(effect: Effect.Effect<A, E, GatewayServices>, runOptions?: { signal?: AbortSignal }) {
+      return gatewayRuntime.runPromiseExit(effect, withMutationSignal(runOptions))
+    },
+  } satisfies GatewayRuntime
   const tokenBytes = Buffer.from(token)
-  const modelConfig = options?.modelConfig ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
+  const modelConfig = options?.models?.configStore ?? options?.modelConfig
+    ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
   const capabilities = new CapabilitySettings(options?.directory ?? defaultStateDirectory(), options?.home, options?.piAgentDir)
   const orchestration = new OrchestrationPreferences(capabilities.directory)
-  const resolveEffectiveModel = () =>
-    modelConfig.getEffectiveModel(options?.directory).catch(() => NONE_EFFECTIVE_MODEL)
+  const configWrite = <A>(write: () => A | Promise<A>) => options?.configLock
+    ? options.configLock.withWrite(write) : Promise.resolve().then(write)
+  const resolveEffectiveModel = async (currentSnapshot = false) => {
+    try {
+      return options?.models
+        ? (await options.models.resolveModel(undefined, { currentSnapshot })).effectiveBrainModel
+        : await modelConfig.getEffectiveModel(options?.directory)
+    } catch {
+      return options?.models ? { ...NONE_EFFECTIVE_MODEL, modelReady: false, authStatus: 'unconfigured' as const,
+        hasAnyConfiguredProvider: false } : NONE_EFFECTIVE_MODEL
+    }
+  }
 
   app.onError((error, context) => {
+    if (options?.lock?.signal.aborted && context.req.method !== 'GET' && context.req.method !== 'HEAD') {
+      return context.json({ error: 'Agent Home 写锁不可用，请重启 Daemon。', code: 'agent_home_unavailable' }, 503)
+    }
+    if (error instanceof AgentHomeUnavailable) return context.json({ error: error.message, code: 'agent_home_unavailable' }, 503)
     if (error instanceof ValidationError || Schema.isSchemaError(error)) return context.json({ error: error.message }, 400)
     if (error instanceof AmbientReadOnlyViolationError) {
       return context.json({ error: error.message, code: 'readonly_violation', connector: error.connector }, 403)
@@ -188,7 +224,10 @@ export function createGateway(
     }
     if (error instanceof HerdrCommandFailure) return context.json({ error: sanitizeHerdrExcerpt(error.message), code: error.code }, 503)
     if (error instanceof NotFoundError) return context.json({ error: error.message }, 404)
-    if (error instanceof ConflictError) return context.json({ error: error.message }, 409)
+    if (error instanceof ConflictError) return context.json({
+      error: error.message, ...(error.code && { code: error.code }), ...(error.decision && { decision: error.decision }),
+    }, 409)
+    if (error instanceof BrainModelSelectionError) return context.json({ error: error.message, code: error.code }, 422)
     if (error instanceof InferenceError) return context.json({ error: error.message, code: 'inference_error' }, 503)
     if (error instanceof MiniAppError) {
       const status =
@@ -209,13 +248,19 @@ export function createGateway(
     return context.json({ error: 'Internal server error' }, 500)
   })
 
+  if (options?.pairing) mountPairing(app, token, options.pairing, (effect) => {
+    options.lock?.assertOwner()
+    return runtime.runPromise(effect)
+  }, options.isLoopbackRequest)
+
   app.use('*', async (context, next) => {
-    const bearer = context.req.header('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]
-    if (!bearer || !timingSafeEqual(Buffer.from(bearer), tokenBytes)) {
+    if (!matchesHostToken(context.req.header('Authorization'), tokenBytes)) {
       context.header('WWW-Authenticate', 'Bearer')
       return context.json({ error: 'Unauthorized' }, 401)
     }
-    await next()
+    if (!options?.lock || context.req.method === 'HEAD' || context.req.method === 'GET') return next()
+    options.lock.assertOwner()
+    await mutations.run(options.lock.signal, next)
   })
 
   const pageQuery = Schema.decodeUnknownEffect(PageQuery)
@@ -229,14 +274,54 @@ export function createGateway(
     const query = yield* pageQuery(context.req.query())
     const snapshot = yield* Conversation.use((service) => service.bootstrap(query))
     const enabledMiniApps = yield* MiniAppHost.use((host) => host.listEnabled())
-    const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
+    const effectiveBrainModel = yield* Effect.promise(() => resolveEffectiveModel(true))
+    const onboarding = snapshot.onboarding
+    const preview = options?.onboarding && onboarding && ['pending', 'icebreaker_failed'].includes(onboarding.status)
+      ? yield* options.onboarding.preview : undefined
     return {
       ...snapshot,
       enabledMiniApps: [...enabledMiniApps],
       effectiveBrainModel,
+      ...(onboarding && { onboarding: {
+        ...onboarding, ...(preview && { preview }),
+        capabilitySuggestionsEnabled: capabilitySuggestionsEnabled(),
+        railSteps: { ...onboarding.railSteps, brainConnected: Boolean(effectiveBrainModel.modelReady || onboarding.railSteps.brainConnected) },
+      } }),
       ...(brain ? { activeBrainMessages: brain.activeMessages(), brainQueue: brain.queueSnapshot() } : {}),
     }
   }))))
+
+  if (options?.onboarding) {
+    const onboarding = options.onboarding
+    app.use('/onboarding/*', async (context, next) => {
+      context.header('Cache-Control', 'no-store')
+      return next()
+    })
+    app.get('/onboarding/status', async (context) => context.json(await runtime.runPromise(onboarding.status)))
+    app.get('/onboarding/icebreaker/preview', async (context) => context.json(await runtime.runPromise(
+      Schema.decodeUnknownEffect(OnboardingModelPreviewQuery, { onExcessProperty: 'error' })(context.req.query())
+        .pipe(Effect.flatMap(onboarding.previewFor)),
+    )))
+    app.get('/onboarding/icebreaker/relay-disclosure', async (context) => context.json(
+      await runtime.runPromise(onboarding.relayDisclosure),
+    ))
+    for (const action of ['start', 'retry'] as const) {
+      app.post(`/onboarding/icebreaker/${action}`, async (context) => context.json(await runtime.runPromise(
+        jsonBody(context, StartOrRetryIcebreakerInput, true).pipe(
+          Effect.flatMap((input) => onboarding.start(input, action === 'retry')),
+        ),
+      ), 202))
+    }
+    app.post('/onboarding/icebreaker/skip', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, SkipIcebreakerInput, true).pipe(Effect.flatMap(onboarding.skip)),
+    )))
+    app.post('/onboarding/rail/dismiss', async (context) => context.json(await runtime.runPromise(
+      optionalJsonBody(context, DismissOnboardingRailInput, true).pipe(Effect.andThen(onboarding.rail('dismiss'))),
+    )))
+    app.post('/onboarding/decline', async (context) => context.json(await runtime.runPromise(
+      jsonBody(context, DeclineCapabilityInput, true).pipe(Effect.flatMap(onboarding.decline)),
+    )))
+  }
 
   app.get('/system/soul', async (context) => {
     const { directory } = await runtime.runPromise(Effect.service(DaemonConfig))
@@ -245,32 +330,56 @@ export function createGateway(
   app.put('/system/soul', async (context) => {
     const input = await runtime.runPromise(jsonBody(context, AssistantSoul))
     const { directory } = await runtime.runPromise(Effect.service(DaemonConfig))
-    return context.json(await writeSoul(directory, input))
+    const soul = await configWrite(async () => {
+      const saved = await writeSoul(directory, input)
+      if (options?.onboarding) await runtime.runPromise(options.onboarding.rail('persona'))
+      return saved
+    })
+    return context.json(soul)
   })
 
   app.get('/system/brain-model', async (context) => {
-    const [models, brainConfig, effectiveBrainModel] = await Promise.all([
-      modelConfig.listDiscoveredModels(options?.directory).catch(() => []),
+    const [snapshot, brainConfig] = await Promise.all([
+      options?.models?.resolveModel().catch(() => undefined),
       modelConfig.getConfig().catch(() => ({ provider: null, modelId: null, thinkingLevel: null, updatedAt: null })),
-      resolveEffectiveModel(),
     ])
+    const models = await modelConfig.listDiscoveredModels(options?.directory, snapshot?.available).catch(() => [])
+    const effectiveBrainModel = snapshot?.effectiveBrainModel ?? await resolveEffectiveModel()
     return context.json({ models, brainConfig, effectiveBrainModel } satisfies BrainModelSettings)
   })
   app.put('/system/brain-model', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
-    const input = yield* jsonBody(context, UpdateBrainModelConfig)
-    const brainConfig = yield* Effect.promise(() => modelConfig.setConfig(input))
-    const effectiveBrainModel = yield* Effect.promise(resolveEffectiveModel)
-    const store = yield* SqliteStore
-    yield* store.write((tx) => {
-      tx.appendEvent({
-        type: 'brain.model_updated',
-        entityId: 'brain-model',
-        version: 1,
-        summary: { brainConfig, effectiveBrainModel },
-      })
+    const input = yield* jsonBody(context, UpdateBrainModelConfig, true)
+    if (options?.providers) {
+      const { sessions, updates } = options.providers
+      return yield* sessions.exclusive(updates.select(input).pipe(Effect.uninterruptible))
+    }
+    const now = yield* Clock.currentTimeMillis
+    const brainConfig = yield* Effect.tryPromise({
+      async try() {
+        if (input.provider && input.modelId) {
+          if (!options?.models) throw new InferenceError({ message: '模型运行环境不可用。' })
+          checkBrainModelSelection(await options.models.getRuntime(), input.provider, input.modelId)
+        }
+        return modelConfig.setConfig(input, now)
+      },
+      catch: (error) => error,
     })
-    return { brainConfig, effectiveBrainModel }
+    const effectiveBrainModel = yield* Effect.promise(() => resolveEffectiveModel())
+    return yield* publishBrainModel(yield* SqliteStore, brainConfig, effectiveBrainModel)
   }))))
+  if (options?.models && options.providers) mountProviderRoutes(app, runtime.runPromise, options.models, options.providers, options.onboarding)
+  app.post('/system/brain-model/test', async (context) => {
+    const models = options?.models
+    if (!models) throw new InferenceError({ message: '模型运行环境不可用。' })
+    const input = await runtime.runPromise(jsonBody(context, BrainModelConnectivityInput, true))
+    const signal = AbortSignal.any([context.req.raw.signal, models.signal])
+    try {
+      return context.json(await runtime.runPromise(testModelConnectivity(models.getRuntime, input), { signal }))
+    } catch (error) {
+      models.signal.throwIfAborted()
+      throw error
+    }
+  })
 
   app.post('/client-state/last-seen', async (context) => context.json(await runtime.runPromise(
     jsonBody(context, AdvanceLastSeen).pipe(Effect.flatMap((input) => Conversation.use((service) => service.advanceLastSeen(input)))),
@@ -362,11 +471,20 @@ export function createGateway(
   app.post('/decisions/:id/answer', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
     const id = yield* decisionId(context.req.param('id'))
     const input = yield* jsonBody(context, AnswerDecision)
-    const answered = yield* Conversation.use((service) => service.answer(id, input))
+    const decision = yield* Conversation.use((service) => service.decision(id))
+    const answered = yield* options?.decisionExecution && Schema.is(OnboardingDecisionKind)(decision.kind)
+      ? options.decisionExecution.answer(id, input)
+      : Conversation.use((service) => service.answer(id, input))
     if (answered.status === 'approved' && answered.kind === 'app_enable') {
       yield* MiniAppHost.use((host) => host.handleApprovedEnableDecision(answered))
     }
     return answered
+  }))))
+  app.post('/decisions/:id/execution/retry', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
+    const id = yield* decisionId(context.req.param('id'))
+    const input = yield* jsonBody(context, RetryDecisionExecutionInput, true)
+    if (!options?.decisionExecution) return yield* new NotFoundError({ message: '决策执行不可用。' })
+    return yield* options.decisionExecution.retry(id, input)
   }))))
 
   app.get('/apps', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
@@ -455,6 +573,8 @@ export function createGateway(
   })
 
   const handleMiniAppProxy = async (context: Context) => {
+    const lock = options?.lock
+    lock?.assertOwner()
     const methodUpper = context.req.method.toUpperCase()
     const parsedMethod = await runtime.runPromiseExit(miniAppMethod(methodUpper))
     if (Exit.isFailure(parsedMethod)) {
@@ -495,7 +615,10 @@ export function createGateway(
         body,
         source: 'http',
       }))
-    }))
+    }), { signal: lock?.signal }).catch((error) => {
+      lock?.signal.throwIfAborted()
+      throw error
+    })
 
     if (outcome.kind === 'pending_decision') {
       return context.json({ status: 'pending_decision', decisionId: outcome.decisionId, kind: 'external_write' }, 202)
@@ -677,7 +800,7 @@ export function createGateway(
       probeHerdrEnvironment(options.herdr, capabilities, refresh),
       options.codingClis.probe(refresh),
     ])
-    return { ...status, detectedCodingClis }
+    return { ...status, detectedCodingClis, managedInstallPath: managedHerdrPath(capabilities.directory) }
   }
   app.get('/v2/herdr/status', async (context) => context.json(await herdrStatus(context.req.query('refresh') === '1')))
   app.post('/v2/herdr/runtime/ensure', async (context) => {
@@ -709,7 +832,7 @@ export function createGateway(
   })
   app.put('/v2/herdr/enabled', async (context) => {
     const { enabled } = await runtime.runPromise(jsonBody(context, Schema.Struct({ enabled: Schema.Boolean })))
-    capabilities.setHerdrEnabled(enabled)
+    await configWrite(() => capabilities.setHerdrEnabled(enabled))
     return context.json({ skillEnabled: enabled })
   })
   const updateHerdrSettings = async (context: Context) => {
@@ -736,7 +859,12 @@ export function createGateway(
   app.get('/v2/herdr/orchestration', (context) => context.json(orchestration.read()))
   app.put('/v2/herdr/orchestration', async (context) => {
     const input = await runtime.runPromise(jsonBody(context, UpdateOrchestrationPreferencesInput))
-    return context.json(orchestration.write(input))
+    const saved = await configWrite(async () => {
+      const result = orchestration.write(input)
+      if (options?.onboarding && result.content.trim()) await runtime.runPromise(options.onboarding.rail('orchestration'))
+      return result
+    })
+    return context.json(saved)
   })
   app.post('/v2/herdr/orchestration/generate', async (context) => {
     if (!brain) throw new InferenceError({ message: '请先配置助手模型。' })
@@ -751,7 +879,7 @@ export function createGateway(
     const input = await runtime.runPromise(jsonBody(context, UpdateCapabilities).pipe(
       Effect.mapError(() => new ValidationError({ message: 'MCP 或 Skill 请求格式无效。' })),
     ))
-    const snapshot = capabilities.update(input)
+    const snapshot = await configWrite(() => capabilities.update(input))
     if (input.action !== 'skill') {
       await runtime.runPromise(
         AmbientContextService.use((service) => service.syncMcpJson()).pipe(Effect.ignore),
@@ -762,6 +890,6 @@ export function createGateway(
 
   app.get('/events/stream', (context) => context.req.method === 'HEAD'
     ? context.body(null, 200)
-    : eventStream(context, runtime, brain, presence))
+    : eventStream(context, runtime, brain, presence, options?.onboarding))
   return app
 }

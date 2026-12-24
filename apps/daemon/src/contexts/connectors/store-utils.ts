@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
+import { mkdir, rename, writeFile } from '../../platform/fenced-files.js'
 import { dirname, join, resolve } from 'node:path'
 import { type ConfigFieldSchema, type JsonValue, ValidationError } from '@damiao/contracts'
 import { Option, type Schema } from 'effect'

@@ -1,4 +1,4 @@
-import { JsonValue, maxOrchestrationChars } from '@damiao/contracts'
+import { JsonValue, LocalCliAuthState, LocalCliProbeStatus, maxOrchestrationChars } from '@damiao/contracts'
 import { Schema } from 'effect'
 import { definePrompt, noPromptInput } from './define.js'
 
@@ -69,7 +69,8 @@ export const orchestrationDraftSystemPrompt = definePrompt({
   render: () => [
     '根据用户的描述和本机检测结果，为 ORCHESTRATION.md 起草简洁 Markdown。只输出 Markdown 原文，不要包代码围栏。',
     `默认中文，用户使用其他语言时跟随。限制在 ${maxOrchestrationChars} 字符以内，可按常用 CLI、分工习惯、隔离与评审、权限边界组织。`,
-    '已有 Markdown 是待编辑的偏好数据。保留相关偏好，别把未检测成功的 CLI 当成可用，也不要编造用户未提及的具体模型版本或角色。',
+    '已有 Markdown 是待编辑的偏好数据。保留相关偏好，不要编造用户未提及的具体模型版本或角色。',
+    '区分 CLI 状态：ready 表示检测通过，若 authState 未提供或为 unknown，只能说已安装、登录未验证；status 或 authState 为 needs_login 时表示需登录，不是未安装。missing 是未安装，error 是检测失败，stopped 是未启动，incompatible 是不兼容。不要把这些状态当成已就绪。',
     '用户未明确请求自主或跳过审批模式时，禁止加入 --dangerously-skip-permissions、--dangerously-bypass-approvals-and-sandbox、--force 等免审批参数。不要猜测 CLI 启动参数。',
     '审批模式可以用文字描述。免审批旗标只可原样沿用用户提供的值。',
   ].join('\n'),
@@ -78,7 +79,9 @@ export const orchestrationDraftSystemPrompt = definePrompt({
 export const orchestrationDraftUserPrompt = definePrompt({
   id: 'brain.orchestration-draft.user', domain, description: 'Local CLI inventory, existing preferences, and the draft request.',
   inputSchema: Schema.Struct({
-    localClis: Schema.Array(Schema.Struct({ name: Schema.String, status: Schema.Literals(['ready', 'missing']) })),
+    localClis: Schema.Array(Schema.Struct({
+      name: Schema.String, status: LocalCliProbeStatus, authState: Schema.optionalKey(LocalCliAuthState),
+    })),
     currentMarkdown: Schema.String, request: Schema.String,
   }),
   render: ({ localClis, currentMarkdown, request }) => JSON.stringify({ localClis, currentMarkdown, request }),

@@ -6,13 +6,14 @@ import type {
 import { DaemonConfig } from '../../platform/config.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { AmbientContextService } from '../connectors/domain.js'
+import { appendActionReceipt, findActionReceipt, type TurnActionContext } from '../conversation/action-receipts.js'
 import { dirtyVector, setWake } from './checkpoint.js'
 import { correctFact, dismissFact, listFacts, upsertFact } from './facts.js'
 import { readFeedPage } from './feeds.js'
 import { initializeProactivePreferencesFile, parseProactivePreferences, readProactivePreferencesFile } from './preference-file.js'
 import { initializePreferences, readLegacyConfig, readPreferences, updatePreferences } from './preferences.js'
 import { importLegacyTodos, preserveLegacyGoals, readLegacyFocus, writeProjection } from './projection.js'
-import { createTodo, currentFocus, listTodos, setFocus, updateTodo } from './state.js'
+import { createTodo, currentFocus, focusById, listTodos, setFocus, todoById, updateTodo } from './state.js'
 
 export function readState(db: Connection, now: Date): ProactiveState {
   return { todos: listTodos(db, now), focus: currentFocus(db), facts: listFacts(db, now), preferences: readPreferences(db, now) }
@@ -80,11 +81,15 @@ const make = (clock: () => Date) => Effect.gen(function* () {
     feeds: (query: typeof ProactiveFeedQuery.Type) => authorizedFeeds(ambient).pipe(
       Effect.flatMap(({ sources }) => store.read((db) => readFeedPage(db, clock(), sources, query))),
     ),
-    createTodo: (input: typeof CreateProactiveTodo.Type, sourceRef = 'desk:todo') => {
+    createTodo: (input: typeof CreateProactiveTodo.Type, sourceRef = 'desk:todo', context?: TurnActionContext) => {
       const create = (sources: Effect.Success<ReturnType<typeof authorizedFeeds>>['sources']) => writeProjected((tx, now) => {
+        const saved = context && findActionReceipt(tx.db, context, 'todo_created')
+        if (saved) return { ...todoById(tx.db, saved.entityId), receipt: saved }
         const result = createTodo(tx.db, input, now, sourceRef, sources)
         changed(tx, 'todos', result.version)
-        return result
+        return context ? { ...result, receipt: appendActionReceipt(tx, context, {
+          actionKind: 'todo_created', entityId: result.id, title: result.title, nextFireAt: null,
+        }) } : result
       })
       return input.completionFeedId ? authorizedFeeds(ambient).pipe(Effect.flatMap(({ sources }) => create(sources))) : create([])
     },
@@ -95,11 +100,15 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       if (previousFocus && !currentFocus(tx.db)) changed(tx, 'focus', previousFocus.version + 1)
       return result
     }),
-    setFocus: (input: typeof SetProactiveFocus.Type, sourceRef = 'desk:focus') => writeProjected((tx, now) => {
+    setFocus: (input: typeof SetProactiveFocus.Type, sourceRef = 'desk:focus', context?: TurnActionContext) => writeProjected((tx, now) => {
+      const saved = context && findActionReceipt(tx.db, context, 'focus_set')
+      if (saved) return { ...focusById(tx.db, saved.entityId)!, receipt: saved }
       const previous = currentFocus(tx.db)
       const result = setFocus(tx.db, input, now, sourceRef)
       if (result?.id !== previous?.id) changed(tx, 'focus', result?.version ?? (previous?.version ?? 0) + 1)
-      return result
+      return context && result ? { ...result, receipt: appendActionReceipt(tx, context, {
+        actionKind: 'focus_set', entityId: result.id, title: result.label, nextFireAt: null,
+      }) } : result
     }),
     upsertFact: (input: WorldFactInput, sourceRef = 'desk:fact') => store.write((tx) => {
       const { fact, changed: didChange } = upsertFact(tx.db, input, clock(), sourceRef)

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { Context, Effect, Layer, Schema } from 'effect'
 
 export interface CommandRequest {
@@ -27,54 +27,106 @@ export class CommandError extends Schema.TaggedError<CommandError>()('CommandErr
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 30_000
 
-function execFileEffect(request: CommandRequest): Effect.Effect<CommandResult, CommandError> {
-  return Effect.tryPromise({
-    try: (signal) => new Promise<CommandResult>((resolve, reject) => {
-      execFile(
-        request.command,
-        [...request.args],
-        {
-          cwd: request.cwd,
-          env: request.env as NodeJS.ProcessEnv | undefined,
-          timeout: request.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-          maxBuffer: MAX_BUFFER_BYTES,
-          encoding: 'utf8',
-          signal,
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            const enriched = Object.assign(error, {
-              stdout: typeof stdout === 'string' ? stdout : '',
-              stderr: typeof stderr === 'string' ? stderr : '',
-            })
-            reject(enriched)
-            return
-          }
-          resolve({
-            stdout: typeof stdout === 'string' ? stdout : '',
-            stderr: typeof stderr === 'string' ? stderr : '',
-          })
-        },
-      )
-    }),
-    catch: (error) => {
-      const err = error as Error & {
-        code?: string | number
-        stdout?: string
-        stderr?: string
-      }
-      const code = typeof err.code === 'string' ? err.code : null
-      const exitCode = typeof err.code === 'number' ? err.code : null
-      return new CommandError({
-        command: request.command,
-        args: [...request.args],
-        message: err.message || `${request.command} failed`,
-        code,
-        exitCode,
-        stdout: err.stdout ?? '',
-        stderr: err.stderr ?? '',
-      })
+function stopChild(child: ChildProcess) {
+  if (child.pid === undefined) return
+  if (process.platform !== 'win32') {
+    try {
+      // The group can still own the pipes after its leader exits.
+      process.kill(-child.pid, 'SIGKILL')
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return
+    }
+  }
+  try {
+    child.kill(process.platform === 'win32' ? undefined : 'SIGKILL')
+  } catch {
+    // Cancellation must settle even if the OS rejects the signal.
+  }
+}
+
+function outputBuffer() {
+  const chunks: Buffer[] = []
+  let length = 0
+  return {
+    append(chunk: Buffer) {
+      const remaining = MAX_BUFFER_BYTES - length
+      const fits = chunk.length <= remaining
+      chunks.push(fits ? chunk : chunk.subarray(0, remaining))
+      length += Math.min(chunk.length, remaining)
+      return fits
     },
+    text: () => Buffer.concat(chunks, length).toString('utf8'),
+  }
+}
+
+function spawnEffect(request: CommandRequest): Effect.Effect<CommandResult, CommandError> {
+  return Effect.suspend(() => {
+    const stdout = outputBuffer()
+    const stderr = outputBuffer()
+    const output = () => ({ stdout: stdout.text(), stderr: stderr.text() })
+    const failure = (message: string, code: string | null = null, exitCode: number | null = null) =>
+      Effect.fail(new CommandError({ command: request.command, args: request.args, message, code, exitCode, ...output() }))
+    const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const run = Effect.callback<CommandResult, CommandError>((resume) => {
+      const spawnFailure = (error: NodeJS.ErrnoException) => failure(error.message, error.code ?? null)
+      const { command, args, cwd, env } = request
+      let child
+      try {
+        child = spawn(command, args, {
+          cwd,
+          env: {
+            ...(env ?? process.env),
+            CI: '1',
+            NO_COLOR: '1',
+            TERM: 'dumb',
+            GH_PROMPT_DISABLED: '1',
+          },
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+      } catch (error) {
+        resume(spawnFailure(error as NodeJS.ErrnoException))
+        return
+      }
+
+      let settled = false
+      const stop = () => {
+        if (settled) return
+        settled = true
+        stopChild(child)
+        child.stdout.destroy()
+        child.stderr.destroy()
+        child.unref()
+      }
+      child.stdout.on('data', (chunk: Buffer) => collect('stdout', chunk))
+      child.stderr.on('data', (chunk: Buffer) => collect('stderr', chunk))
+      function collect(stream: 'stdout' | 'stderr', chunk: Buffer) {
+        if (settled || (stream === 'stdout' ? stdout : stderr).append(chunk)) return
+        stop()
+        resume(failure(`${stream} maxBuffer length exceeded`, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'))
+      }
+      child.once('error', (error) => {
+        if (settled) return
+        stop()
+        resume(spawnFailure(error))
+      })
+      child.once('close', (exitCode, signal) => {
+        if (settled) return
+        settled = true
+        resume(exitCode === 0 ? Effect.succeed(output()) : failure(
+          `Command failed: ${[command, ...args].join(' ')}${signal ? ` (${signal})` : ''}\n${stderr.text()}`,
+          null,
+          exitCode,
+        ))
+      })
+      return Effect.sync(stop)
+    })
+    return timeoutMs === 0 ? run : run.pipe(Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () => failure(`${request.command} timed out after ${timeoutMs}ms`),
+    }))
   })
 }
 
@@ -82,8 +134,8 @@ export class CommandRunner extends Context.Service<CommandRunner, {
   run(request: CommandRequest): Effect.Effect<CommandResult, CommandError>
 }>()('@damiao/daemon/CommandRunner') {
   static isLive(runner: CommandRunner['Service']): boolean {
-    return runner.run === execFileEffect
+    return runner.run === spawnEffect
   }
 
-  static readonly live = Layer.succeed(this, { run: execFileEffect })
+  static readonly live = Layer.succeed(this, { run: spawnEffect })
 }

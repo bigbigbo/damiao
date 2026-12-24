@@ -1,9 +1,8 @@
 import { brainPacingNudgePrompt } from '@damiao/prompts'
-import { Clock, Effect, Layer, Option } from 'effect'
-import { DaemonConfig } from '../../platform/config.js'
+import { Clock, Effect, Layer } from 'effect'
 import { BrainInference, InferenceError, TOKEN_BUDGET_EXHAUSTED_MESSAGE } from './domain.js'
 import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
-import { BrainModelConfigStore } from './model-config.js'
+import { PiModelRuntime } from './pi-model-runtime.js'
 import { describePiToolStep } from './pi-activity.js'
 import { outputCapEnforceable } from './pi-guards.js'
 import { trackPiMessageBlocks } from './pi-message-blocks.js'
@@ -31,28 +30,25 @@ function isCompactionNoop(message: string): boolean {
   return message === 'Nothing to compact (session too small)' || message === 'Already compacted'
 }
 
-export const PiInference = Layer.succeed(BrainInference, {
+export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntime, (models): BrainInference['Service'] => ({
   prepareConversationSearch: (cwd, signal) => Effect.tryPromise({
     try: async () => {
       signal.throwIfAborted()
-      const effective = await new BrainModelConfigStore(cwd).getEffectiveModel(cwd)
-      if (!effective.provider || !effective.modelId) return undefined
-      signal.throwIfAborted()
-      const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
-      signal.throwIfAborted()
-      const runtime = await ModelRuntime.create({ signal })
+      const { effectiveBrainModel: effective } = await models.resolveModel(cwd)
+      if (!effective.modelReady || !effective.provider || !effective.modelId) return undefined
+      const runtime = await models.getRuntime()
       signal.throwIfAborted()
       // A virtual model may route each call to a different provider.
       const model = runtime.getPhysicalModel(effective.provider, effective.modelId)
-      if (!model || !runtime.hasConfiguredAuth(model.provider)) return undefined
+      if (!model) return undefined
 
-      return (instructions, prompt, signal) => Effect.tryPromise({
+      return (instructions, prompt, signal) => Clock.currentTimeMillis.pipe(Effect.flatMap((timestamp) => Effect.tryPromise({
         try: async () => {
           signal.throwIfAborted()
           try {
             const result = await runtime.completeSimple(model, {
               systemPrompt: instructions,
-              messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+              messages: [{ role: 'user', content: prompt, timestamp }],
             }, {
               signal, maxRetries: 0, disableContinuation: true,
               // Credential resolution may finish after cancellation, before the provider stream starts.
@@ -67,19 +63,21 @@ export const PiInference = Layer.succeed(BrainInference, {
           }
         },
         catch: inferenceError,
-      })
+      })))
     },
     catch: inferenceError,
   }),
   infer: (request) => Effect.acquireUseRelease(
     Effect.gen(function* () {
-      const config = yield* Effect.serviceOption(DaemonConfig)
       const clock = yield* Clock.Clock
       const session = yield* Effect.tryPromise({
-        try: () => openPiSession(request, {
-          configStore: Option.isSome(config) ? new BrainModelConfigStore(config.value.directory) : undefined,
-          stateDir: Option.isSome(config) ? config.value.directory : undefined,
-        }),
+        try: async () => {
+          models.signal.throwIfAborted()
+          return openPiSession(request, {
+            configStore: models.configStore, modelRuntime: await models.getRuntime(),
+            stateDir: models.directory, agentDir: models.agentDir, deviceId: models.deviceId, homeSignal: models.signal,
+          })
+        },
         catch: inferenceError,
       })
       return { session, clock }
@@ -304,4 +302,4 @@ export const PiInference = Layer.succeed(BrainInference, {
       }),
     ({ session }) => Effect.promise(async () => { await session.dispose() }),
   ),
-})
+})))

@@ -23,11 +23,13 @@ import {
   SquareTerminal,
 } from 'lucide-react'
 import { useId, useMemo, useReducer, useState, type FormEvent } from 'react'
+import { useModelAction } from '../hooks/useModelAction.js'
 import type { SettingsTab } from '../machines/workspaceMachine.js'
 import {
   useBrainModelSettings,
   useUpdateBrainModel,
 } from '../queries/hooks.js'
+import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import type { ApiClient } from '../services/api.js'
 import type { ConversationNotifications } from '../services/conversationNotifications.js'
 import { formatApiError } from '../services/errors.js'
@@ -38,9 +40,10 @@ import {
 } from '../services/payloads.js'
 import { THEME_MODE_LABELS, THEME_MODES, useTheme } from '../services/theme.js'
 import {
-  groupModelsByProvider, initModelSettings, resetModelCommand, selectModelDefaults, selectModelForm,
-  selectModelSettings, updateModelSettings,
+  groupModelsByProvider, initModelSettings, modelTarget, resetModelCommand, selectModelDefaults, selectModelForm,
+  selectModelSettings, targetKey, updateModelSettings,
 } from '../tea/modelSettings.js'
+import { probeCost } from '../tea/providerAuth.js'
 import { selectSettingsContent, selectSettingsNavigation, type SettingsNavigation } from '../tea/settingsNavigation.js'
 import { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
 import { DataPrivacySettingsPanel } from './DataPrivacySettingsPanel.js'
@@ -50,6 +53,9 @@ import { SkillsSettingsPanel } from './SkillsSettingsPanel.js'
 import { SensorsSettingsPanel } from './SensorsSettingsPanel.js'
 import { NotificationSettings } from './NotificationSettings.js'
 import { SoulSettingsPanel } from './SoulSettingsPanel.js'
+import { ModelActionFeedback } from './ModelActionFeedback.js'
+import { ProviderAuthPanel } from './ProviderAuthPanel.js'
+import { CredentialBadges } from './ProviderSourceBadges.js'
 
 export { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
 import { Badge } from './ui/badge.js'
@@ -61,15 +67,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.js'
 export interface SettingsDialogProps {
   readonly open: boolean
   readonly activeTab: SettingsTab
+  readonly focusConnectorId?: SourceId | null
   readonly api: ApiClient
   readonly connectionState: string
   readonly cursorSeq: EventSeq | null
   readonly hasToken: boolean
   readonly assistantName?: string
   readonly effectiveBrainModel?: EffectiveBrainModel | null
+  readonly providerRuntime?: ProviderAuthRuntime
   readonly notifications: ConversationNotifications
   readonly onOpenChange: (open: boolean) => void
-  readonly onSelectTab: (tab: SettingsTab) => void
+  readonly onSelectTab: (tab: SettingsTab, focusConnectorId?: SourceId | null) => void
   readonly onUpdateToken: (token: string) => void
   readonly onClearToken: () => void
   readonly onForceResync: () => void
@@ -96,6 +104,7 @@ export interface ModelSettingsPanelProps {
   readonly cursorSeq: EventSeq | null
   readonly fallbackEffectiveBrainModel?: EffectiveBrainModel | null
   readonly settingsOverride?: BrainModelSettings | null
+  readonly providerRuntime?: ProviderAuthRuntime
   readonly onUpdateToken: (token: string) => void
   readonly onClearToken: () => void
   readonly onForceResync: () => void
@@ -108,6 +117,7 @@ export function ModelSettingsPanel({
   cursorSeq,
   fallbackEffectiveBrainModel = null,
   settingsOverride,
+  providerRuntime,
   onUpdateToken,
   onClearToken,
   onForceResync,
@@ -127,6 +137,9 @@ export function ModelSettingsPanel({
   if (state.baseline !== baseline) dispatch({ type: 'defaultsChanged', baseline })
   const { selectedProvider, selectedModelId, selectedThinkingLevel, modelFeedback, tokenInput } = state
   const { providerOptions, modelsForSelectedProvider, activeDiscoveredModel, modelCommand, token } = selectModelForm(state, groupedModels)
+  const target = effectiveModel?.modelReady === true ? modelTarget(effectiveModel) : null
+  const currentProvider = providerRuntime?.providers.find(({ id }) => id === effectiveModel?.provider)
+  const test = useModelAction(api, targetKey(target))
 
   async function submitModel(reset: boolean) {
     const command = reset ? resetModelCommand : modelCommand
@@ -200,6 +213,16 @@ export function ModelSettingsPanel({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">{effectiveModel?.modelReady === true ? '模型已就绪'
+              : effectiveModel?.modelReady === false ? '模型未就绪' : '模型状态尚未确认'}</Badge>
+            {currentProvider ? <CredentialBadges provider={currentProvider} /> : null}
+            <Button size="xs" disabled={!hasToken || !target || test.busy || updateBrainModelMutation.isPending}
+              onClick={() => void test.run({ test: true, target })}>测试连通性</Button>
+          </div>
+          {target ? <p className="text-[var(--damiao-text-muted)]">{probeCost}</p> : null}
+          <ModelActionFeedback state={test.state} />
+
           {settingsQuery.isError && !settings ? (
             <div className="rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-3 py-2 text-xs text-[var(--damiao-danger-text)]">
               模型列表加载失败：{formatApiError(settingsQuery.error)}
@@ -209,47 +232,36 @@ export function ModelSettingsPanel({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">模型提供方 (Provider)</span>
-              {providerOptions.length > 0 ? (
                 <select
                   aria-label="模型提供方"
                   data-testid="brain-provider-select"
                   value={selectedProvider}
                   onChange={(event) => dispatch({ type: 'providerSelected', provider: event.target.value, groups: groupedModels })}
-                  disabled={!hasToken || updateBrainModelMutation.isPending}
+                  disabled={!hasToken || updateBrainModelMutation.isPending || !providerOptions.length}
                   className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 >
+                  {!providerOptions.length ? <option value="">没有可用提供方</option> : null}
                   {providerOptions.map((provider) => (
                     <option key={provider} value={provider}>
                       {provider}
                     </option>
                   ))}
                 </select>
-              ) : (
-                <input
-                  aria-label="模型提供方"
-                  data-testid="brain-provider-select"
-                  type="text"
-                  value={selectedProvider}
-                  onChange={(event) => dispatch({ type: 'providerTyped', provider: event.target.value })}
-                  placeholder="例如 anthropic / openai"
-                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
-                />
-              )}
             </label>
 
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">秘书模型 (Model)</span>
-              {modelsForSelectedProvider.length > 0 ? (
                 <select
                   aria-label="秘书模型"
                   data-testid="brain-model-select"
                   value={selectedModelId}
                   onChange={(event) => dispatch({ type: 'modelChanged', id: event.target.value, selected: true })}
-                  disabled={!hasToken || updateBrainModelMutation.isPending}
+                  disabled={!hasToken || updateBrainModelMutation.isPending || !modelsForSelectedProvider.length}
                   className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
                 >
-                  {selectedModelId && !modelsForSelectedProvider.some((m) => m.id === selectedModelId) ? (
-                    <option value={selectedModelId}>{selectedModelId} (自定义)</option>
+                  {!modelsForSelectedProvider.length ? <option value={selectedModelId}>没有可选模型</option> : null}
+                  {modelsForSelectedProvider.length && selectedModelId && !activeDiscoveredModel ? (
+                    <option value={selectedModelId} disabled>{selectedModelId}（不可用）</option>
                   ) : null}
                   {modelsForSelectedProvider.map((model) => (
                     <option key={`${model.provider}/${model.id}`} value={model.id}>
@@ -257,17 +269,6 @@ export function ModelSettingsPanel({
                     </option>
                   ))}
                 </select>
-              ) : (
-                <input
-                  aria-label="秘书模型"
-                  data-testid="brain-model-select"
-                  type="text"
-                  value={selectedModelId}
-                  onChange={(event) => dispatch({ type: 'modelChanged', id: event.target.value })}
-                  placeholder="例如 claude-sonnet-4-5"
-                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
-                />
-              )}
             </label>
           </div>
 
@@ -373,6 +374,13 @@ export function ModelSettingsPanel({
         </CardContent>
       </Card>
 
+      {providerRuntime ? <Card>
+        <CardHeader>
+          <CardTitle>提供方与凭据</CardTitle>
+          <CardDescription>连接内置模型、本机服务或自定义端点。共享凭据也可能被 Pi CLI 使用。</CardDescription>
+        </CardHeader>
+        <CardContent><ProviderAuthPanel runtime={providerRuntime} effectiveModel={effectiveModel} /></CardContent>
+      </Card> : null}
 
       <Card>
         <CardHeader className="pb-2.5">
@@ -465,7 +473,9 @@ export function SettingsDialog({
   hasToken,
   assistantName = defaultAssistantName,
   effectiveBrainModel = null,
+  providerRuntime,
   notifications,
+  focusConnectorId: controlledFocus,
   onOpenChange,
   onSelectTab,
   onUpdateToken,
@@ -475,14 +485,18 @@ export function SettingsDialog({
   onReopenThread,
 }: SettingsDialogProps) {
   const { queriesEnabled, activePanel } = selectSettingsContent(open, hasToken, activeTab)
-  const [focusConnectorId, setFocusConnectorId] = useState<SourceId | null>(null)
-
-  if (!open && focusConnectorId !== null) setFocusConnectorId(null)
+  const [localFocus, setLocalFocus] = useState<SourceId | null>(null)
+  const focusConnectorId = controlledFocus === undefined ? localFocus : controlledFocus
+  if (!open && localFocus !== null) setLocalFocus(null)
 
   function navigate(msg: SettingsNavigation) {
     const destination = selectSettingsNavigation(msg)
-    setFocusConnectorId(destination.focusConnectorId)
-    onSelectTab(destination.tab)
+    if (controlledFocus === undefined) {
+      setLocalFocus(destination.focusConnectorId)
+      onSelectTab(destination.tab)
+    } else {
+      onSelectTab(destination.tab, destination.focusConnectorId)
+    }
   }
 
   return (
@@ -490,7 +504,7 @@ export function SettingsDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="设置"
-      description="管理助手、模型、连接、感知、技能、Herdr、主动与通知，以及数据和隐私。"
+      description="管理助手、模型、连接、感知、技能、子代理与编排 (Herdr)、主动与通知，以及数据和隐私。"
       className="w-[calc(100%-1rem)] sm:w-[min(900px,calc(100vw-32px))]"
     >
       <AppearanceSettings />
@@ -499,39 +513,45 @@ export function SettingsDialog({
         onValueChange={(next) => navigate({ type: 'tabSelected', tab: next as SettingsTab })}
         className="min-w-0 wrap-anywhere max-sm:[&_[role=tabpanel]]:p-3"
       >
-        <TabsList className="flex-wrap px-2 sm:px-5">
-          <TabsTrigger value="soul">
-            <Cat className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>助手</span>
-          </TabsTrigger>
-          <TabsTrigger value="model">
-            <Cpu className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>模型</span>
-          </TabsTrigger>
-          <TabsTrigger value="connectors" data-testid="settings-tab-connectors">
-            <Plug className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>连接</span>
-          </TabsTrigger>
-          <TabsTrigger value="sensors" data-testid="settings-tab-sensors">
-            <Radio className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>感知</span>
-          </TabsTrigger>
-          <TabsTrigger value="skills" data-testid="settings-tab-skills">
-            <Puzzle className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>技能</span>
-          </TabsTrigger>
-          <TabsTrigger value="herdr" data-testid="settings-tab-herdr">
-            <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>Herdr</span>
-          </TabsTrigger>
-          <TabsTrigger value="proactive" data-testid="settings-tab-proactive">
-            <BellRing className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>主动与通知</span>
-          </TabsTrigger>
-          <TabsTrigger value="privacy" data-testid="settings-tab-privacy">
-            <Shield className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>数据和隐私</span>
-          </TabsTrigger>
+        <TabsList aria-label="设置分类" className="flex-col items-stretch gap-2 px-2 sm:px-5">
+          <div role="presentation" data-tab-group="basic" className="flex flex-wrap items-center gap-1">
+            <span aria-hidden="true" className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">基础</span>
+            <TabsTrigger value="soul">
+              <Cat className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>助手</span>
+            </TabsTrigger>
+            <TabsTrigger value="model">
+              <Cpu className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>模型</span>
+            </TabsTrigger>
+          </div>
+          <div role="presentation" data-tab-group="extensions" className="flex flex-wrap items-center gap-1 border-t border-[var(--damiao-border-hairline)] pt-2">
+            <span aria-hidden="true" className="mr-1 shrink-0 text-[11px] font-medium text-[var(--damiao-text-muted)] sm:w-14">进阶扩展</span>
+            <TabsTrigger value="connectors" data-testid="settings-tab-connectors">
+              <Plug className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>连接</span>
+            </TabsTrigger>
+            <TabsTrigger value="sensors" data-testid="settings-tab-sensors">
+              <Radio className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>感知</span>
+            </TabsTrigger>
+            <TabsTrigger value="skills" data-testid="settings-tab-skills">
+              <Puzzle className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>技能</span>
+            </TabsTrigger>
+            <TabsTrigger value="herdr" data-testid="settings-tab-herdr">
+              <SquareTerminal className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>子代理与编排 (Herdr)</span>
+            </TabsTrigger>
+            <TabsTrigger value="proactive" data-testid="settings-tab-proactive">
+              <BellRing className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>主动与通知</span>
+            </TabsTrigger>
+            <TabsTrigger value="privacy" data-testid="settings-tab-privacy">
+              <Shield className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>数据和隐私</span>
+            </TabsTrigger>
+          </div>
         </TabsList>
 
         <TabsContent value="soul">
@@ -545,6 +565,7 @@ export function SettingsDialog({
             connectionState={connectionState}
             cursorSeq={cursorSeq}
             fallbackEffectiveBrainModel={effectiveBrainModel}
+            providerRuntime={providerRuntime}
             onUpdateToken={onUpdateToken}
             onClearToken={onClearToken}
             onForceResync={onForceResync}

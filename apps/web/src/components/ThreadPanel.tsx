@@ -2,6 +2,7 @@ import {
   defaultAssistantName,
   type BrainQueueSnapshot,
   type Decision,
+  type EffectiveBrainModel,
   type EventSeq,
   type JsonValue,
   type MessageReadReceipt,
@@ -9,7 +10,7 @@ import {
   type ThreadId,
 } from '@damiao/contracts'
 import { Archive, ChevronUp } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.js'
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
@@ -17,15 +18,22 @@ import type { ComposerSession } from '../machines/composerSessions.js'
 import { draftsWithoutReplies, splitQueuedMessages } from '../queries/activityProjection.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import {
+  useBrainFailures,
   useChatAssets,
   useConversationHistory,
   useReadReceipts,
   useReplyThread,
   useThreadMessages,
 } from '../queries/hooks.js'
+import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import { mergeReadReceiptRecords } from '../queries/sync.js'
+import { useOnboarding } from '../queries/onboarding.js'
+import { actionReceiptHosts, type ReceiptNavigation } from '../tea/onboarding.js'
+import { ActionReceiptBar } from './OnboardingCards.js'
 import type { ApiClient } from '../services/api.js'
 import { mapAssetsToReplies } from '../services/assets.js'
+import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
+import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls } from './ConversationHistoryControls.js'
@@ -46,6 +54,11 @@ import { Button } from './ui/button.js'
 
 export interface ThreadPanelProps {
   readonly assistantName?: string
+  readonly effectiveBrainModel?: EffectiveBrainModel | null
+  readonly providerRuntime?: ProviderAuthRuntime
+  readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
+  readonly onOpenModelSettings?: () => void
+  readonly onViewActionReceipt?: (destination: ReceiptNavigation) => void
   readonly api: ApiClient
   readonly threadId: ThreadId
   readonly unreadDividerAfterSeq?: number | undefined
@@ -63,6 +76,7 @@ export interface ThreadPanelProps {
   readonly isStoppingBrain?: boolean
   readonly onStopBrain?: () => void
   readonly onOpenThread: (threadId: ThreadId) => void
+  readonly returnToMainLink?: ReactNode
   readonly onOpenAsset?: (assetId: string) => void
   readonly bookmarks?: MessageItemProps['bookmarks']
   readonly composerSession?: ComposerSession
@@ -76,6 +90,11 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({
   assistantName = defaultAssistantName,
+  effectiveBrainModel,
+  providerRuntime,
+  brainModels = [],
+  onOpenModelSettings,
+  onViewActionReceipt,
   api,
   threadId,
   unreadDividerAfterSeq,
@@ -89,10 +108,11 @@ export function ThreadPanel({
   streamingDrafts,
   activeBrainMessages = [],
   brainQueue,
-  brainFailures = {},
+  brainFailures: suppliedBrainFailures,
   isStoppingBrain = false,
   onStopBrain,
   onOpenThread,
+  returnToMainLink,
   onOpenAsset,
   bookmarks,
   composerSession,
@@ -100,6 +120,8 @@ export function ThreadPanel({
   onLoadAppPreview,
 }: ThreadPanelProps) {
   const threadQuery = useThreadMessages(api, threadId)
+  const cachedBrainFailures = useBrainFailures().data
+  const brainFailures = suppliedBrainFailures ?? cachedBrainFailures ?? {}
   const history = useConversationHistory(api, threadId, aroundSeq)
   const browsingHistory = aroundSeq !== undefined
   const messages = browsingHistory ? history.messages : threadQuery.messages
@@ -109,6 +131,7 @@ export function ThreadPanel({
   const fetchingOlder = browsingHistory ? history.isFetchingPreviousPage : threadQuery.isFetchingNextPage
   const threadAssets = useChatAssets(api, Boolean(onOpenAsset), threadId)
   const globalReadReceiptsQuery = useReadReceipts()
+  const onboarding = useOnboarding()
   const replyMutation = useReplyThread(api, threadId)
   const session = useResolvedComposerSession(composerSession, threadId)
   const mergedReadReceipts = mergeReadReceiptRecords(
@@ -148,7 +171,10 @@ export function ThreadPanel({
   const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
   const isRunning = visibleDrafts.some((draft) => !draft.settledBy) || replyMutation.isPending || Boolean(pendingSource)
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
+  const decisionById = new Map(threadDecisions.map((decision) => [decision.id, decision]))
+  const needsModel = effectiveBrainModel !== undefined && effectiveBrainModel?.modelReady !== true
   async function handleReply(payload: ComposerSubmission) {
+    if (needsModel) throw new Error('请先连接模型，再发送消息。')
     if (!currentThread || currentThread.status === 'closed') {
       throw new Error('该旁聊已归档，无法发送消息。')
     }
@@ -163,6 +189,9 @@ export function ThreadPanel({
   const hasContent = messages.length > 0 || threadDecisions.length > 0
   const assetsByReply = mapAssetsToReplies(messages, threadAssets)
   const unreadDividerMessageId = browsingHistory ? undefined : findUnreadDividerMessageId(timelineMessages, unreadDividerAfterSeq)
+  const receiptsByHost = actionReceiptHosts(messages, threadDecisions, [
+    ...Object.values(onboarding.actionReceipts), ...(browsingHistory ? history : threadQuery).actionReceipts,
+  ].filter((receipt) => receipt.threadId === threadId))
 
   return (
     <section
@@ -197,14 +226,17 @@ export function ThreadPanel({
 
           {!browsingHistory && !hasContent && !threadQuery.isLoading ? (
             <div className="py-8 text-center text-xs text-[var(--damiao-text-muted)]">
-              {isArchived
+              <p>{isArchived
                 ? '该归档旁聊暂无历史消息。'
-                : '独立旁聊已就绪，此处的讨论与主对话严格隔离，写下第一句即可开始。'}
+                : '独立旁聊已就绪，此处的讨论与主对话严格隔离，写下第一句即可开始。'}</p>
+              {!isArchived ? returnToMainLink : null}
             </div>
           ) : null}
 
           {[
             ...timelineMessages.flatMap((message, index) => {
+              const meta = extractMessageMeta(message, decisionById)
+              const failure = brainFailures[message.id]
               const previous = index > 0 ? timelineMessages[index - 1] : undefined
               const showTime = shouldShowTimeDivider(previous, message)
               const showUnread = unreadDividerMessageId === message.id
@@ -212,10 +244,16 @@ export function ThreadPanel({
               if (showTime) items.push(<TimeDivider key={`time:${message.id}`} iso={message.createdAt} />)
               if (showUnread) items.push(<UnreadDivider key={`unread:${message.id}`} />)
               items.push(
-                <ConversationTurn key={turnMessageKey(message)} messageItem={{
+                <ConversationTurn key={turnMessageKey(message, meta.replyToMessageId)}
+                  afterMessage={<ActionReceiptBar receipts={receiptsByHost.get(message.id)} onView={onViewActionReceipt} />} messageItem={{
                   message, assistantName,
                   readReceipt: mergedReadReceipts[message.id],
-                  brainFailure: brainFailures[message.id],
+                  brainFailure: failure,
+                  linkedDecision: meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined,
+                  onAnswerDecision, onLoadAppPreview,
+                  onConfigureModel: onOpenModelSettings,
+                  onRetry: failure && showLiveActivity ? () => handleReply(replayMessage(message)) : undefined,
+                  retryDisabled: needsModel || isRunning,
                   assets: assetsByReply.get(message.id),
                   assetApi: api, bookmarks, onOpenAsset, onOpenThreadById: onOpenThread,
                   onReply: showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined,
@@ -233,13 +271,12 @@ export function ThreadPanel({
             <BrainStreamingCard assistantName={assistantName} />
           ) : null}
 
-          {threadDecisions.map((decision) => (
-            <DecisionCard
-              key={decision.id}
+          {threadDecisions.filter((decision) => !hasProposalCard(decision)).map((decision) => (
+            <div key={decision.id}><DecisionCard
               decision={decision}
               onAnswer={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
-            />
+            /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} onView={onViewActionReceipt} /></div>
           ))}
 
           <div ref={bottomRef} />
@@ -278,6 +315,11 @@ export function ThreadPanel({
                 testId="thread-composer"
                 assistantName={assistantName}
                 session={session}
+                modelReady={!needsModel}
+                onConfigureModel={onOpenModelSettings}
+                modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
+                  model={effectiveBrainModel ?? null} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}
+                /> : undefined}
                 uploadImage={api.uploadImage}
                 onSubmit={handleReply}
               />

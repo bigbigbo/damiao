@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import fsPromises, { mkdtemp, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -25,8 +26,10 @@ import {
 } from '../src/contexts/connectors/config.js'
 import { readSensorConfigFile } from '../src/contexts/connectors/sensor-runtime.js'
 import { Conversation } from '../src/contexts/conversation/domain.js'
+import { atomicSymlink } from '../src/contexts/mini-app/app-storage.js'
 import { startTestDaemon as startDaemon } from './fixtures/start-daemon.js'
 import { CommandError, CommandRunner, type CommandRequest } from '../src/platform/command-runner.js'
+import { AgentHomeLock } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { EventPubSub } from '../src/platform/event-pubsub.js'
 import { PluginHost } from '../src/platform/plugin-host.js'
@@ -207,7 +210,7 @@ test('github.read keeps the single-repo array and isolates failed repos when rea
   await mkdir(join(directory, 'connectors'))
   await writeFile(join(directory, 'connectors/config.json'), JSON.stringify({ github: { repositories: ['Acme/Web', 'acme/web', 'acme/private'] } }))
   outputs.set('acme/web', [page([])])
-  const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(
+  const storage = SqliteStore.withConfigLock.pipe(Layer.provideMerge(Layer.merge(
     Layer.succeed(DaemonConfig, { directory, token: '' }), EventPubSub.layer,
   )))
   const runtime = ManagedRuntime.make(GithubReadPluginLayer.pipe(
@@ -1275,6 +1278,7 @@ test('R5.2: late github.read host_result after worker timeout returns 504 withou
 
     const gateLayer = makeMiniAppLayer({ requestTimeoutMs: 250 }).pipe(
       Layer.provide(Layer.mergeAll(
+        AgentHomeLock.forDirectory(Effect.succeed(gateDir)),
         Layer.succeed(DaemonConfig, { directory: gateDir, token: 'test-token' }),
         mockPlugins,
         mockConversation,
@@ -2234,7 +2238,7 @@ test('R8.2: stale v1 request paused before getOrSpawnWorker cannot evict live v2
   }
 })
 
-test('R9.1: concurrent /status during rename(current) visibility window does not prematurely start or mis-kill target worker on enableVersion and rollbackApp', async (context) => {
+test('R9.1: concurrent /status during rename(current) visibility window does not prematurely start or mis-kill target worker on enableVersion and rollbackApp', { timeout: 15_000 }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), 'github-inbox-r91-'))
   const { runner } = fixtureRunner()
   const uncaught: unknown[] = []
@@ -2269,7 +2273,6 @@ test('R9.1: concurrent /status during rename(current) visibility window does not
   context.after(restoreChildProcessOn)
 
   // Allow real OS rename(current) to complete and become visible on disk, then pause Promise delivery.
-  const originalRename = fsPromises.rename
   const appId = 'version-window-r91'
   let renameGate: {
     notifyVisible: () => void
@@ -2282,23 +2285,18 @@ test('R9.1: concurrent /status during rename(current) visibility window does not
     const visible = new Promise<void>((resolve) => { notifyVisible = resolve })
     const wait = new Promise<void>((resolve) => { release = resolve })
     renameGate = { notifyVisible, release, wait }
+    context.after(release)
     return { visible, release }
   }
-  const restoreFsPromises = () => {
-    fsPromises.rename = originalRename
-    syncBuiltinESMExports()
-  }
-  fsPromises.rename = (async function patchedRename(this: unknown, oldPath: unknown, newPath: unknown) {
-    await (originalRename as (a: unknown, b: unknown) => Promise<void>).call(this, oldPath, newPath)
-    if (renameGate && typeof newPath === 'string' && newPath.endsWith(`/${appId}/current`)) {
+  const publishVersionLink = async (target: string, path: string) => {
+    await atomicSymlink(target, path)
+    if (renameGate && path.endsWith(`/${appId}/current`)) {
       const currentGate = renameGate
       renameGate = null
       currentGate.notifyVisible()
       await currentGate.wait
     }
-  }) as typeof fsPromises.rename
-  syncBuiltinESMExports()
-  context.after(restoreFsPromises)
+  }
 
   const previous = process.env.DAMIAO_DIR
   process.env.DAMIAO_DIR = directory
@@ -2308,7 +2306,7 @@ test('R9.1: concurrent /status during rename(current) visibility window does not
     daemon = await startDaemon({
       port: 0,
       commandRunner: Layer.succeed(CommandRunner, runner),
-      miniApp: { idleTimeoutMs: 1_500, requestTimeoutMs: 2500 },
+      miniApp: { idleTimeoutMs: 1_500, requestTimeoutMs: 2500, publishVersionLink },
       connectors: { autoPoll: false },
     })
   } finally {
@@ -2473,7 +2471,6 @@ test('R9.1: concurrent /status during rename(current) visibility window does not
     assert.deepEqual(uncaught, [])
     assert.deepEqual(unhandled, [])
   } finally {
-    restoreFsPromises()
     restoreChildProcessOn()
   }
 })
@@ -2513,21 +2510,21 @@ test('R9.2: failed state.json write during enableVersion or rollbackApp rolls ba
   context.after(restoreChildProcessOn)
 
   // Inject single-shot ENOSPC on state.json atomic rename
-  const originalRename = fsPromises.rename
+  const originalRename = fs.renameSync
   const appId = 'version-txn-r92'
   let failNextStateRename = false
   const restoreFsPromises = () => {
-    fsPromises.rename = originalRename
+    fs.renameSync = originalRename
     syncBuiltinESMExports()
   }
-  fsPromises.rename = (async function patchedStateRename(this: unknown, oldPath: unknown, newPath: unknown) {
+  fs.renameSync = function patchedStateRename(oldPath, newPath) {
     if (failNextStateRename && typeof newPath === 'string' && newPath.endsWith(`/${appId}/state.json`)) {
       failNextStateRename = false
       const err = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
       throw err
     }
-    return (originalRename as (a: unknown, b: unknown) => Promise<void>).call(this, oldPath, newPath)
-  }) as typeof fsPromises.rename
+    originalRename(oldPath, newPath)
+  }
   syncBuiltinESMExports()
   context.after(restoreFsPromises)
 

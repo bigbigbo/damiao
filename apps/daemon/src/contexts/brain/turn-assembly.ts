@@ -1,4 +1,4 @@
-import { ClientRequestId, NonBlank, type JsonValue, type Message } from '@damiao/contracts'
+import { ClientRequestId, DeclinableCapability, NonBlank, type JsonValue, type Message } from '@damiao/contracts'
 import { parkedHerdrContextPrompt, proactiveTurnInstructions, scheduleTimeContextPrompt, sideChatRule } from '@damiao/prompts'
 import { Effect, Schema } from 'effect'
 import type { HerdrGateway } from '../../platform/herdr-gateway.js'
@@ -17,14 +17,16 @@ import { proactiveCheckpointTool, proactiveTools } from '../proactive/tools.js'
 import type { Schedules } from '../schedules/infra.js'
 import { scheduleTool } from '../schedules/tool.js'
 import type { CapabilitySettings } from './capabilities.js'
+import { capabilitySuggestionsEnabled, createCapabilitySuggestionSlot, readCapabilityReadiness } from './capability-suggestions.js'
 import type { BrainMiniAppGate, BrainTool } from './domain.js'
 import { herdrReplyTool } from './herdr-coordinator.js'
 import type { HerdrOrchestrationService } from './herdr-dispatch.js'
 import { awaitingHerdrReplies } from './herdr-session.js'
 import { inferenceError } from './inference-errors.js'
+import { readDeclinedCapabilities } from './onboarding-store.js'
 import { probeHerdrEnvironment, type OrchestrationPreferences } from './orchestration-prefs.js'
 import { readSoul } from './soul.js'
-import { herdrReady, loadStandingMarkdownFromDir } from './standing-context.js'
+import { herdrReady, loadStandingMarkdownFromDir, renderCapabilityGapHint } from './standing-context.js'
 
 const SideChatToolInput = Schema.Struct({
   title: NonBlank.check(Schema.isMaxLength(80)),
@@ -139,7 +141,8 @@ export function makeTurnAssembler({
         threadId: message.threadId, messageId: review ? null : message.id,
       }, { canCurate: !review }))
       if (proactive && isMain && message.role === 'user') {
-        tools.push(...proactiveTools(proactive, review ? `review:${review.runId}` : `message:${message.id}`, isAccepting, Boolean(review))
+        tools.push(...proactiveTools(proactive, review ? `review:${review.runId}` : `message:${message.id}`,
+          isAccepting, Boolean(review), review ? undefined : message.id)
           .map((item) => item.name !== 'focus' ? item : {
             ...item,
             async execute(input: unknown, signal?: AbortSignal) {
@@ -185,10 +188,37 @@ export function makeTurnAssembler({
       const excludeMcpConnectorIds = ambientContext
         ? yield* Effect.promise(() => ambientContext.connectorRegistry.listEnabledMcpConnectorIds().catch(() => undefined))
         : undefined
+      let gapHint = ''
+      let capabilitySuggestion: ReturnType<typeof createCapabilitySuggestionSlot> | undefined
+      if (isMain && message.role === 'user' && !review && capabilitySuggestionsEnabled()) {
+        const initiallyDeclined = yield* store.read(readDeclinedCapabilities)
+        const readReadiness = (environment: Pick<typeof probe, 'skillEnabled' | 'state'>) => readCapabilityReadiness(
+          ambientContext, capabilities, environment.skillEnabled ? environment.state : 'disabled',
+        )
+        const readiness = DeclinableCapability.literals.every((category) => initiallyDeclined.includes(category))
+          ? null : yield* Effect.promise(() => readReadiness(probe).catch(() => null))
+        if (readiness) {
+          const declined = yield* store.read(readDeclinedCapabilities)
+          if (capabilitySuggestionsEnabled()) {
+            gapHint = renderCapabilityGapHint(readiness, declined)
+            if (gapHint) {
+              capabilitySuggestion = createCapabilitySuggestionSlot(store, async () => {
+                const [runtime, skillEnabled] = await Promise.all([
+                  herdr.probeStatus(), Effect.runPromise(Effect.try(() => capabilities.herdrEnabled())),
+                ])
+                return readReadiness({ state: runtime.state, skillEnabled })
+              }, isAccepting)
+              tools.push(capabilitySuggestion.tool)
+            }
+          }
+        }
+      }
       return {
         cwd: directory, tools, soul, herdrEnvironment, ...assetGuardFor(assets),
         ...(excludeMcpConnectorIds?.size ? { excludeMcpConnectorIds } : {}),
-        instructions: [standingMd + scheduleContext + parkedContext, ...(review ? [proactiveTurnInstructions] : [])].join('\n\n'),
+        instructions: [standingMd + scheduleContext + parkedContext, gapHint, ...(review ? [proactiveTurnInstructions] : [])]
+          .filter(Boolean).join('\n\n'),
+        capabilitySuggestion,
       }
     })
   }

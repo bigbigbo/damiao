@@ -25,6 +25,7 @@ function readMediaMatch(query: string, fallback: boolean): boolean {
 export interface DamiaoLiveDeskProps {
   readonly assistantName?: string
   readonly mood: DamiaoMood
+  readonly modelReady?: boolean
   readonly streamingStepLabel?: string | null
   readonly liveActivity?: LiveActivitySnapshot | null
   readonly unreadTotal?: number
@@ -36,6 +37,7 @@ export interface DamiaoLiveDeskProps {
 export function DamiaoLiveDesk({
   assistantName = defaultAssistantName,
   mood,
+  modelReady,
   streamingStepLabel = null,
   liveActivity = null,
   unreadTotal = 0,
@@ -81,11 +83,12 @@ export function DamiaoLiveDesk({
   const scene = useMemo(
     () => deriveDamiaoScene({
       mood,
+      modelReady,
       streamingStepLabel,
       liveActivity,
       unreadTotal,
     }),
-    [mood, streamingStepLabel, liveActivity, unreadTotal],
+    [mood, modelReady, streamingStepLabel, liveActivity, unreadTotal],
   )
 
   const activeSceneId = scene.id

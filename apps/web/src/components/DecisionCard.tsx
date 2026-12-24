@@ -1,4 +1,5 @@
-import type { Decision, JsonValue, ThreadId } from '@damiao/contracts'
+import { DecisionKind, type ClientRequestId, type Decision, type JsonValue, type ThreadId } from '@damiao/contracts'
+import { Schema } from 'effect'
 import { AppWindow, ArrowUpRight, Eye, Send } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { formatApiError } from '../services/errors.js'
@@ -14,6 +15,7 @@ import {
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from './ui/card.js'
+import { OrchestrationProposalCard, ProfileProposalCard, type ProposalCardActions } from './OnboardingProposalCards.js'
 
 export interface DecisionCardProps {
   readonly decision: Decision
@@ -23,13 +25,28 @@ export interface DecisionCardProps {
     readonly decision: Decision
     readonly status: 'approved' | 'rejected'
     readonly answer?: JsonValue
+    readonly clientRequestId?: ClientRequestId
   }) => Promise<void>
+  readonly proposalActions?: ProposalCardActions
   readonly onOpenThread?: (threadId: ThreadId) => void
   readonly onOpenAnchorThread?: () => void
   readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
 }
 
-export function DecisionCard({
+export function DecisionCard(props: DecisionCardProps) {
+  const { decision, proposalActions } = props
+  if (!Schema.is(DecisionKind)(decision.kind)) return (
+    <div className="damiao-onboarding-note space-y-1 text-xs" data-testid="unknown-decision-card">
+      <p className="font-semibold">此版本暂不支持处理这项决策</p>
+      <p className="wrap-anywhere text-[var(--damiao-text-muted)]">{decision.kind} · 只读</p>
+    </div>
+  )
+  if (decision.kind === 'profile_update') return <ProfileProposalCard {...props} {...proposalActions} />
+  if (decision.kind === 'orchestration_setup') return <OrchestrationProposalCard {...props} {...proposalActions} />
+  return <ExistingDecisionCard {...props} />
+}
+
+function ExistingDecisionCard({
   decision,
   isSubmitting = false,
   compact = false,
