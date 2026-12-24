@@ -41,17 +41,18 @@ function QueuedMessageRow({ message, canSteer, steerBrain }: {
         <span className="min-w-0 flex-1 truncate text-xs text-[var(--damiao-text-primary)]" title={message.content}>
           {message.content}
         </span>
-        <Button
-          variant="outline"
-          size="xs"
-          className="h-6 shrink-0 rounded-full px-2 text-[11px]"
-          data-testid={`message-steer-${message.id}`}
-          disabled={!canSteer || pending || accepted}
-          title={!canSteer && !pending && !accepted ? '当前暂不可插队' : undefined}
-          onClick={() => steer({ messageId: message.id, threadId: message.threadId })}
-        >
-          {pending ? '插队中...' : accepted ? '已插队' : '插队'}
-        </Button>
+        <span className="inline-flex shrink-0" title={!canSteer && !pending && !accepted ? '当前暂不可插队' : undefined}>
+          <Button
+            variant="outline"
+            size="xs"
+            className="h-6 rounded-full px-2 text-[11px]"
+            data-testid={`message-steer-${message.id}`}
+            disabled={!canSteer || pending || accepted}
+            onClick={() => steer({ messageId: message.id, threadId: message.threadId })}
+          >
+            {pending ? '插队中...' : accepted ? '已插队' : '插队'}
+          </Button>
+        </span>
       </div>
       {notice ? <p role="status" className="text-[11px] text-[var(--damiao-text-secondary)]">{notice}</p> : null}
     </li>

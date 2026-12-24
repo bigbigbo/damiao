@@ -251,7 +251,7 @@ export function ThreadPanel({
             unreadCount={unreadCount}
             onClick={() => scrollToLatest()}
           />
-          <div className={queuedMessages.length ? 'pointer-events-auto damiao-composer-stack' : 'pointer-events-auto'}>
+          <div className={showLiveActivity ? 'pointer-events-auto damiao-composer-stack' : 'pointer-events-auto'}>
             <QueuedMessagesTray queuedMessages={queuedMessages} brainQueue={brainQueue} steerBrain={api.steerBrain} />
             {browsingHistory && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : null}
             {isArchived ? (

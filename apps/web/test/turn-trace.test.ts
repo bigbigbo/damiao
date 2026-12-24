@@ -394,23 +394,22 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
       t.after(async () => { await act(() => root.unmount()); client.clear(); restore() })
 
-      const running = message('user', { threadId, seq: EventSeq.make(2) })
+      const running = message('user', { threadId, seq: EventSeq.make(2), content: 'Question in progress' })
       const row = (id: string, seq: number) => message('user', { id: MessageId.make(id), seq: EventSeq.make(seq), threadId })
-      const queued = { ...row('queued-one', 3), createdAt: '2026-01-02T03:13:00.000Z' }
+      const queued = { ...row('queued-one', 3), createdAt: '2026-01-02T03:13:00.000Z', content: 'Queued follow-up' }
       const reply = message('assistant', { threadId, seq: EventSeq.make(4), createdAt: '2026-01-02T03:20:00.000Z' })
       const next = { ...row('queued-two', 5), createdAt: '2026-01-02T03:40:00.000Z' }
       const old = row('already-read', 1)
       const messages = [old, running, queued, reply, next]
       const runningTurn = { messageId: running.id, threadId, canSteer: true }
       const snapshot: BrainQueueSnapshot = {
-        queuedMessageIds: [next.id, MessageId.make('outside-lane'), queued.id, reply.id],
+        queuedMessageIds: [next.id, MessageId.make('outside-lane'), queued.id, next.id, reply.id, queued.id],
         running: runningTurn,
       }
       const thread: Thread | undefined = threadId
         ? { id: threadId, title: null, summary: null, status: 'open', version: 1, updatedAt }
         : undefined
       const page = { thread, messages, nextBefore: null }
-      if (threadId) client.setQueryData(queryKeys.thread(threadId), { pages: [page], pageParams: [undefined] })
       client.setQueryData(['conversationHistory', threadId, queued.seq], { pages: [page], pageParams: [{ aroundSeq: queued.seq }] })
       const requests: unknown[] = []
       const response = Promise.withResolvers<Response>()
@@ -431,8 +430,12 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       const item = (id: string) => query(`message-item-${id}`)
       const tray = () => query('queued-messages-tray')
       const composer = () => query(threadId ? 'thread-composer' : 'main-composer')
+      const stack = () => window.document.querySelector('.damiao-timeline-dock .damiao-composer-stack')
+      const timelineIds = () => [...window.document.querySelectorAll('[data-testid^="message-item-"]')]
+        .map((node) => node.id)
       const status = () => button(queued.id)?.closest('li')?.querySelector('[role="status"]')?.textContent
       type LaneProps = {
+        liveMessages: readonly Message[]
         brainQueue?: BrainQueueSnapshot
         streamingDrafts?: readonly StreamingDraft[]
         readReceipts?: Readonly<Record<string, MessageReadReceipt>>
@@ -440,19 +443,30 @@ test('both conversations dock queued messages in FIFO order and steer without mo
         aroundSeq?: EventSeq
         listedThread?: Thread
       }
-      function Lane({ aroundSeq, listedThread, streamingDrafts = [], readReceipts = { [old.id]: receiptFor(old.id) }, ...activity }: LaneProps) {
+      function Lane({ liveMessages, aroundSeq, listedThread, streamingDrafts = [],
+        readReceipts = { [old.id]: receiptFor(old.id) }, ...activity }: LaneProps) {
         const history = useConversationHistory(api, null, threadId ? undefined : aroundSeq)
         const props = { ...activity, streamingDrafts, readReceipts, unreadDividerAfterSeq: running.seq,
           pendingDecisions: [], onExitHistory() {}, async onAnswerDecision() {} }
         return threadId
           ? createElement(ThreadPanel, { ...props, api, threadId, aroundSeq, listedThread, onOpenThread() {} })
-          : createElement(MainTimeline, { ...props, messages: aroundSeq === undefined ? messages : history.messages,
+          : createElement(MainTimeline, { ...props, messages: aroundSeq === undefined ? liveMessages : history.messages,
               history: aroundSeq === undefined ? undefined : history, steerBrain: api.steerBrain,
               isLoading: false, isFetchingOlder: false, hasOlderMessages: false,
               onLoadOlder() {}, onOpenThreadById() {}, async onSendMessage() {} })
       }
-      const render = (props: LaneProps) =>
-        act(() => root.render(createElement(QueryClientProvider, { client }, createElement(Lane, props))))
+      const render = (props: Omit<LaneProps, 'liveMessages'>, liveMessages: readonly Message[] = messages) =>
+        act(async () => {
+          if (threadId) {
+            client.setQueryData(queryKeys.thread(threadId), { pages: [{ ...page, messages: liveMessages }], pageParams: [undefined] })
+          }
+          root.render(createElement(QueryClientProvider, { client }, createElement(Lane, { ...props, liveMessages })))
+          await new Promise<void>((resolve) => notifyManager.schedule(resolve))
+        })
+      const press = (element: HTMLElement) => act(async () => {
+        element.click()
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+      })
       const flush = async (when: () => boolean) => {
         for (let i = 0; i < 10 && !when(); i += 1) {
           await act(() => new Promise<void>((resolve) => notifyManager.schedule(resolve)))
@@ -460,16 +474,26 @@ test('both conversations dock queued messages in FIFO order and steer without mo
         assert.ok(when())
       }
 
-      await render({ brainQueue: { ...snapshot, queuedMessageIds: [] } })
-      assert.ok(item(queued.id))
+      const beforeQueuedMessages = [old, running, reply]
+      await render({ brainQueue: { ...snapshot, queuedMessageIds: [] } }, beforeQueuedMessages)
       assert.equal(tray(), null)
+      const initialStack = stack()
+      assert.ok(initialStack)
+      const initialComposer = composer()
+      assert.equal(initialComposer?.parentElement, initialStack)
 
+      await render({ brainQueue: snapshot }, beforeQueuedMessages)
+      assert.equal(tray(), null)
+      assert.equal(item(queued.id), null)
+      assert.equal(item(next.id), null)
       await render({ brainQueue: snapshot })
       assert.equal(item(queued.id), null)
       assert.equal(item(next.id), null)
       assert.ok(item(reply.id))
-      assert.equal(tray()?.nextElementSibling, composer())
-      assert.ok(tray()?.closest('.damiao-timeline-dock'))
+      assert.equal(stack(), initialStack)
+      assert.equal(composer(), initialComposer)
+      assert.equal(tray()?.parentElement, initialStack)
+      assert.equal(tray()?.nextElementSibling, initialComposer)
       assert.match(tray()?.textContent ?? '', /排队中 · 2/)
       assert.deepEqual([...tray()!.querySelectorAll('button')].map((node) => node.dataset.testid),
         [`message-steer-${next.id}`, `message-steer-${queued.id}`])
@@ -483,14 +507,27 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       assert.equal(button(running.id), null)
       assert.equal(button(old.id), null)
 
+      await press(query(`message-share-${reply.id}`)!)
+      const dialog = query('share-card-dialog')
+      assert.ok(dialog)
+      const includeQuestion = [...dialog.querySelectorAll<HTMLButtonElement>('[role="switch"]')]
+        .find((element) => element.textContent?.trim() === '附带提问')
+      assert.ok(includeQuestion)
+      await press(includeQuestion)
+      assert.equal(query('share-card')?.querySelector('.share-card-question')?.textContent, running.content)
+      await press(dialog.querySelector<HTMLButtonElement>('[aria-label="关闭分享"]')!)
+      assert.equal(query('share-card-dialog'), null)
+
       for (const turn of [null, { ...runningTurn, canSteer: false }, { ...runningTurn, threadId: threadId ? null : ThreadId.make('other') }]) {
         await render({ brainQueue: { ...snapshot, running: turn } })
         assert.equal(item(queued.id), null)
         assert.equal(button(queued.id)?.textContent, '插队')
         assert.equal(button(queued.id)?.disabled, true)
+        assert.equal(button(queued.id)?.parentElement?.title, '当前暂不可插队')
       }
       await render({ brainQueue: snapshot })
       assert.equal(button(next.id)?.textContent, '插队')
+      assert.equal(button(next.id)?.parentElement?.hasAttribute('title'), false)
       await act(() => {
         button(queued.id)?.click()
         button(queued.id)?.click()
@@ -518,7 +555,7 @@ test('both conversations dock queued messages in FIFO order and steer without mo
 
       await render({ brainQueue: { ...snapshot, queuedMessageIds: [next.id] } })
       assert.equal(button(queued.id), null)
-      assert.ok(item(queued.id))
+      assert.deepEqual(timelineIds(), [old, running, queued, reply].map(({ id }) => `message-${id}`))
 
       await render({ brainQueue: { ...snapshot, running: { ...runningTurn, messageId: next.id } } })
       assert.equal(button(next.id), null)
@@ -530,11 +567,14 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       assert.ok(item(queued.id)?.contains(query(`message-read-receipt-${queued.id}`)))
       assert.ok(item(next.id)?.contains(query(`message-brain-failure-${next.id}`)))
       assert.equal(tray(), null)
+      assert.equal(stack(), initialStack)
+      assert.equal(composer(), initialComposer)
 
       await render({ brainQueue: snapshot, aroundSeq: queued.seq })
       assert.ok(item(queued.id))
       assert.ok(item(next.id))
       assert.equal(tray(), null)
+      assert.equal(stack(), null)
       assert.equal(query('unread-divider'), null)
 
       if (thread) {
@@ -542,6 +582,7 @@ test('both conversations dock queued messages in FIFO order and steer without mo
         assert.ok(item(queued.id))
         assert.ok(item(next.id))
         assert.equal(tray(), null)
+        assert.equal(stack(), null)
         assert.ok(query('thread-readonly-banner'))
       }
     })

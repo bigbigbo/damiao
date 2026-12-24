@@ -243,7 +243,7 @@ export function MainTimeline({
             unreadCount={unreadCount}
             onClick={() => scrollToLatest()}
           />
-          <div className={queuedMessages.length ? 'pointer-events-auto damiao-composer-stack' : 'pointer-events-auto'}>
+          <div className={history && onExitHistory ? 'pointer-events-auto' : 'pointer-events-auto damiao-composer-stack'}>
             <QueuedMessagesTray queuedMessages={queuedMessages} brainQueue={brainQueue} steerBrain={steerBrain} />
             {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer
               placeholder="交代任务、追问进展，或随手记下一件事..."
