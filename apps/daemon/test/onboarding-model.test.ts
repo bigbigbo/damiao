@@ -14,6 +14,7 @@ import { TestClock } from 'effect/testing'
 import { EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { testModelConnectivity } from '../src/contexts/brain/connectivity-test.js'
 import { BrainInference } from '../src/contexts/brain/domain.js'
+import { captureModelHttpError, describeModelFailure, recordModelResult } from '../src/contexts/brain/model-request-errors.js'
 import { makeModelTransport } from '../src/contexts/brain/model-transport.js'
 import { OnboardingService } from '../src/contexts/brain/onboarding-service.js'
 import {
@@ -279,10 +280,12 @@ test('real Pi built-in provider requests', async (suite) => {
     const selected = { provider: copilotProvider, modelId: copilotModel }
     const bodies: Record<string, unknown>[] = []
     let includeParameter = false
+    let unavailable = false
     mockRemote(context, async (request) => {
       assert.equal(request.url, `${copilotBusiness}/chat/completions`)
       assert.ok(request.headers.get('authorization') === `Bearer ${copilotAccess('business')}`)
       bodies.push(await request.json() as Record<string, unknown>)
+      if (unavailable) return Response.json({ error: { message: `401 ${echo}` } }, { status: 503 })
       return includeParameter
         ? Response.json({ error: { param: 'reasoning_effort', message: echo } }, { status: 400 })
         : new Response('400 Bad Request\n', { status: 400 })
@@ -298,7 +301,7 @@ test('real Pi built-in provider requests', async (suite) => {
     assert.equal((await fixture.start(status)).status, 202)
     const failed = await fixture.terminal()
     assert.equal(failed.error?.code, 'model_error')
-    assert.match(failed.error?.message ?? '', /HTTP 400.*未返回/)
+    assert.match(failed.error?.message ?? '', /github-copilot \/ gemini-4-neon：HTTP 400.*未返回/)
     assert.ok(failed.requestDispatchedAt)
 
     includeParameter = true
@@ -315,7 +318,42 @@ test('real Pi built-in provider requests', async (suite) => {
     assert.deepEqual(bodies.map((body) => [body.reasoning_effort, typeof body.max_completion_tokens, Array.isArray(body.tools)]), [
       [undefined, 'number', false], [undefined, 'number', false], ['medium', 'number', true],
     ])
+    unavailable = true
+    const outage = (await (await fixture.api('/system/brain-model/test', selected)).json()) as BrainModelConnectivityResult
+    assert.equal(outage.errorCode, 'model_error')
+    assert.match(outage.errorMessage ?? '', /HTTP 503/)
+    assert.doesNotMatch(outage.errorMessage ?? '', /401|fixture-echo/)
   })
+})
+
+test('a 200 retry followed by a stream error never reuses an earlier 429 or 500', async () => {
+  const endpoint = 'https://fixture.invalid'
+  for (const status of [429, 500]) {
+    for (const overlapping of [false, true]) {
+      const first = deferred<Response>()
+      const http = captureModelHttpError(async (input) => input === endpoint
+        ? first.promise : new Response('data: fixture stream error\n\n'))
+      const previous = http.fetch(endpoint)
+      if (!overlapping) {
+        first.resolve(new Response(null, { status }))
+        await previous
+        assert.equal(http.failure()?.status, status)
+      }
+      const retry = await http.fetch(`${endpoint}/retry`)
+      assert.equal(retry.status, 200)
+      if (overlapping) {
+        first.resolve(new Response(null, { status }))
+        await previous
+      }
+      const message = {
+        role: 'assistant', content: [], api: 'openai-completions', provider, model: modelId,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { ...model.cost, total: 0 } },
+        stopReason: 'error', errorMessage: await retry.text(), timestamp: 0,
+      } as const satisfies Parameters<typeof recordModelResult>[0]
+      recordModelResult(message, http.failure())
+      assert.equal(await describeModelFailure(message), '模型未能完成请求，请重试或检查模型设置。')
+    }
+  }
 })
 
 test('explicit authorization streams one greeting through real Pi and commits one anchored message without deliveries', async (context) => {

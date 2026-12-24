@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EffectiveBrainModel } from '@damiao/contracts'
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
+import { lazyStream } from '@earendil-works/pi-ai/api/lazy'
 import { Context, Effect, Layer, Schema } from 'effect'
 import { AgentHomeLock } from '../../platform/agent-home-lock.js'
 import { DaemonConfig } from '../../platform/config.js'
 import { BrainModelConfigStore } from './model-config.js'
-import { captureModelHttpError } from './model-request-errors.js'
+import { captureModelHttpError, recordModelResult } from './model-request-errors.js'
 import { makeModelTransport } from './model-transport.js'
 import { makePiCredentials } from './pi-credentials.js'
 import { configFileRevision } from './pi-config-files.js'
@@ -108,25 +108,19 @@ export async function makePiModelRuntime(
         // Pi's AgentSession and completeSimple both enter this public method.
         runtime.streamSimple = (model, context, options) => {
           const http = captureModelHttpError(options?.fetch ?? transport.fetch)
-          const source = stream(model, context, {
-            ...options, fetch: http.fetch,
-            signal: options?.signal ? AbortSignal.any([options.signal, fence.signal]) : fence.signal,
-          })
-          const output = createAssistantMessageEventStream()
-          void (async () => {
-            for await (const event of source) {
-              if (event.type === 'error' && event.reason === 'error') {
-                const detail = await http.detail()
-                if (detail) {
-                  output.push({ ...event, error: { ...event.error, errorMessage: detail } })
-                  return
-                }
-              }
-              output.push(event)
-            }
-            output.end(await source.result())
-          })()
-          return output
+          const signal = options?.signal ? AbortSignal.any([options.signal, fence.signal]) : fence.signal
+          // Pi's retry and overflow handling must see the original assistant message.
+          let observed = false
+          return lazyStream(model, async () => stream(model, context, { ...options, fetch: http.fetch, signal }), {
+            onEvent(event) {
+              if (event.type !== 'error' && event.type !== 'done') return
+              observed = true
+              recordModelResult(event.type === 'error' ? event.error : event.message, http.failure())
+            },
+            onResult(result) {
+              if (result && !observed) recordModelResult(result, http.failure())
+            },
+          }, signal)
         }
         return runtime
       })().catch((error) => { runtimePromise = undefined; throw error })

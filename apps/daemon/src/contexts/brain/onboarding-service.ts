@@ -11,7 +11,7 @@ import { SqliteStore } from '../../platform/sqlite-store.js'
 import { installedCodingCliIds } from '../connectors/cli-probes.js'
 import { CapabilitySettings } from './capabilities.js'
 import { capabilitySuggestionsEnabled } from './capability-suggestions.js'
-import { modelRequestRejection } from './model-request-errors.js'
+import { describeModelFailure, modelHttpStatus } from './model-request-errors.js'
 import {
   buildDisclosedIcebreakerPayload, FETCH_BINDABLE_APIS, icebreakerConfig, icebreakerSelectionRevision, icebreakerTokenLimits,
   openBoundIcebreakerStream, previewIcebreakerTarget, readIcebreakerAuth,
@@ -165,7 +165,12 @@ const make = Effect.gen(function* () {
             })
           }
         }
-        return await stream.result()
+        const message = await stream.result()
+        const code = stopFailure(message, transportError)
+        const detail = message.stopReason === 'error' && (code === 'model_error' || modelHttpStatus(message))
+          ? `${target.provider} / ${target.modelId}：${await describeModelFailure(message)}`
+          : undefined
+        return { message, code, detail }
       }).pipe(Effect.orElseSucceed(() => undefined))
       const timeout = Effect.raceFirst(
         Effect.sleep(firstTextTimeout).pipe(Effect.flatMap(() => Deferred.isDone(firstText)),
@@ -180,12 +185,9 @@ const make = Effect.gen(function* () {
         yield* store.write((tx) => failIcebreaker(tx, lease, 'timeout'))
         return
       }
-      const text = outcome?.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim()
-      if (outcome?.stopReason !== 'stop' || !text) {
-        yield* store.write((tx) => {
-          const code = stopFailure(outcome, transportError)
-          failIcebreaker(tx, lease, code, code === 'model_error' ? modelRequestRejection(outcome?.errorMessage) : undefined)
-        })
+      const text = outcome?.message.content.flatMap((block) => block.type === 'text' ? [block.text] : []).join('').trim()
+      if (outcome?.message.stopReason !== 'stop' || !text) {
+        yield* store.write((tx) => failIcebreaker(tx, lease, outcome?.code ?? stopFailure(undefined, transportError), outcome?.detail))
         return
       }
       const widgets: readonly InlineWidgetRef[] = [{

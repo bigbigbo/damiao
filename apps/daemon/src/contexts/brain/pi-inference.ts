@@ -1,7 +1,9 @@
+import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { brainPacingNudgePrompt } from '@damiao/prompts'
 import { Clock, Effect, Layer } from 'effect'
 import { BrainInference, InferenceError, TOKEN_BUDGET_EXHAUSTED_MESSAGE } from './domain.js'
 import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
+import { describeModelFailure, trackModelResult } from './model-request-errors.js'
 import { PiModelRuntime } from './pi-model-runtime.js'
 import { describePiToolStep } from './pi-activity.js'
 import { outputCapEnforceable } from './pi-guards.js'
@@ -30,6 +32,13 @@ function isCompactionNoop(message: string): boolean {
   return message === 'Nothing to compact (session too small)' || message === 'Already compacted'
 }
 
+async function providerFailure(result: AssistantMessage, label: string) {
+  return new InferenceError({
+    message: `${label}: ${await describeModelFailure(result)}`,
+    model: { provider: result.provider, modelId: result.model },
+  })
+}
+
 export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntime, (models): BrainInference['Service'] => ({
   prepareConversationSearch: (cwd, signal) => Effect.tryPromise({
     try: async () => {
@@ -54,9 +63,8 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
               // Credential resolution may finish after cancellation, before the provider stream starts.
               transformHeaders: (headers) => { signal.throwIfAborted(); return headers },
             })
-            if (result.stopReason === 'error' || result.stopReason === 'aborted') {
-              throw new Error(result.errorMessage ?? 'Conversation search inference failed')
-            }
+            if (result.stopReason === 'error') throw await providerFailure(result, 'Conversation search inference failed')
+            if (result.stopReason === 'aborted') throw new InferenceError({ message: USER_ABORTED_MESSAGE })
             return result.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('')
           } finally {
             await runtime.settleCredentialWrites()
@@ -255,9 +263,16 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
             const usage = session.getContextUsage()
             // Compact before the checkpoint so the summary survives a failed reply.
             if (usage && usage.tokens !== null && shouldCompact(usage.tokens, usage.contextWindow, compaction)) {
-              await session.compact().catch((error) => {
-                if (!manualAbortRequested && !(error instanceof Error && isCompactionNoop(error.message))) throw error
-              })
+              const result = trackModelResult()
+              try {
+                await result.run(() => session.compact())
+              } catch (error) {
+                if (!manualAbortRequested && !(error instanceof Error && isCompactionNoop(error.message))) {
+                  const failure = result.failure()
+                  if (failure) throw await providerFailure(failure, 'Compaction failed')
+                  throw error
+                }
+              }
             }
           }
           signal.throwIfAborted()
@@ -273,10 +288,7 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
             throw new InferenceError({ message: USER_ABORTED_MESSAGE })
           }
           if (lastAssistant?.stopReason === 'error') {
-            throw new InferenceError({
-              message: lastAssistant.errorMessage?.trim() ? `Model error: ${lastAssistant.errorMessage.trim()}` : 'Model inference failed.',
-              model: { provider: lastAssistant.provider, modelId: lastAssistant.model },
-            })
+            throw await providerFailure(lastAssistant, 'Model error')
           }
           const reply = text || (request.onActivity ? lastNonemptyText : '')
           if (!reply) throw new InferenceError({ message: 'Inference returned an empty response.' })

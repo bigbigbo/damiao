@@ -58,6 +58,7 @@ export interface MainTimelineProps {
   readonly providerRuntime?: ProviderAuthRuntime
   readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
   readonly onOpenModelSettings?: () => void
+  readonly settingsOpen?: boolean
   readonly onboarding?: OnboardingState
   readonly capabilitySuggestions?: {
     readonly available: boolean
@@ -116,6 +117,7 @@ export function MainTimeline({
   providerRuntime,
   brainModels = [],
   onOpenModelSettings,
+  settingsOpen = false,
   onboarding,
   capabilitySuggestions,
   actionReceipts = [],
@@ -167,9 +169,8 @@ export function MainTimeline({
   const [pendingPrefill, setPendingPrefill] = useState<string | null>(null)
   const [usedBranches, setUsedBranches] = useState<string | null>(null)
   const composerInput = useRef<HTMLTextAreaElement | null>(null)
-  const [modalChoice, setModalChoice] = useState<{ generation: number; open: boolean } | null>(null)
+  const [modalChoice, setModalChoice] = useState<{ generation: number; stageKey: string; open: boolean } | null>(null)
   const generation = onboarding?.workspaceGeneration ?? 0
-  const setModalOpen = (open: boolean) => setModalChoice({ generation, open })
   const needsModel = effectiveBrainModel !== undefined && effectiveBrainModel?.modelReady !== true
   const onboardingSummary = onboarding?.summary ?? null
   const slot = onboarding?.icebreakerSlot
@@ -186,15 +187,20 @@ export function MainTimeline({
       reportError: onOnboardingError, workspaceGeneration: onboarding.workspaceGeneration,
     } : undefined
   const setup = !history && !isLoading && providerRuntime && onOpenModelSettings && (needsModel || recovering)
-  const stage = setup ? { type: 'setup' as const, runtime: providerRuntime, model: effectiveBrainModel ?? null, wake: wakeAfterConnection }
-    : recoveringIcebreaker && onboardingSummary && !hasInput ? { type: 'recovery' as const, summary: onboardingSummary }
-      : readyToWake && onboardingSummary && !hasInput ? {
+  const currentStage = setup ? { type: 'setup' as const, runtime: providerRuntime, model: effectiveBrainModel ?? null, wake: wakeAfterConnection }
+    : recoveringIcebreaker && onboardingSummary ? { type: 'recovery' as const, summary: onboardingSummary }
+      : readyToWake && onboardingSummary ? {
         type: 'consent' as const, summary: onboardingSummary,
         modelName: brainModels.find(({ provider, id }) => provider === effectiveBrainModel?.provider && id === effectiveBrainModel.modelId)?.name
           ?? effectiveBrainModel?.modelId ?? '当前已连接模型',
       } : null
+  const stageKey = currentStage?.type === 'recovery' ? `recovery:${currentStage.summary.stateVersion}` : currentStage?.type
+  const stage = hasInput && currentStage?.type !== 'setup' ? null : currentStage
+  const choiceMatches = modalChoice?.generation === generation && modalChoice.stageKey === stageKey
+  if (modalChoice && !choiceMatches && (stageKey || modalChoice.generation !== generation)) setModalChoice(null)
+  const setModalOpen = (open: boolean) => { if (stageKey) setModalChoice({ generation, stageKey, open }) }
   const autoOpen = !hasInput && (stage?.type !== 'setup' || recovering || (!hasConversation && effectiveBrainModel !== null))
-  const modalOpen = modalChoice?.generation === generation ? modalChoice.open : autoOpen
+  const modalOpen = !settingsOpen && (choiceMatches ? modalChoice.open : autoOpen)
   const configureModel = setup && needsModel ? () => setModalOpen(true) : onOpenModelSettings
 
   function skipGreeting() {

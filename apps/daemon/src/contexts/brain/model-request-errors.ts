@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { isContextOverflow, isRetryableAssistantError, type AssistantMessage } from '@earendil-works/pi-ai'
+
 const fieldHints = new Map([
   ['reasoning_effort', '模型拒绝了推理强度参数，可尝试关闭推理或换用其他模型。'],
   ['reasoning.effort', '模型拒绝了推理强度参数，可尝试关闭推理或换用其他模型。'],
@@ -19,11 +22,47 @@ const statusHints = new Map([
   [422, '模型服务无法处理请求，请检查模型和参数。'],
   [429, '模型服务已限流，请稍后重试。'],
 ])
-const rejectionMessages = new Set([400, 404, 422].flatMap((status) =>
-  [statusHints.get(status), ...fieldHints.values()].map((hint) => `HTTP ${status}：${hint}`)))
+type HttpFailure = { status: number; field: Promise<string | undefined> }
+const httpFailures = new WeakMap<AssistantMessage, HttpFailure>()
+const operationResult = new AsyncLocalStorage<(message: AssistantMessage) => void>()
 
-export function modelRequestRejection(message: string | undefined) {
-  return message && rejectionMessages.has(message) ? message : undefined
+export function recordModelResult(message: AssistantMessage, http: HttpFailure | undefined) {
+  if (http && message.stopReason === 'error') httpFailures.set(message, http)
+  operationResult.getStore()?.(message)
+}
+
+// Pi's manual compaction throws a plain Error instead of returning its assistant message.
+export function trackModelResult() {
+  let latest: AssistantMessage | undefined
+  return {
+    run: <A>(work: () => A) => operationResult.run((message) => { latest = message }, work),
+    failure: () => latest?.stopReason === 'error' ? latest : undefined,
+  }
+}
+
+export function modelHttpStatus(message: AssistantMessage) {
+  return httpFailures.get(message)?.status
+}
+
+const genericFailure = '模型未能完成请求，请重试或检查模型设置。'
+const networkFailure = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT)\b|no such host|socket hang up|fetch failed|network error|tls handshake timeout|connection reset|bad gateway|service unavailable|gateway timeout/i
+
+export function safeModelFailure(message: AssistantMessage, field?: string) {
+  const status = modelHttpStatus(message)
+  const overflow = isContextOverflow(message)
+  const quota = status === 429 && !isRetryableAssistantError({
+    ...message, errorMessage: `429 ${message.errorMessage ?? ''}`,
+  })
+  const hint = overflow ? '请求超出了模型的上下文上限，请缩短对话或换用上下文更大的模型。'
+    : quota ? '模型服务额度已用尽，请检查账号配额或账单。'
+      : (field && fieldHints.get(field)) || (status && statusHints.get(status))
+        || (message.errorMessage?.startsWith('OAuth refresh failed for ') ? '模型登录状态失效，请重新登录。'
+          : networkFailure.test(message.errorMessage ?? '') ? 'Network error：无法连接模型服务，请检查地址和网络。' : genericFailure)
+  return status ? `HTTP ${status}：${hint}` : hint
+}
+
+export async function describeModelFailure(message: AssistantMessage) {
+  return safeModelFailure(message, await httpFailures.get(message)?.field)
 }
 
 async function readErrorField(response: Response) {
@@ -49,19 +88,20 @@ async function readErrorField(response: Response) {
 }
 
 export function captureModelHttpError(fetch: typeof globalThis.fetch) {
-  let detail: Promise<string> | undefined
+  let current: { failure?: HttpFailure } = {}
   const observedFetch: typeof globalThis.fetch = async (input, init) => {
-    detail = undefined
+    // Isolate attempts so even a superseded request resolving last cannot replace the current result.
+    const attempt: typeof current = {}
+    current = attempt
     const response = await fetch(input, init)
     const status = response.status
     if (status >= 400 && status <= 599) {
       // Provider error bodies may echo credentials or prompts. Only surface known fields, never raw text.
       const field = status === 400 || status === 404 || status === 422
         ? readErrorField(response).catch(() => undefined) : Promise.resolve(undefined)
-      detail = field.then((name) => `HTTP ${status}：${(name && fieldHints.get(name))
-        || statusHints.get(status) || '模型服务未能完成请求。'}`)
+      attempt.failure = { status, field }
     }
     return response
   }
-  return { fetch: observedFetch, detail: () => detail }
+  return { fetch: observedFetch, failure: () => current.failure }
 }

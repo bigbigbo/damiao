@@ -532,6 +532,7 @@ export function App() {
       providerRuntime={providerRuntime}
       brainModels={brainModels}
       onOpenModelSettings={openModelSettings}
+      settingsOpen={workspaceSnapshot.matches({ overlay: 'settingsModal' })}
       onboarding={onboarding}
       capabilitySuggestions={{
         available: context.connected && !onboarding.capabilitySuggestionsSuspended,

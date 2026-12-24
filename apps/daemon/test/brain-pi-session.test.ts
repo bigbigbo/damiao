@@ -80,6 +80,11 @@ const errorReply = (message: string, partialText?: string): ModelReply => (send,
   response.end(`data: ${JSON.stringify({ error: { message } })}\n\n`)
 }
 
+const httpErrorReply = (status: number, code: string, message: string): ModelReply => (_send, response) => {
+  response.writeHead(status, { 'Content-Type': 'application/json', 'x-should-retry': 'false' })
+  response.end(JSON.stringify({ error: { code, message } }))
+}
+
 const toolCallReply = (name: string, args: object, text?: string, usage?: object): ModelReply => (send, response) => {
   if (text) send({ role: 'assistant', content: text })
   send({ role: 'assistant', tool_calls: [{ index: 0, id: `call-${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
@@ -98,7 +103,7 @@ async function loopbackModel(context: TestContext, root: string, replies: ModelR
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(chunk)
     requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    response.setHeader('Content-Type', 'text/event-stream')
     const send = (delta: object, finishReason: string | null = null) => response.write(`data: ${JSON.stringify({
       id: 'stub', object: 'chat.completion.chunk', created: 1, model: 'test',
       choices: [{ index: 0, delta, finish_reason: finishReason }],
@@ -209,7 +214,10 @@ async function verifyPrePromptCompaction(context: TestContext, contextWindow: nu
     return () => {}
   } }), { _tag: 'InferenceError', message: 'INFERENCE_ABORTED_BY_USER' })
   assert.equal(requests.length, 0)
-  await assert.rejects(infer(request(5, 'Compaction failure prompt')), /fixture compaction error/)
+  await assert.rejects(infer(request(5, 'Compaction failure prompt')), {
+    _tag: 'InferenceError', message: 'Compaction failed: 模型未能完成请求，请重试或检查模型设置。',
+    model: { provider: 'loopback', modelId: 'test' },
+  })
   assert.equal(requests.length, 1)
   assert.doesNotMatch(wireText(0, 'user').join('\n'), /Compaction failure prompt/)
   await assert.rejects(infer(request(6, 'First attempt')), { _tag: 'InferenceError', message: 'Inference returned an empty response.' })
@@ -228,6 +236,42 @@ test('Pi compacts a reopened 983040 window before prompting and retains the summ
 
 test('Pi applies its default threshold to pre-prompt compaction in a 210000 window', { timeout: 15_000 },
   (context) => verifyPrePromptCompaction(context, 210_000, 195_000))
+
+test('Pi compacts and retries a provider 400 context overflow without persisting raw diagnostic text', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { model, provider, requests, wireText } = await loopbackModel(context, dirs.root, [
+    httpErrorReply(400, 'context_length_exceeded', "This model's maximum context length is 128000 tokens. fixture-private-overflow"),
+    textReply('Summary after overflow'), textReply('Recovered reply'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  seedOversizedSession(dirs.stateDir, model, 1_000, 'older words '.repeat(9_000))
+  assert.equal(await infer(turnRequest({ message: message(5, 'user', 'Continue'), history: [] }, {
+    cwd: dirs.stateDir, disableAllTools: true,
+  })), 'Recovered reply')
+  assert.equal(requests.length, 3)
+  assert.match(wireText(2, 'user').join('\n'), /Summary after overflow/)
+  const saved = reopenMainSession(dirs.stateDir)
+  const jsonl = await readFile(saved.getSessionFile()!, 'utf8')
+  assert.match(jsonl, /HTTP 400：请求超出了模型的上下文上限/)
+  assert.doesNotMatch(jsonl, /fixture-private-overflow/)
+})
+
+test('Pi does not retry a permanent 429 quota error and exposes only its safe diagnosis', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const { provider, requests } = await loopbackModel(context, dirs.root, [
+    httpErrorReply(429, 'insufficient_quota', 'insufficient_quota: fixture-private-quota'),
+    textReply('Unexpected retry'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  await assert.rejects(infer(turnRequest({ message: message(1, 'user', 'Hello'), history: [] }, {
+    cwd: dirs.stateDir, disableAllTools: true,
+  })), {
+    _tag: 'InferenceError', message: 'Model error: HTTP 429：模型服务额度已用尽，请检查账号配额或账单。',
+    model: { provider: 'loopback', modelId: 'test' },
+  })
+  assert.equal(requests.length, 1)
+  assert.doesNotMatch(await readFile(reopenMainSession(dirs.stateDir).getSessionFile()!, 'utf8'), /fixture-private-quota/)
+})
 
 test('Pi can still answer when a short saved branch reports oversized token usage and has no compaction cut', async (context) => {
   const dirs = await fixture(context)
@@ -278,7 +322,7 @@ test('Pi reopens the previous branch after empty replies and inference errors, i
   const afterWhitespace = reopen()
   assert.equal(afterWhitespace.getLeafEntry()?.parentId, successLeafId)
   streamed.length = 0
-  await assert.rejects(infer(request(4, 'Provider error prompt')), /Model error:.*fixture provider error/)
+  await assert.rejects(infer(request(4, 'Provider error prompt')), /Model error: 模型未能完成请求/)
   assert.equal(streamed.join(''), 'Visible but failed')
   const restored = reopen()
   assert.equal(restored.getLeafEntry()?.parentId, afterWhitespace.getLeafId())
@@ -337,7 +381,7 @@ test('Pi discards failed tool continuations even after streaming text and comple
   const before = reopenMainSession(stateDir).buildSessionContext().messages
   await assert.rejects(infer(request(2, 'Empty continuation')), /empty response/)
   assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)
-  await assert.rejects(infer(request(3, 'Broken continuation')), /Model error:.*continuation error/)
+  await assert.rejects(infer(request(3, 'Broken continuation')), /Model error: 模型未能完成请求/)
   assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)
   await assert.rejects(infer({ ...request(4, 'Capped continuation'), maxOutputTokens: 35 }), /INFERENCE_TOKEN_BUDGET_EXHAUSTED/)
   assert.deepEqual(reopenMainSession(stateDir).buildSessionContext().messages, before)

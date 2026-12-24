@@ -377,6 +377,62 @@ const greetingStatus = (summary: OnboardingUpdatedSummary): OnboardingStatus => 
   requestDispatchedAt: null, deadlineAt: null, sentAt: null,
   piSyncedAt: null, firstModelReadyAt: fixtureTime, completedAt: null, updatedAt: fixtureTime,
 })
+
+test('onboarding dismissal applies only to the current stage and recovery version', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const settings = t.mock.fn()
+  const action = t.mock.fn()
+  const session = createComposerSession()
+  session.actor.start()
+  t.after(() => session.dispose())
+  const pending = { ...generating, status: 'pending', stateVersion: 1, claimId: null } as const
+  const failed = { ...generating, status: 'icebreaker_failed', stateVersion: 4,
+    error: { code: 'model_error', message: 'First failure' } } as const
+  function Timeline({ summary, ready, settingsOpen = false, name = 'Fixture' }: {
+    summary: OnboardingUpdatedSummary; ready: boolean; settingsOpen?: boolean; name?: string
+  }) {
+    const runtime = useProviderAuthRuntime(unusedApi, false)
+    return createElement(MainTimeline, { ...emptyMain, assistantName: name,
+      effectiveBrainModel: { ...unconfigured, modelReady: ready }, providerRuntime: runtime, onOpenModelSettings: settings,
+      onboarding: { ...emptyOnboarding(1), summary: greetingStatus(summary) }, settingsOpen, onOnboardingAction: action,
+      composerSession: session,
+    })
+  }
+  const dialog = () => ui.window.document.querySelector('[role=dialog]')
+  const close = () => act(() => ui.get('[role=dialog] button[aria-label="关闭"]').click())
+  await ui.render(createElement(Timeline, { summary: pending, ready: false }))
+  await act(() => ui.button('模型设置').click())
+  await ui.until(() => assert.equal(dialog(), null))
+  assert.equal(settings.mock.callCount(), 1)
+  await ui.render(createElement(Timeline, { summary: pending, ready: true, settingsOpen: true }))
+  assert.equal(dialog(), null)
+  await ui.render(createElement(Timeline, { summary: pending, ready: true }))
+  assert.equal(ui.get('[data-testid=ready-to-wake-card]').closest('[role=dialog]'), dialog())
+  await close()
+  await ui.until(() => assert.equal(dialog(), null))
+  await act(() => session.actor.send({ type: 'CHANGE_DRAFT', value: 'draft' }))
+  await act(() => session.actor.send({ type: 'CHANGE_DRAFT', value: '' }))
+  await ui.render(createElement(Timeline, { summary: pending, ready: true, name: 'Updated fixture' }))
+  assert.equal(dialog(), null)
+
+  await ui.render(createElement(Timeline, { summary: failed, ready: true }))
+  assert.match(dialog()?.textContent ?? '', /First failure/)
+  await act(() => ui.button('换模型').click())
+  await ui.until(() => assert.equal(dialog(), null))
+  await ui.render(createElement(Timeline, { summary: failed, ready: true, name: 'Updated fixture' }))
+  assert.equal(dialog(), null)
+  const newFailure = { ...failed, stateVersion: 6, error: { ...failed.error, message: 'Second failure' } }
+  await ui.render(createElement(Timeline, { summary: newFailure, ready: true }))
+  const recovery = '[data-testid=icebreaker-recovery-card]'
+  assert.equal(ui.get(recovery).closest('[role=dialog]'), dialog())
+  assert.match(dialog()?.textContent ?? '', /Second failure/)
+  assert.equal(ui.get('[data-testid=main-timeline-scroll]').querySelector(recovery), null)
+  await act(() => ui.button('改密钥').click())
+  await ui.until(() => assert.equal(dialog(), null))
+  assert.equal(settings.mock.callCount(), 3)
+})
+
 const onboardingEvent = (summary: OnboardingUpdatedSummary) => ({
   seq: EventSeq.make(8), type: 'onboarding.updated', entityId: 'onboarding',
   version: summary.stateVersion, summary, createdAt: fixtureTime,

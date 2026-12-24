@@ -11,6 +11,7 @@ import { normalizeMcpConnectorSourceId } from '../connectors/mcp-pool.js'
 import { CapabilitySettings, defaultStateDirectory } from './capabilities.js'
 import type { InferenceRequest } from './domain.js'
 import { BrainModelConfigStore } from './model-config.js'
+import { safeModelFailure } from './model-request-errors.js'
 import { createBackgroundReadOnlyExtension, createCatastrophicBashGuardExtension, createFocusProjectionGuardExtension, createHerdrLifecycleGuardExtension, createOutputCapExtension } from './pi-guards.js'
 import { defaultSoul } from './soul.js'
 import { buildSystemPrompt, DEFAULT_TAIL_CHAR_BUDGET, herdrReady, tailWithinBudget } from './standing-context.js'
@@ -126,10 +127,18 @@ export async function openPiSession(
         : SessionManager.create(cwd, sessionsDir, { id: sessionId })
     })
     const fence = agentHomeFence(stateDir)
-    if (fence) {
-      // Pi 1.6 routes JSONL appends (including compaction and rollback entries) through this hook.
-      const persist = sessionManager._persist.bind(sessionManager)
-      sessionManager._persist = (entry) => fence.commit(() => persist(entry))
+    // Pi serializes synchronously here, including its first flush of fileEntries.
+    const persist = sessionManager._persist.bind(sessionManager)
+    sessionManager._persist = (entry) => {
+      const write = () => {
+        if (entry.type !== 'message' || entry.message.role !== 'assistant'
+          || (entry.message.stopReason !== 'error' && entry.message.stopReason !== 'aborted')) return persist(entry)
+        const original = entry.message
+        if (!original.errorMessage) return persist(entry)
+        entry.message = { ...original, errorMessage: safeModelFailure(original) }
+        try { persist(entry) } finally { entry.message = original }
+      }
+      return fence ? fence.commit(write) : write()
     }
   } else {
     sessionManager = SessionManager.inMemory(cwd)

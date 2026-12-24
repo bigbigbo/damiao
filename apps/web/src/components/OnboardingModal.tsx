@@ -21,11 +21,13 @@ export function OnboardingModal({ open, stage, onClose, onSettings, onStart, onR
 }) {
   return <ModalDialog open={open} onOpenChange={(next) => { if (!next) onClose() }} title="大喵入门引导"
     description="连接模型，或选择是否发送初次问候。">
-    {stage.type === 'setup' ? <WakeupStageCard runtime={stage.runtime} model={stage.model}
-      wakeAfterConnection={stage.wake} onSettings={onSettings} /> : null}
-    {stage.type === 'consent' ? <ReadyToWakeCard preview={stage.summary.preview} modelName={stage.modelName}
-      onStart={onStart} onSkip={onSkip} /> : null}
-    {stage.type === 'recovery' ? <IcebreakerRecoveryCard summary={stage.summary}
-      onRetry={onRetry} onModel={onSettings} onKey={onSettings} onSkip={onSkip} /> : null}
+    <div className="p-3 sm:p-5">
+      {stage.type === 'setup' ? <WakeupStageCard runtime={stage.runtime} model={stage.model}
+        wakeAfterConnection={stage.wake} onSettings={onSettings} /> : null}
+      {stage.type === 'consent' ? <ReadyToWakeCard preview={stage.summary.preview} modelName={stage.modelName}
+        onStart={onStart} onSkip={onSkip} /> : null}
+      {stage.type === 'recovery' ? <IcebreakerRecoveryCard summary={stage.summary}
+        onRetry={onRetry} onModel={onSettings} onKey={onSettings} onSkip={onSkip} /> : null}
+    </div>
   </ModalDialog>
 }
