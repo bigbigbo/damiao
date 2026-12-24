@@ -15,8 +15,7 @@ import {
   activeHerdrSession, closeHerdrSession, herdrSpawnLimit, needsHerdrInput, recordHerdrCompletion,
   recordHerdrEvent, saveHerdrSession, sessionWorkers, type HerdrSession,
 } from './herdr-session.js'
-import { authorizedHerdrDirectory } from './herdr-files.js'
-import { herdrPromptState, matchesHerdrWorker, promptHerdrWorker, readHerdrWorker } from './herdr-worker-io.js'
+import { authorizedHerdrDirectory, herdrPromptState, matchesHerdrWorker, promptHerdrWorker, readHerdrWorker } from './herdr-worker-io.js'
 import { isBlockedDispatch, ownedWorkspace, reconcileHerdrLedger, releaseWorker, retiredWorkspaceLabels, workerArgs, workerColumns, workerLabel, workersInLedger, workspaceOf, type WorkerRow } from './herdr-ledger.js'
 
 const nonempty = Schema.String.check(Schema.makeFilter((value) => value.trim().length > 0 && !value.includes('\0')))

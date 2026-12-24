@@ -10,8 +10,7 @@ import type { InferenceRequest } from '../src/contexts/brain/domain.js'
 import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
 import { activeHerdrSession, awaitingHerdrReplies, getSessionWorker, needsHerdrInput, recordHerdrEvent, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
 import { HerdrOrchestration } from '../src/contexts/brain/herdr-dispatch.js'
-import { readHerdrFile } from '../src/contexts/brain/herdr-files.js'
-import { herdrScreenFingerprints } from '../src/contexts/brain/herdr-worker-io.js'
+import { herdrScreenFingerprints, readHerdrFile } from '../src/contexts/brain/herdr-worker-io.js'
 import { postAssistantMessage, postUserMessage } from '../src/contexts/conversation/infra.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { EventPubSub } from '../src/platform/event-pubsub.js'
@@ -160,14 +159,17 @@ test('both fingerprints ignore only whole readings in terminal status positions'
   for (const [before, after] of [
     ['2m 43s', '2m 44s'],
     ['1h 02m 03s', '1h 02m 04s'],
+    ['2m 43s · ctrl+c', '2m 44s · ctrl+c'],
     ['Asking user · 2m 43s · ctrl+c', 'Asking user · 2m 44s · ctrl+c'],
     ['Waiting for background agents · 3m 36s · 99.3 KiB', 'Waiting for background agents · 3m 37s · 101.4 KiB'],
     ['⠋ 5s, 900 tokens', '⠛ 6s, 1200 tokens'],
+    ['⠋', '⠛'],
     ['⠋ 5s, 900 tokens · ctrl+c', '⠛ 6s, 1200 tokens · ctrl+c'],
     ['⠋ Asking user · ctrl+c', '⠛ Asking user · ctrl+c'],
     ['⠋ Transfer | 120ms, 1.2k tok | 500 KB | 42% | 01:02:03', '⠛ Transfer | 45s, 1.3k tok | 1.4 MB | 43% | 01:02:04'],
     ['Transfer · 1.2 MiB', 'Transfer · 1.3 MiB'],
     ['Session: 250.22 AIC used', 'Session: 250.23 AIC used'],
+    ['Session: 250.22 AIC used · ctrl+c', 'Session: 250.23 AIC used · ctrl+c'],
     ['> 1. Keep  2m 43s', '> 1. Keep     2m 44s'],
   ] as const) {
     const snapshot = (line: string) => herdrScreenFingerprints(`> 1. Continue\n  2. Stop\n${line}`)
@@ -192,11 +194,22 @@ test('fingerprints change for menu actions and meaningful numbers even near tele
     ['  2. Wait · 5s', '  2. Wait · 10s'],
     ['  A. Wait | 5s', '  A. Wait | 10s'],
     ['[Y] Wait · 5s', '[Y] Wait · 10s'],
+    ['● Wait · 5s', '● Wait · 10s'],
+    ['[✓] Wait · 5s', '[✓] Wait · 10s'],
+    ['(1) Wait · 5s', '(1) Wait · 10s'],
+    ['(A) Wait | 5s', '(A) Wait | 10s'],
+    ['1、Wait · 5s', '1、Wait · 10s'],
+    ['⠋', ''],
     ['⠋ 1. Keep', '⠛ 1. Keep'],
     ['> 1.  5s', '> 1.  10s'],
     ['> 1. Allocate  500 MB', '> 1. Allocate  600 MB'],
     ['Quota is 500 MB', 'Quota is 600 MB'],
     ['| Quota | 42% |', '| Quota | 43% |'],
+    ['| 42% |', '| 43% |'],
+    ['42% | Revenue', '43% | Revenue'],
+    ['500 KB | Max size', '600 KB | Max size'],
+    ['5s | Max wait', '10s | Max wait'],
+    ['42% · Revenue', '43% · Revenue'],
     ['> 1. Keep\n  2. Stop', '> 1. Keep'],
     ['Asking user · 5s · ctrl+c', 'Asking user · 6s · Enter'],
   ] as const) {

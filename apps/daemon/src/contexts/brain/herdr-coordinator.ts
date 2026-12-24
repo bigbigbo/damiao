@@ -10,7 +10,6 @@ import type { Connection, SqliteStore, WriteTransaction } from '../../platform/s
 import { postOriginReply } from '../conversation/infra.js'
 import type { BrainTool, InferenceRequest, TurnContext } from './domain.js'
 import { spawnWorkerSchema, type HerdrOrchestration } from './herdr-dispatch.js'
-import { authorizedHerdrDirectory, readHerdrFile } from './herdr-files.js'
 import type { WorkerRow } from './herdr-ledger.js'
 import {
   activeHerdrSession, authorizedHerdrQuote, clearHerdrQuestion, closeHerdrSession, getSessionWorker,
@@ -18,8 +17,8 @@ import {
   type HerdrEvent, type HerdrSession,
 } from './herdr-session.js'
 import {
-  matchesHerdrWorker, herdrInput, herdrScreenFingerprints, herdrPromptState, promptHerdrWorker,
-  nonblankHerdrText, readHerdrWorker, sendHerdrInput, verifyHerdrWorker, type HerdrInput,
+  authorizedHerdrDirectory, matchesHerdrWorker, herdrInput, herdrScreenFingerprints, herdrPromptState, promptHerdrWorker,
+  nonblankHerdrText, readHerdrFile, readHerdrWorker, sendHerdrInput, verifyHerdrWorker, type HerdrInput,
 } from './herdr-worker-io.js'
 
 export const herdrCoordinatorGuidance = herdrCoordinatorSystemPrompt.render({})
