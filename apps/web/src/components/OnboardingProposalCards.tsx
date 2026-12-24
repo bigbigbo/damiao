@@ -105,6 +105,7 @@ export function ProfileProposalCard(props: ProposalCardProps) {
   const { draft: content, preview } = draft.value
   return <ProposalCardFrame {...props} title="性格与默契变更预览"
     controls={(disabled, submit) => <>
+      <Button size="xs" variant="ghost" disabled={disabled} onClick={() => submit('reject')}>暂不保存</Button>
       {props.onRefine ? <Button size="xs" variant="outline" disabled={disabled} onClick={() => props.onRefine?.(props.decision)}>再聊两句微调</Button> : null}
       <Button size="xs" disabled={disabled} onClick={() => submit('profile')}>确认写入并生效</Button>
     </>}>
@@ -146,7 +147,7 @@ export function OrchestrationProposalCard(props: ProposalCardProps) {
     controls={(disabled, submit) => <>
       <Button size="xs" variant="ghost" disabled={disabled} onClick={() => submit('reject')}>暂不保存</Button>
       <Button size="xs" variant="outline" disabled={disabled} onClick={() => submit('rules')}>仅保存编排规则</Button>
-      <Button size="xs" disabled={disabled || baseline.skillEnabled === null} onClick={() => submit('rules_and_skill')}>保存规则并启用技能</Button>
+      <Button size="xs" disabled={disabled || baseline.skillEnabled === null || runtime !== 'ready'} onClick={() => submit('rules_and_skill')}>保存规则并启用技能</Button>
     </>}>
     <section className="space-y-1">
       <h3 className="font-medium">Herdr 运行时：{runtimeLabels[runtime]}</h3>
@@ -156,6 +157,10 @@ export function OrchestrationProposalCard(props: ProposalCardProps) {
         <p className="wrap-anywhere">将安装到 <code>{path}</code></p>
         <Button size="xs" variant="outline" disabled={herdr.busy} onClick={() => herdr.ensure(true)}>确认安装并启动托管 Herdr</Button>
       </details> : null}
+      {proposalPhase(props.decision) === 'pending' ? <>
+        {runtime !== 'ready' ? <p>Herdr 运行时未就绪时仅可保存编排规则；请先安装或启动 Herdr，再刷新状态。</p> : null}
+        <p>暂不保存不会自动停止已启动的 Herdr 进程。</p>
+      </> : null}
     </section>
     <section>
       <h3 className="font-medium">Herdr 派工技能：{skill === null ? '状态未知' : skill ? '已开启' : '未开启'}</h3>

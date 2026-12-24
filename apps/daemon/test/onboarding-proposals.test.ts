@@ -12,14 +12,17 @@ import {
 import { Deferred, Effect, Fiber, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { DecisionExecutionService } from '../src/contexts/brain/decision-execution.js'
-import { BrainInference } from '../src/contexts/brain/domain.js'
+import { BrainInference, BrainService, type BrainTool, type InferenceRequest } from '../src/contexts/brain/domain.js'
 import { runMemoryMetabolism } from '../src/contexts/brain/memory-metabolism.js'
 import { OnboardingProposalGate } from '../src/contexts/brain/onboarding-proposal-gate.js'
 import { mergeManagedUserSection } from '../src/contexts/brain/onboarding-proposal-files.js'
+import { CodingCliProbe } from '../src/contexts/connectors/cli-probes.js'
+import { Conversation } from '../src/contexts/conversation/domain.js'
 import { AgentHomeConfigLock } from '../src/platform/agent-home-config-lock.js'
 import { AgentHomeLock } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { writeFile as fencedWriteFile } from '../src/platform/fenced-files.js'
+import { HerdrGateway } from '../src/platform/herdr-gateway.js'
 import { SqliteStore, type Connection } from '../src/platform/sqlite-store.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
 
@@ -140,6 +143,24 @@ test('updating the managed section preserves literal bytes and mixed line ending
   assert.doesNotMatch(after.toString(), /Old/)
 })
 
+test('an unexecuted draft can be rejected at its approval deadline, but not approved', async (t) => {
+  const { start, id } = await fixture(t)
+  const app = await start()
+  const draft = await app.propose()
+  await app.runtime.runPromise(SqliteStore.use((store) => store.write(({ db, now }) => {
+    db.prepare('UPDATE decisions SET expires_at = ? WHERE id = ?').run(now, draft.id)
+  })))
+  const route = `/decisions/${draft.id}/answer`
+  const request = { clientRequestId: id('deadline'), expectedVersion: draft.version }
+  const blocked = await app.api<{ decision: Decision }>(route, 409, { ...request, status: 'approved' })
+  assert.equal(blocked.decision.status, 'pending')
+  assert.equal(blocked.decision.execution, undefined)
+  const rejected = await app.api<Decision>(route, 200, { ...request, status: 'rejected' })
+  assert.equal(rejected.status, 'rejected')
+  assert.equal(rejected.execution, undefined)
+  assert.deepEqual((await app.api<Bootstrap>('/bootstrap', 200)).pendingDecisions, [])
+})
+
 for (const winner of ['resume_remaining', 'accept_partial_and_close'] as const) {
   test(`${winner} wins the shared CAS; loser and old-version retries leave no reservations or events`, async (t) => {
     const { directory, start, id } = await fixture(t)
@@ -172,6 +193,7 @@ for (const winner of ['resume_remaining', 'accept_partial_and_close'] as const) 
     const lock = await app.runtime.runPromise(AgentHomeConfigLock)
     const service = await app.runtime.runPromise(DecisionExecutionService)
     await app.runtime.runPromise(TestClock.adjust('101 millis'))
+    await app.api(`${route}/answer`, 409, { ...first, clientRequestId: id('reject-expired'), status: 'rejected' })
     const outcomes = await app.runtime.runPromise(Effect.gen(function* () {
       const ready = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -343,6 +365,129 @@ test('the runtime gate mounts only on main user turns; soft rollback keeps appro
     expectedVersion: thread.version, clientRequestId: id('side'), content: 'Side conversation.',
   })
   assert.deepEqual(await side.promise, [])
+})
+
+function proposalTool(request: InferenceRequest, name: BrainTool['name']) {
+  const tool = request.tools.find((candidate) => candidate.name === name)
+  assert.ok(tool, name)
+  return tool
+}
+
+async function proposalTurn(t: TestContext, infer: BrainInference['Service']['infer']) {
+  const { start } = await fixture(t)
+  const original = await start()
+  const source = await original.send()
+  await original.stop()
+  // Replay a persisted user turn explicitly so tests can await its actual settlement.
+  const app = await start({ inference: Layer.succeed(BrainInference, { infer }) })
+  const brain = await app.runtime.runPromise(Effect.serviceOption(BrainService))
+  assert.equal(brain._tag, 'Some')
+  return { ...app, source, runTurn: () => app.runtime.runPromise(brain.value.run(source.id)) }
+}
+
+async function holdProposalProbes(t: TestContext, app: Awaited<ReturnType<typeof proposalTurn>>) {
+  const herdr = await app.runtime.runPromise(HerdrGateway)
+  const clis = await app.runtime.runPromise(CodingCliProbe)
+  const status = await herdr.probeStatus()
+  const herdrStarted = deferred<void>()
+  const clisStarted = deferred<void>()
+  const release = deferred<void>()
+  t.mock.method(herdr, 'probeStatus', async () => {
+    herdrStarted.resolve()
+    await release.promise
+    return status
+  })
+  t.mock.method(clis, 'probe', async () => {
+    clisStarted.resolve()
+    await release.promise
+    return []
+  })
+  return { started: Promise.all([herdrStarted.promise, clisStarted.promise]), release: release.resolve }
+}
+
+test('two proposal tools competing in one turn can commit only one linked decision', { timeout: 8000 }, async (t) => {
+  const tools = deferred<InferenceRequest>()
+  const runTools = deferred<void>()
+  const app = await proposalTurn(t, (request) => Effect.promise(async () => {
+    tools.resolve(request)
+    await runTools.promise
+    return 'Unused inference reply'
+  }))
+  const turn = app.runTurn()
+  const request = await tools.promise
+  const probes = await holdProposalProbes(t, app)
+  try {
+    const orchestration = proposalTool(request, 'propose_orchestration_setup').execute(rules)
+    const declined = assert.rejects(orchestration, /当前回合已结束/)
+    await probes.started
+    const saved = await proposalTool(request, 'propose_profile_update').execute(profile)
+    probes.release()
+    await declined
+    assert.deepEqual(await turn, saved)
+    const snapshot = await app.api<Bootstrap>('/bootstrap', 200)
+    assert.equal(snapshot.pendingDecisions.length, 1)
+    const [draft] = snapshot.pendingDecisions
+    assert.equal(draft?.kind, 'profile_update')
+    assert.deepEqual(snapshot.messages.filter(({ role }) => role === 'assistant').map(({ refs }) => refs), [
+      [{ kind: 'profile_update', decisionId: draft.id }, { kind: 'reply_to', messageId: app.source.id }],
+    ])
+  } finally {
+    probes.release()
+    runTools.resolve()
+    await turn
+  }
+})
+
+test('aborting a turn while both orchestration probes are pending creates no proposal', { timeout: 8000 }, async (t) => {
+  const ready = deferred<void>()
+  const runTool = deferred<void>()
+  const result = deferred<PromiseSettledResult<unknown>>()
+  const app = await proposalTurn(t, (request) => Effect.promise(async () => {
+    ready.resolve()
+    await runTool.promise
+    const [probeResult] = await Promise.allSettled([proposalTool(request, 'propose_orchestration_setup').execute(rules)])
+    result.resolve(probeResult!)
+    return 'Unused inference reply'
+  }))
+  const turn = app.runTurn()
+  await ready.promise
+  const probes = await holdProposalProbes(t, app)
+  runTool.resolve()
+  try {
+    await probes.started
+    assert.deepEqual(await app.api('/brain/abort', 200, { threadId: null }), { aborted: true, messageId: app.source.id })
+  } finally {
+    probes.release()
+  }
+  assert.deepEqual(await turn, { status: 'acknowledged', messageId: app.source.id })
+  const probeResult = await result.promise
+  assert.equal(probeResult.status, 'rejected')
+  assert.match(String(probeResult.reason), /当前回合已结束/)
+  const snapshot = await app.api<Bootstrap>('/bootstrap', 200)
+  assert.deepEqual(snapshot.pendingDecisions, [])
+  assert.deepEqual(snapshot.messages.map(({ id }) => id), [app.source.id])
+})
+
+test('the completed proposal suppresses a later ordinary saveBrainReply', { timeout: 8000 }, async (t) => {
+  const returnText = deferred<void>()
+  const returnedText = deferred<void>()
+  const app = await proposalTurn(t, (request) => Effect.promise(async () => {
+    await proposalTool(request, 'propose_profile_update').execute(profile)
+    await returnText.promise
+    returnedText.resolve()
+    return 'Trailing plain reply'
+  }))
+  const conversation = await app.runtime.runPromise(Conversation)
+  const plainSave = t.mock.method(conversation, 'saveBrainReply')
+  try {
+    assert.equal((await app.runTurn()).status, 'pending_decision')
+  } finally {
+    returnText.resolve()
+  }
+  await returnedText.promise
+  const snapshot = await app.api<Bootstrap>('/bootstrap', 200)
+  assert.equal(snapshot.messages.filter(({ role }) => role === 'assistant').length, 1)
+  assert.equal(plainSave.mock.callCount(), 0)
 })
 
 for (const { kind, step, phase } of [

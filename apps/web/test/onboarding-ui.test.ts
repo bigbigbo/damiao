@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type Decision,
+  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type Decision, type HerdrStatusSnapshot,
   type Message, type OnboardingStatus, type OnboardingUpdatedSummary,
 } from '@damiao/contracts'
 import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { DamiaoLiveDesk } from '../src/components/DamiaoLiveDesk.js'
 import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
-import { useAnswerDecision, useBrainModelSettings, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
+import { useAnswerDecision, useBrainModelSettings, useProposalHerdrRuntime, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { useOnboarding } from '../src/queries/onboarding.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
@@ -167,7 +167,7 @@ test('profile card freezes both HTTP request IDs, surfaces baseline conflicts an
   await ui.until(() => assert.match(ui.text(), /部分写入未完成/))
   assert.deepEqual(requests.slice(0, 3).map(({ body }) => body.clientRequestId), Array(3).fill(requests[0]?.body.clientRequestId))
   assert.ok(requests[0]?.body.clientRequestId)
-  assert.doesNotMatch(ui.text(), /确认写入并生效|再聊两句微调/)
+  assert.doesNotMatch(ui.text(), /确认写入并生效|再聊两句微调|暂不保存/)
   assert.match(ui.text(), /查看冲突/)
   await click('保留已生效部分并人工结案')
   await ui.until(() => assert.match(ui.text(), /The response was lost/))
@@ -188,7 +188,27 @@ test('profile card freezes both HTTP request IDs, surfaces baseline conflicts an
   assert.deepEqual(ui.client.getQueryData(queryKeys.decisions), [])
 })
 
-test('orchestration card separates runtime consent, unverified CLI login and skill approval', async (t) => {
+test('profile card can reject an unexecuted draft and reuse the same request ID after a lost response', async (t) => {
+  const ui = await mount(t)
+  let loseResponse = true
+  const answer = t.mock.fn(async (_input: Parameters<Parameters<typeof DecisionCard>[0]['onAnswer']>[0]) => {
+    if (loseResponse) {
+      loseResponse = false
+      throw new Error('Lost rejection response')
+    }
+  })
+  await ui.render(createElement(DecisionCard, { decision: profileDecision, onAnswer: answer }))
+  await act(async () => { ui.button('暂不保存').click() })
+  await ui.until(() => assert.match(ui.text(), /Lost rejection response/))
+  await act(async () => { ui.button('暂不保存').click() })
+  assert.deepEqual(answer.mock.calls.map(({ arguments: [input] }) => input.status), ['rejected', 'rejected'])
+  assert.ok(answer.mock.calls[0]?.arguments[0].clientRequestId)
+  assert.equal(answer.mock.calls[0]?.arguments[0].clientRequestId, answer.mock.calls[1]?.arguments[0].clientRequestId)
+  await ui.render(createElement(DecisionCard, { decision: partialProfile, onAnswer: answer }))
+  assert.doesNotMatch(ui.text(), /暂不保存/)
+})
+
+test('orchestration card separates runtime consent, refresh, unverified CLI login and skill approval', async (t) => {
   const ui = await mount(t)
   const decision: Decision = {
     ...profileDecision, id: DecisionId.make('fixture-orchestration'), kind: 'orchestration_setup',
@@ -198,29 +218,60 @@ test('orchestration card separates runtime consent, unverified CLI login and ski
       herdrState: 'absent', codingClis: [{ id: 'codex', name: 'Codex', installed: true, authStatus: 'unknown' }],
     },
   }
-  const ensure = t.mock.fn()
-  const refresh = t.mock.fn()
+  const requests: Array<{ path: string; body?: unknown }> = []
+  let state: HerdrStatusSnapshot['state'] = 'absent'
+  const api = createApiClient({
+    getToken: () => 'fixture',
+    async fetchImpl(url, init) {
+      requests.push({ path: String(url), ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) })
+      const status: HerdrStatusSnapshot = {
+        state, binaryPath: null, version: null, detail: '', installUrl: 'https://example.test',
+        managedInstallPath: '/fixture/bin/herdr', skillEnabled: false, integrationWarnings: [], checkedAt: fixtureTime,
+        detectedCodingClis: [{
+          id: 'codex', name: 'Codex', command: 'codex', authState: 'unknown', status: 'ready', path: '/fixture/bin/codex',
+          version: null, detail: '', installUrl: null,
+        }],
+      }
+      return Response.json(status)
+    },
+  })
   const answer = t.mock.fn(async (_input: Parameters<Parameters<typeof DecisionCard>[0]['onAnswer']>[0]) => {})
-  await ui.render(createElement(DecisionCard, {
-    decision, onAnswer: answer, proposalActions: { herdr: { busy: false, error: null, ensure, refresh, status: {
-      state: 'absent', binaryPath: null, version: null, detail: '', installUrl: 'https://example.test',
-      managedInstallPath: '/fixture/bin/herdr', skillEnabled: false, integrationWarnings: [], checkedAt: fixtureTime,
-      detectedCodingClis: [{
-        id: 'codex', name: 'Codex', command: 'codex', authState: 'unknown', status: 'ready', path: '/fixture/bin/codex',
-        version: null, detail: '', installUrl: null,
-      }],
-    } } },
-  }))
+  function Fixture() {
+    const herdr = useProposalHerdrRuntime(api, true)
+    return createElement(DecisionCard, { decision, onAnswer: answer, proposalActions: { herdr } })
+  }
+  const assertRulesOnly = () => {
+    assert.equal(ui.button('保存规则并启用技能').disabled, true)
+    assert.equal(ui.button('仅保存编排规则').disabled, false)
+    assert.match(ui.text(), /Herdr 运行时未就绪时仅可保存编排规则/)
+  }
+  await ui.render(createElement(Fixture))
+  await ui.until(() => assert.equal(ui.get<HTMLDetailsElement>('details').open, false))
   assert.match(ui.text(), /Herdr 运行时：未安装.*Herdr 派工技能：未开启.*已安装 · 登录未验证/)
-  assert.equal(ui.get<HTMLDetailsElement>('details').open, false)
-  assert.equal(ensure.mock.callCount(), 0)
+  assert.match(ui.text(), /暂不保存不会自动停止已启动的 Herdr 进程/)
+  assertRulesOnly()
+  assert.equal(requests.some(({ path }) => path.endsWith('/ensure')), false)
   const consent = ui.get<HTMLDetailsElement>('details')
   await act(() => { consent.open = true })
-  await act(() => ui.button('确认安装并启动托管 Herdr', consent).click())
-  assert.deepEqual(ensure.mock.calls[0]?.arguments, [true])
-  await act(() => ui.button('刷新').click())
-  assert.equal(refresh.mock.callCount(), 1)
+  await act(async () => { ui.button('确认安装并启动托管 Herdr', consent).click() })
+  await ui.until(() => assert.deepEqual(requests.find(({ path }) => path.endsWith('/ensure'))?.body, { installManaged: true }))
+  const refreshTo = async (next: HerdrStatusSnapshot['state'], label: string) => {
+    await ui.until(() => assert.equal(ui.button('刷新').disabled, false))
+    state = next
+    await act(async () => { ui.button('刷新').click() })
+    await ui.until(() => assert.ok(ui.text().includes(`Herdr 运行时：${label}`)))
+  }
+  await refreshTo('stopped', '未启动')
+  assertRulesOnly()
+  await refreshTo('incompatible', '版本不兼容')
+  assertRulesOnly()
+  await act(async () => { ui.button('保存规则并启用技能').click() })
+  assert.equal(answer.mock.callCount(), 0)
   await act(async () => { ui.button('仅保存编排规则').click() })
+  await refreshTo('ready', '已就绪')
+  assert.equal(requests.filter(({ path }) => path.endsWith('?refresh=1')).length, 3)
+  assert.equal(ui.button('保存规则并启用技能').disabled, false)
+  assert.doesNotMatch(ui.text(), /运行时未就绪/)
   await act(async () => { ui.button('保存规则并启用技能').click() })
   assert.deepEqual(answer.mock.calls.map(({ arguments: [input] }) => input.answer), [{ enableHerdr: false }, { enableHerdr: true }])
   assert.notEqual(answer.mock.calls[0]?.arguments[0].clientRequestId, answer.mock.calls[1]?.arguments[0].clientRequestId)

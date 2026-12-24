@@ -11,6 +11,7 @@ let recorded1 = false
 let recorded2 = false
 let hitFailure = false
 let crashed = false
+let expired = false
 let authorized = false
 let requestA: Request = 'none'
 let requestB: Request = 'none'
@@ -22,9 +23,15 @@ let replayVersion = 0
 let replayCurrent = 0
 let invalidOverride = false
 
+// The approval deadline can pass before the first request reaches its transaction.
+export function expirePendingDraft() {
+  if (phase !== 'pending' || expired) return
+  expired = true
+}
+
 // decision-execution.ts:answer, atomic global reservation and applying insert.
 export function reserveClientRequestAndApplying() {
-  if (phase !== 'pending') return
+  if (phase !== 'pending' || expired) return
   authorized = true
   phase = 'applying'
   executionVersion = 1
@@ -122,6 +129,8 @@ export function commitApproved() {
 
 /** @invariant */
 export const neverRejectedAfterStep1Applied = () => !step1 || decision !== 'rejected'
+/** @invariant */
+export const neverAuthorizeExpiredDraft = () => !expired || !authorized
 /** @invariant */
 export const neverSupersededWhileApplyingOrPartial = () => !invalidOverride
 /** @invariant */

@@ -213,8 +213,7 @@ export function makeDecisionExecution(store: SqliteStore['Service'], lock: Agent
         if (!Schema.is(OnboardingDecisionKind)(decision.kind) || decision.threadId !== null) {
           throw new ValidationError({ message: '不是主对话的上手草稿。' })
         }
-        if (decision.execution || decision.status !== 'pending' || decision.version !== expectedVersion
-          || (decision.expiresAt !== null && Date.parse(tx.now) > Date.parse(decision.expiresAt))) {
+        if (decision.execution || decision.status !== 'pending' || decision.version !== expectedVersion) {
           throw conflict(decision)
         }
         if (status === 'rejected') {
@@ -225,6 +224,9 @@ export function makeDecisionExecution(store: SqliteStore['Service'], lock: Agent
           tx.db.prepare('UPDATE client_requests SET response_json = ? WHERE id = ?').run(JSON.stringify(rejected), clientRequestId)
           publishAnswer(tx, rejected)
           return { decision: rejected }
+        }
+        if (decision.expiresAt !== null && Date.parse(decision.expiresAt) <= Date.parse(tx.now)) {
+          throw conflict(decision)
         }
         if (tx.db.prepare(`SELECT 1 FROM decision_executions
             WHERE kind = ? AND phase IN ('applying', 'partially_failed')`).get(decision.kind)) {
