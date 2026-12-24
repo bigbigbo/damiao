@@ -32,10 +32,10 @@ export function herdrReady(environment?: HerdrPromptEnvironment) {
 }
 
 export function renderCapabilityGapHint({
-  enabledConnectorsCount, enabledSensorsCount, herdrState, discoveredSkillsCount,
+  enabledConnectorsCount, disabledConnectorsCount, enabledSensorsCount, herdrState, discoveredSkillsCount,
 }: Omit<CapabilityGapSnapshot, 'declinedCapabilities'>, declinedCapabilities: readonly DeclinableCapability[]) {
   return capabilityGapHintPrompt.render({
-    enabledConnectorsCount, enabledSensorsCount, herdrState, discoveredSkillsCount, declinedCapabilities,
+    enabledConnectorsCount, disabledConnectorsCount, enabledSensorsCount, herdrState, discoveredSkillsCount, declinedCapabilities,
   })
 }
 

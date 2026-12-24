@@ -48,6 +48,7 @@ export interface MainTimelineProps {
   readonly onOpenModelSettings?: () => void
   readonly onboarding?: OnboardingState
   readonly capabilitySuggestions?: {
+    readonly available: boolean
     readonly hidden: ReadonlySet<MessageId>
     readonly onSkip: (id: MessageId) => void
     readonly onSettings: (id: MessageId, suggestion: CapabilitySuggestionRef) => void
@@ -241,7 +242,7 @@ export function MainTimeline({
     )
     return { message, linkedThreadId, linkedDecision, suggestion }
   })
-  const activeSuggestion = renderedRows.findLast(({ message }) => message.role === 'assistant')?.suggestion
+  const latestCachedSuggestion = renderedRows.findLast(({ message }) => message.role === 'assistant')?.suggestion
 
   const standaloneMainDecisions = pendingDecisions.filter((decision) => !hasProposalCard(decision))
 
@@ -316,7 +317,8 @@ export function MainTimeline({
             <div key={message.id}>
             <MessageItem
               message={message}
-              afterAssistantBubble={suggestion && capabilitySuggestions ? <CapabilitySuggestionCard
+              afterAssistantBubble={suggestion && capabilitySuggestions?.available ? <CapabilitySuggestionCard
+                key={onboarding?.workspaceGeneration}
                 suggestion={suggestion}
                 onSettings={() => capabilitySuggestions.onSettings(message.id, suggestion)}
                 onSkip={() => capabilitySuggestions.onSkip(message.id)}
@@ -407,7 +409,7 @@ export function MainTimeline({
             <Button size="xs" variant="ghost" onClick={() => setPendingPrefill(null)}>保留</Button>
           </div> : null}
           {canShowOnboarding && !showWakeup && !recoveringIcebreaker && !readyToWake && !slot && !branches
-            && !activeSuggestion && !pendingDecisions.length && showOnboardingRail(onboardingSummary, hasInput) && onboardingSummary
+            && !latestCachedSuggestion && !pendingDecisions.length && showOnboardingRail(onboardingSummary, hasInput) && onboardingSummary
             ? <OnboardingRail steps={onboardingSummary.railSteps} onStep={(step) => onOnboardingStep?.(step)}
               onDismiss={() => onOnboardingAction?.('dismiss')} /> : null}
           {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer

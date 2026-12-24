@@ -19,7 +19,7 @@ const fixtures = {
   'brain.user-turn': { content: 'Current fixture', quotedMessage: { role: 'assistant', content: 'Earlier fixture' } },
   'brain.pacing-nudge': { completedToolCalls: 10 },
   'brain.capability-gap-hint': {
-    enabledConnectorsCount: 0, enabledSensorsCount: 0, herdrState: 'ready', discoveredSkillsCount: 3,
+    enabledConnectorsCount: 0, disabledConnectorsCount: 0, enabledSensorsCount: 0, herdrState: 'ready', discoveredSkillsCount: 3,
     declinedCapabilities: ['connectors'],
   },
   'brain.standing-context': {
@@ -87,9 +87,14 @@ test('capability guidance suggests only live, non-declined gaps without vendor n
   assert.equal(capabilityGapHintPrompt.render({ ...input, enabledSensorsCount: 1 }), '')
   assert.equal(capabilityGapHintPrompt.render({ ...input, declinedCapabilities: ['connectors', 'sensors'] }), '')
   assert.equal(capabilityGapHintPrompt.render({ ...input, declinedCapabilities: [], enabledConnectorsCount: 1, enabledSensorsCount: 1 }), '')
+  const partial = { ...input, declinedCapabilities: ['sensors'] as const, enabledConnectorsCount: 1, disabledConnectorsCount: 1 }
+  const targeted = capabilityGapHintPrompt.render(partial)
+  assert.match(targeted, /未就绪类别：connectors。已拒绝类别：sensors。/u)
+  assert.match(targeted, /未启用连接器，并传入其 focusConnectorId/u)
+  assert.equal(capabilityGapHintPrompt.render({ ...partial, declinedCapabilities: ['connectors', 'sensors'] }), '')
   assert.throws(() => capabilityGapHintPrompt.render({ ...input, enabledConnectorsCount: -1 }), Schema.isSchemaError)
   const source = readFileSync(new URL('../src/capability-gap.ts', import.meta.url), 'utf8')
-  for (const value of [text, source]) {
+  for (const value of [text, targeted, source]) {
     assert.doesNotMatch(value, /\b(?:github|gitlab|jira|slack|gmail|outlook|qq|discord|notion|composio|linear)\b/iu)
   }
 })

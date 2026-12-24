@@ -17,7 +17,8 @@ function declined(category: Category) {
   return category === 'connectors' ? connectorsDeclined : sensorsDeclined
 }
 
-// turn-assembly.ts renders only non-declined categories; both are otherwise gaps in this model.
+// turn-assembly.ts mounts the tool only with the capability-gap.ts prompt.
+// Both modeled categories have a gap (including a targeted disabled connector).
 export function generate() {
   if (phase !== 'idle') return
   const suggestConnectors = enabled && !connectorsDeclined

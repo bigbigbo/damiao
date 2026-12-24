@@ -145,6 +145,7 @@ export type OnboardingBootstrapSummary = typeof OnboardingBootstrapSummary.Type
 export const OnboardingStatus = Schema.Struct({
   ...OnboardingUpdatedSummary.fields,
   preview: IcebreakerPreview,
+  capabilitySuggestionsEnabled: Schema.Boolean,
   attempt: Version,
   startedAt: Schema.NullOr(Timestamp),
   requestDispatchedAt: Schema.NullOr(Timestamp),

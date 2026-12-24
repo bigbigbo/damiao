@@ -1084,8 +1084,7 @@ test('a stream 401 disables proactive queries until reauthentication', async (co
   await until(() => query('#focus-feeds-title')?.textContent === '动态')
 })
 
-test('inline capability cards yield the rail, route to settings, and hide only on confirmed declines', async (context) => {
-  const categories = ['connectors', 'herdr', 'skills', 'sensors', 'sensors'] as const
+function capabilityWorkspace(categories: readonly CapabilitySuggestionRef['category'][]) {
   const replies = categories.map((category, index): Message => {
     const ref: CapabilitySuggestionRef = {
       kind: 'capability_suggestion', category, targetTab: category, reasonSummary: 'Example task needs setup.',
@@ -1095,7 +1094,7 @@ test('inline capability cards yield the rail, route to settings, and hide only o
       content: `Example reply ${index}`, createdAt: active.updatedAt, version: 1, refs: [ref],
     }
   })
-  let onboarding: OnboardingBootstrapSummary = {
+  const onboarding: OnboardingBootstrapSummary = {
     status: 'skipped', stateVersion: 1, claimId: null, messageId: null, messageSeq: null, error: null, mainTurnCount: 1,
     railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
     declinedCapabilities: [], capabilitySuggestionsEnabled: true,
@@ -1104,6 +1103,12 @@ test('inline capability cards yield the rail, route to settings, and hide only o
     ...unconfigured, provider: 'example', modelId: 'example-model', source: 'configured' as const,
     modelReady: true, authStatus: 'ready' as const, hasAnyConfiguredProvider: true,
   }
+  return { replies, onboarding, effectiveBrainModel }
+}
+
+test('inline capability cards yield the rail, route to settings, and hide only on confirmed declines', async (context) => {
+  const { replies, effectiveBrainModel, onboarding: initial } = capabilityWorkspace(['connectors', 'herdr', 'skills', 'sensors', 'sensors'])
+  let onboarding = initial
   const declinedRequests: unknown[] = []
   const workspace = await mountWorkspace(context, ['/'], (url, init) => {
     if (url.pathname === '/v1/bootstrap') return Response.json({ ...snapshot, onboarding, effectiveBrainModel, messages: replies })
@@ -1165,6 +1170,105 @@ test('inline capability cards yield the rail, route to settings, and hide only o
   await render(['/'])
   await until(() => query(`#message-${replies[4]!.id}`))
   assert.equal(window.document.querySelectorAll(cardSelector).length, 0)
+})
+
+for (const enabledAfterReconnect of [true, false]) {
+  test(`the cached suggestion keeps the rail hidden until reconnect confirms enabled=${enabledAfterReconnect}`, async (context) => {
+    const { replies, onboarding, effectiveBrainModel } = capabilityWorkspace(['sensors'])
+    const allowReconnect = Promise.withResolvers<void>()
+    const allowRefresh = Promise.withResolvers<void>()
+    let streamAttempts = 0
+    let disconnect!: () => void
+    let refreshing = false
+    const { act, query, until, window } = await mountWorkspace(context, ['/'], (url, init) => {
+      if (url.pathname === '/v1/bootstrap') {
+        const initial = { ...snapshot, onboarding, effectiveBrainModel, messages: replies }
+        if (url.searchParams.get('limit') !== '1') return Response.json(initial)
+        refreshing = true
+        return allowRefresh.promise.then(() => Response.json({
+          ...initial, onboarding: { ...onboarding, capabilitySuggestionsEnabled: enabledAfterReconnect },
+        }))
+      }
+      if (url.pathname === '/v1/messages') return Response.json({ messages: replies, nextBefore: null })
+      if (url.pathname === '/v1/events/stream') {
+        if (++streamAttempts > 1) return allowReconnect.promise.then(() => new Response(new ReadableStream({
+          start(controller) { init.signal?.addEventListener('abort', () => controller.close(), { once: true }) },
+        }), { headers: { 'Content-Type': 'text/event-stream' } }))
+        return new Response(new ReadableStream({
+          start(controller) { disconnect = () => controller.close() },
+        }), { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+    })
+    const card = () => query('[data-testid="capability-suggestion"]')
+    const rail = () => query('[data-testid="onboarding-rail"]')
+    await until(card)
+    assert.equal(rail(), null)
+    await act(() => disconnect())
+    await until(() => window.document.body.textContent?.includes('连接中断，自动重连中') && !card())
+    assert.equal(rail(), null, 'The disconnected state must not show the rail')
+    await act(() => buttonWithText(query('header')!, '重试').click())
+    await until(() => streamAttempts === 2)
+    assert.equal(rail(), null, 'The pending SSE connection must not show the rail')
+    await act(() => allowReconnect.resolve())
+    await until(() => refreshing && !window.document.body.textContent?.includes('连接中断，自动重连中'))
+    assert.equal(card(), null, 'The suggestion stays suspended until the flag is refreshed')
+    assert.equal(rail(), null, 'Reopening the stream must not release the rail before the snapshot')
+    await act(() => allowRefresh.resolve())
+    if (enabledAfterReconnect) {
+      await until(card)
+      assert.equal(rail(), null)
+    } else {
+      await until(rail)
+      assert.equal(card(), null)
+    }
+  })
+}
+
+test('replacing the token clears hidden, failed and pending capability suggestions from the prior workspace', async (context) => {
+  const { replies, onboarding, effectiveBrainModel } = capabilityWorkspace(['connectors', 'skills', 'sensors'])
+  const lateDecline = Promise.withResolvers<Response>()
+  let replacementBootstraps = 0
+  let declineRequests = 0
+  const { act, query, until, window, click, client } = await mountWorkspace(context, ['/'], (url, init) => {
+    if (url.pathname === '/v1/bootstrap') {
+      if (new Headers(init.headers).get('Authorization') === 'Bearer replacement-token') replacementBootstraps++
+      return Response.json({ ...snapshot, onboarding, effectiveBrainModel, messages: replies })
+    }
+    if (url.pathname === '/v1/messages') return Response.json({ messages: replies, nextBefore: null })
+    if (url.pathname === '/v1/onboarding/decline') {
+      if (++declineRequests === 1) return Response.json({ error: 'Example save failure.' }, { status: 503 })
+      return lateDecline.promise
+    }
+  })
+  const card = (i: number) => query(`#message-${replies[i]!.id} [data-testid="capability-suggestion"]`)
+  const actOnCard = (i: number, label: string) => act(() => buttonWithText(card(i)!, label).click())
+  await until(() => card(2))
+  await actOnCard(0, '本次略过')
+  assert.equal(card(0), null)
+  await actOnCard(1, '不再建议此类')
+  await until(() => card(1)?.querySelector('[role="alert"]'))
+  await actOnCard(2, '不再建议此类')
+  await until(() => declineRequests === 2 && card(2)?.textContent?.includes('正在记录…'))
+  const pending = client.getMutationCache().getAll().find(({ state }) => state.status === 'pending')
+  assert.ok(pending)
+
+  await click('[data-testid="sidebar-settings-button"]')
+  await until(() => query('#settings-daemon-token'))
+  await act(() => {
+    const input = query<HTMLInputElement>('#settings-daemon-token')!
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'replacement-token')
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await click('#settings-daemon-token ~ button[type="submit"]')
+  await until(() => replacementBootstraps > 0 && card(2))
+  assert.ok(card(0), 'The new workspace may reuse a previously hidden message ID')
+  assert.equal(card(1)?.querySelector('[role="alert"]'), null)
+  assert.equal(buttonWithText(card(2)!, '不再建议此类').disabled, false)
+
+  const { capabilitySuggestionsEnabled: _enabled, ...summary } = onboarding
+  await act(() => lateDecline.resolve(Response.json({ ...summary, stateVersion: 2, declinedCapabilities: ['sensors'] })))
+  await until(() => pending.state.status === 'success')
+  assert.ok(card(2), 'The previous workspace must not hide a card in the replacement workspace')
 })
 
 test('secondary empty states link back without sending or replacing an existing main draft', async (context) => {

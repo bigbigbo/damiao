@@ -168,7 +168,12 @@ export function App() {
   }, [mobileSidebarOpen, workspaceSend])
 
   const connection = useWorkspaceConnection(unread, notifications, handleThreadClosed, reopenThreadState)
-  const { api, context, state: connectionState, send: connectionSend, submitToken: submitHostToken } = connection
+  const { api, context, state: connectionState, send: connectionSend } = connection
+  const clearCapabilitySuggestions = () => workspaceSend({ type: 'CLEAR_CAPABILITY_SUGGESTIONS' })
+  const submitHostToken = (token: string) => {
+    clearCapabilitySuggestions()
+    connection.submitToken(token)
+  }
   const presence = useProactivePresence(api, connectionState === 'streaming' && context.connected)
   const metaQuery = useWorkspaceMeta()
   const queriesEnabled = selectQueriesEnabled(connectionState, metaQuery.data)
@@ -469,10 +474,11 @@ export function App() {
       brainModels={brainModels}
       onOpenModelSettings={openModelSettings}
       onboarding={onboarding}
-      capabilitySuggestions={context.connected ? {
+      capabilitySuggestions={{
+        available: context.connected && !onboarding.capabilitySuggestionsSuspended,
         hidden: workspaceSnapshot.context.hiddenCapabilitySuggestions, onSkip: hideSuggestion, onSettings: openSuggestionSettings,
         onDecline: (category) => onboardingActions.decline(category, onboarding.workspaceGeneration),
-      } : undefined}
+      }}
       actionReceipts={[...Object.values(onboarding.actionReceipts), ...(viewingMainHistory ? mainHistory : timelineQuery).actionReceipts]
         .filter((receipt) => receipt.threadId === null)}
       onViewActionReceipt={viewActionReceipt}
@@ -751,7 +757,7 @@ export function App() {
           workspaceSend({ type: 'CLOSE_OVERLAY' })
         }}
         onClearToken={() => {
-          workspaceSend({ type: 'CLEAR_CAPABILITY_SUGGESTIONS' })
+          clearCapabilitySuggestions()
           dispatch({ type: 'clearToken' })
           connection.clearToken()
           composerSessions.dispose()

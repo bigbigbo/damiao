@@ -19,12 +19,14 @@ export async function readCapabilityReadiness(
     ambient?.connectorRegistry.setupAvailability(),
     ambient?.sensorRuntime.enabledCount(),
   ])
+  const disabledConnectorIds = connectors?.disabledIds ?? new Set<SourceId>()
   return {
     enabledConnectorsCount: connectors?.enabledCount ?? 0,
+    disabledConnectorsCount: disabledConnectorIds.size,
     enabledSensorsCount: enabledSensorsCount ?? 0,
     herdrState,
     discoveredSkillsCount: capabilities.discoveredSkillsCount(),
-    disabledConnectorIds: connectors?.disabledIds ?? new Set<SourceId>(),
+    disabledConnectorIds,
   }
 }
 

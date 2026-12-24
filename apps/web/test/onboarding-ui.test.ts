@@ -13,7 +13,7 @@ import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
 import { useAnswerDecision, useBrainModelSettings, useProposalHerdrRuntime, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
 import { queryKeys } from '../src/queries/keys.js'
-import { useOnboarding } from '../src/queries/onboarding.js'
+import { refreshOnboardingPreview, useOnboarding } from '../src/queries/onboarding.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
 import { applyBootstrapSnapshot, applySseEvent } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
@@ -345,12 +345,24 @@ const greetingBootstrap = (onboarding: Bootstrap['onboarding']): Bootstrap => ({
   ...(onboarding && { onboarding }),
 })
 const greetingStatus = (summary: OnboardingUpdatedSummary): OnboardingStatus => ({
-  ...summary, preview: greetingPreview, attempt: 1, startedAt: null, requestDispatchedAt: null, deadlineAt: null, sentAt: null,
+  ...summary, preview: greetingPreview, capabilitySuggestionsEnabled: true, attempt: 1, startedAt: null,
+  requestDispatchedAt: null, deadlineAt: null, sentAt: null,
   piSyncedAt: null, firstModelReadyAt: fixtureTime, completedAt: null, updatedAt: fixtureTime,
 })
 const onboardingEvent = (summary: OnboardingUpdatedSummary) => ({
   seq: EventSeq.make(8), type: 'onboarding.updated', entityId: 'onboarding',
   version: summary.stateVersion, summary, createdAt: fixtureTime,
+})
+
+test('onboarding status initializes the capability flag without a bootstrap', async (t) => {
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+    assert.equal(url, '/v1/onboarding/status')
+    return Response.json(greetingStatus(generating))
+  } })
+  await refreshOnboardingPreview(client, api, 0)
+  assert.equal(client.getQueryData<ReturnType<typeof emptyOnboarding>>(queryKeys.onboarding)?.summary?.capabilitySuggestionsEnabled, true)
 })
 
 for (const outcome of ['interrupted', 'pending', 'target_changed'] as const) {
@@ -408,7 +420,7 @@ test('a delayed onboarding preview cannot overwrite a different workspace or a n
   t.after(() => client.clear())
   const pending: OnboardingUpdatedSummary = { ...generating, status: 'pending', stateVersion: 4 }
   for (const switchWorkspace of [true, false]) {
-    applyBootstrapSnapshot(client, greetingBootstrap(generating))
+    applyBootstrapSnapshot(client, greetingBootstrap({ ...generating, capabilitySuggestionsEnabled: true }))
     const started = Promise.withResolvers<void>()
     const response = Promise.withResolvers<Response>()
     const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {

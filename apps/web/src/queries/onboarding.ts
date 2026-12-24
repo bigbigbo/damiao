@@ -22,8 +22,8 @@ const write = (client: QueryClient, reduce: (state: OnboardingState) => Onboardi
 export const workspaceGeneration = (client: QueryClient) => read(client).workspaceGeneration
 
 export function suspendCapabilitySuggestions(client: QueryClient) {
-  write(client, (state) => state.summary?.capabilitySuggestionsEnabled
-    ? { ...state, summary: { ...state.summary, capabilitySuggestionsEnabled: false } } : state)
+  write(client, (state) => state.summary?.capabilitySuggestionsEnabled && !state.capabilitySuggestionsSuspended
+    ? { ...state, capabilitySuggestionsSuspended: true } : state)
 }
 
 export function resetOnboarding(client: QueryClient, snapshot?: Bootstrap) {

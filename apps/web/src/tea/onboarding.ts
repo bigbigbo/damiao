@@ -19,6 +19,7 @@ export interface OnboardingState {
   readonly workspaceGeneration: number
   readonly bootstrapCursorSeq: number
   readonly summary: OnboardingBootstrapSummary | null
+  readonly capabilitySuggestionsSuspended: boolean
   readonly icebreakerSlot: IcebreakerSlot | null
   readonly earlyDeltaBuffer: readonly BrainDeltaFrame[]
   readonly f5WaitingClaims: ReadonlySet<MessageId>
@@ -30,7 +31,8 @@ export interface OnboardingState {
 
 export function emptyOnboarding(workspaceGeneration = 0, bootstrapCursorSeq = 0): OnboardingState {
   return {
-    workspaceGeneration, bootstrapCursorSeq, summary: null, icebreakerSlot: null, earlyDeltaBuffer: [],
+    workspaceGeneration, bootstrapCursorSeq, summary: null, capabilitySuggestionsSuspended: false,
+    icebreakerSlot: null, earlyDeltaBuffer: [],
     f5WaitingClaims: new Set(), settledClaims: new Set(), actionReceipts: {}, navigationHighlights: {}, highlightedTurns: new Set(),
   }
 }
@@ -44,16 +46,18 @@ export function projectOnboardingSummary(
   oldestLiveMessageSeq?: EventSeq,
 ): OnboardingState {
   const previous = state.summary
+  const enabled = summary.capabilitySuggestionsEnabled
+  const nextState = state.capabilitySuggestionsSuspended && source === 'snapshot' && enabled !== undefined
+    ? { ...state, capabilitySuggestionsSuspended: false } : state
   if (previous && previous.stateVersion > summary.stateVersion) {
-    const enabled = summary.capabilitySuggestionsEnabled
     return source === 'snapshot' && enabled !== undefined && previous.capabilitySuggestionsEnabled !== enabled
-      ? { ...state, summary: { ...previous, capabilitySuggestionsEnabled: enabled } } : state
+      ? { ...nextState, summary: { ...previous, capabilitySuggestionsEnabled: enabled } } : nextState
   }
   const { status, claimId, stateVersion } = summary
   const { preview: _preview, ...withoutPreview } = previous ?? {}
   const refreshPreview = source === 'event' && (status === 'pending' || status === 'icebreaker_failed')
     && (status !== previous?.status || (summary.error?.code === 'target_changed' && stateVersion !== previous.stateVersion))
-  const next = { ...state, summary: { ...(refreshPreview ? withoutPreview : previous), ...summary } }
+  const next = { ...nextState, summary: { ...(refreshPreview ? withoutPreview : previous), ...summary } }
   const slot = state.icebreakerSlot?.claimId === claimId ? state.icebreakerSlot : null
   if (status === 'icebreaker_generating' && claimId && !state.settledClaims.has(claimId)) {
     const early = state.earlyDeltaBuffer.filter((delta) =>

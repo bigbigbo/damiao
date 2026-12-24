@@ -10,6 +10,7 @@ import { HerdrGateway } from '../../platform/herdr-gateway.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
 import { installedCodingCliIds } from '../connectors/cli-probes.js'
 import { CapabilitySettings } from './capabilities.js'
+import { capabilitySuggestionsEnabled } from './capability-suggestions.js'
 import {
   buildDisclosedIcebreakerPayload, FETCH_BINDABLE_APIS, icebreakerConfig, icebreakerSelectionRevision, icebreakerTokenLimits,
   normalizedIcebreakerTarget, openBoundIcebreakerStream,
@@ -116,7 +117,7 @@ const make = Effect.gen(function* () {
     const state = yield* store.read(readOnboardingState)
     const summary = onboardingSummary(state)
     return {
-      ...summary, preview: details,
+      ...summary, preview: details, capabilitySuggestionsEnabled: capabilitySuggestionsEnabled(),
       railSteps: { ...summary.railSteps, brainConnected: summary.railSteps.brainConnected || details.authorizedTarget !== null },
       attempt: state.icebreaker_attempt, startedAt: state.icebreaker_started_at,
       requestDispatchedAt: state.icebreaker_request_dispatched_at, deadlineAt: state.icebreaker_deadline_at,

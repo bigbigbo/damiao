@@ -201,7 +201,7 @@ export function makeTurnAssembler({
           const declined = yield* store.read(readDeclinedCapabilities)
           if (capabilitySuggestionsEnabled()) {
             gapHint = renderCapabilityGapHint(readiness, declined)
-            if (gapHint || (!declined.includes('connectors') && readiness.disabledConnectorIds.size)) {
+            if (gapHint) {
               capabilitySuggestion = createCapabilitySuggestionSlot(store, async () => {
                 const [runtime, skillEnabled] = await Promise.all([
                   herdr.probeStatus(), Effect.runPromise(Effect.try(() => capabilities.herdrEnabled())),

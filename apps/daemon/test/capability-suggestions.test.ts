@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import {
-  CapabilitySuggestionRef, type Bootstrap, type MessagePage, type MessageResult, type OnboardingUpdatedSummary, type Thread,
+  CapabilitySuggestionRef, OnboardingStatus, type Bootstrap, type MessagePage, type MessageResult, type OnboardingUpdatedSummary, type Thread,
 } from '@damiao/contracts'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { Effect, Layer, Schema } from 'effect'
@@ -72,6 +72,19 @@ async function fixture(t: TestContext) {
   return { directory, start, command }
 }
 
+test('onboarding status and bootstrap expose the same capability suggestions flag', async (t) => {
+  const { start } = await fixture(t)
+  const app = await start()
+  const decodeStatus = Schema.decodeUnknownSync(OnboardingStatus, { onExcessProperty: 'error' })
+  for (const enabled of [true, false]) {
+    if (!enabled) process.env.DAMIAO_CAPABILITY_SUGGESTIONS = '0'
+    const status = decodeStatus(await app.api('/onboarding/status', 200))
+    const bootstrap = await app.api<Bootstrap>('/bootstrap', 200)
+    assert.equal(status.capabilitySuggestionsEnabled, enabled)
+    assert.equal(bootstrap.onboarding?.capabilitySuggestionsEnabled, status.capabilitySuggestionsEnabled)
+  }
+})
+
 test('strict decline is monotone, broadcasts once per category and survives a restart with compacted conversation history',
   { timeout: 12000 }, async (t) => {
     const { directory, start } = await fixture(t)
@@ -116,8 +129,8 @@ test('foreground tools enforce readiness, scope, target and a single slot; late 
   { timeout: 12000 }, async (t) => {
     const { start, command } = await fixture(t)
     const seed = await start()
-    const [accepted, optedOut, stopped, filled, switchedOff, off, noGaps, allDeclined] =
-      await Promise.all(Array.from({ length: 8 }, () => seed.send()))
+    const [accepted, optedOut, stopped, filled, switchedOff, off, partialGap, noGaps, allDeclined] =
+      await Promise.all(Array.from({ length: 9 }, () => seed.send()))
     const thread = await seed.api<Thread>('/threads', 201, { ...command(), title: 'Example' })
     const side = await seed.api<MessageResult>(`/threads/${thread.id}/messages`, 201, {
       ...command(), expectedVersion: thread.version, content: 'A separate example task.',
@@ -185,16 +198,29 @@ test('foreground tools enforce readiness, scope, target and a single slot; late 
     const rollback = await app.api<Bootstrap>('/bootstrap', 200)
     assert.equal(rollback.onboarding?.capabilitySuggestionsEnabled, false)
     assert.deepEqual((await app.decline('herdr')).declinedCapabilities, ['herdr', 'sensors'])
-    scenario = async (request) => {
+    const withoutSuggestion = async (request: InferenceRequest) => {
       assert.equal(findTool(request), undefined)
       assert.doesNotMatch(request.instructions ?? '', /按需能力引导/u)
       return 'Answer without suggestions.'
     }
+    scenario = withoutSuggestion
     assert.equal((await app.run(off.message.id)).status, 'answered')
     delete process.env.DAMIAO_CAPABILITY_SUGGESTIONS
     assert.equal((await app.run(side.message.id)).status, 'answered')
     await app.decline('skills')
+    await connectorRegistry.updateConfig('example-inactive', { enabled: false })
+    scenario = async (request) => {
+      assert.ok(findTool(request))
+      assert.match(request.instructions ?? '', /未就绪类别：connectors。已拒绝类别：herdr、sensors、skills。/u)
+      assert.match(request.instructions ?? '', /已拒绝的类别严禁在回复中提及/u)
+      assert.match(request.instructions ?? '', /未启用连接器，并传入其 focusConnectorId/u)
+      return 'Answer that respects the declined categories.'
+    }
+    assert.equal((await app.run(partialGap.message.id)).status, 'answered')
+    scenario = withoutSuggestion
+    await connectorRegistry.updateConfig('example-inactive', { enabled: true })
     assert.equal((await app.run(noGaps.message.id)).status, 'answered')
+    await connectorRegistry.updateConfig('example-inactive', { enabled: false })
     await app.decline('connectors')
     assert.equal((await app.run(allDeclined.message.id)).status, 'answered')
     assert.deepEqual(suggestions(await app.api<MessagePage>('/messages', 200)), [{ kind: 'capability_suggestion', ...targeted }])

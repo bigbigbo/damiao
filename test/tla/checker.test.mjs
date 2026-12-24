@@ -71,3 +71,8 @@ test('decision execution rejects a manual close carrying a stale execution versi
   checkAuthMutation('decision-execution.tla.ts', ' || expected !== executionVersion', 'retryMustMatchVersion', /<retryOrManualResolve/,
     " || (resolution !== 'close' && expected !== executionVersion)")
 })
+
+test('capability suggestions reject a candidate declined before the reply commits', () => {
+  checkAuthMutation('capability-suggestions.tla.ts', ' && !declined(candidate)', 'hintsAndWritesRespectDeclines',
+    /<beginOffer\b[\s\S]*<acceptOffer\b[\s\S]*<decline\b[\s\S]*<saveReply\b[\s\S]*invalidRef = TRUE/)
+})
