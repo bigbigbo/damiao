@@ -250,7 +250,7 @@ export function ThreadPanel({
             {isArchived ? (
               <div
                 data-testid="thread-readonly-banner"
-                className="mb-3 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/75 px-4 py-2.5 text-xs text-[var(--damiao-text-muted)]"
+                className="damiao-chrome-glass flex flex-wrap items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-xs text-[var(--damiao-text-secondary)]"
               >
                 <Archive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 <span>该旁聊已归档，仅支持只读查看</span>

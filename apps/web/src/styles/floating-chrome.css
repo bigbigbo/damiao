@@ -50,8 +50,13 @@
 }
 
 .damiao-workspace::after {
+  z-index: 4;
   inset-block-end: 0;
-  background: linear-gradient(to top, var(--damiao-bg-canvas), transparent);
+  height: calc(var(--damiao-chrome-bottom) + 1rem);
+  background: linear-gradient(to top,
+    var(--damiao-bg-canvas) var(--damiao-chrome-bottom),
+    color-mix(in srgb, var(--damiao-bg-canvas) 65%, transparent) calc(var(--damiao-chrome-bottom) + 0.5rem),
+    transparent);
 }
 
 .damiao-chrome-glass,
@@ -126,7 +131,7 @@
   scroll-padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
 }
 
-.damiao-page-scroll::before {
+.damiao-page-scroll:not(.damiao-library-scroll)::before {
   display: block;
   block-size: var(--damiao-chrome-top-clearance, 1rem);
   content: "";
@@ -137,9 +142,8 @@
 .damiao-library-toolbar {
   position: sticky;
   z-index: 2;
-  inset-block-start: var(--damiao-chrome-top-clearance, 0px);
-  max-width: 56rem;
-  margin-inline: auto;
+  inset-block-start: 0;
+  padding-block-start: var(--damiao-chrome-top-clearance, 1rem);
   background-color: var(--damiao-bg-canvas);
 }
 
@@ -169,6 +173,17 @@
   padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
   pointer-events: none;
   overflow-anchor: none;
+}
+
+.damiao-timeline-dock .damiao-chrome-glass:has(+ .damiao-chrome-glass) {
+  border-block-end: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.damiao-timeline-dock .damiao-chrome-glass + .damiao-chrome-glass {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
 }
 
 .damiao-composer-shell {
