@@ -1,7 +1,7 @@
 :root {
-  --damiao-chrome-fill: rgb(250 253 255 / 0.70);
-  --damiao-chrome-composer-fill: rgb(250 253 255 / 0.66);
-  --damiao-chrome-composer-focus: rgb(252 254 255 / 0.82);
+  --damiao-chrome-fill: rgb(250 253 255 / 0.46);
+  --damiao-chrome-composer-fill: rgb(250 253 255 / 0.40);
+  --damiao-chrome-composer-focus: rgb(252 254 255 / 0.56);
   --damiao-chrome-edge: rgb(47 85 141 / 0.11);
   --damiao-chrome-rim: inset 0 1px 0 rgb(255 255 255 / 0.92);
   --damiao-chrome-shadow:
@@ -10,9 +10,9 @@
 }
 
 .dark {
-  --damiao-chrome-fill: rgb(32 29 26 / 0.74);
-  --damiao-chrome-composer-fill: rgb(35 31 28 / 0.70);
-  --damiao-chrome-composer-focus: rgb(40 35 31 / 0.85);
+  --damiao-chrome-fill: rgb(32 29 26 / 0.48);
+  --damiao-chrome-composer-fill: rgb(35 31 28 / 0.44);
+  --damiao-chrome-composer-focus: rgb(40 35 31 / 0.60);
   --damiao-chrome-edge: rgb(255 244 231 / 0.09);
   --damiao-chrome-rim: inset 0 1px 0 rgb(255 246 234 / 0.10);
   --damiao-chrome-shadow:
@@ -30,6 +30,7 @@
   --damiao-sidebar-clearance: 0px;
   --damiao-chrome-start: calc(var(--damiao-sidebar-clearance) + var(--damiao-chrome-gap));
   --damiao-chrome-motion: 230ms var(--damiao-ease-out);
+  --damiao-chrome-scroll-top: var(--damiao-chrome-top);
 }
 
 .damiao-workspace[data-workspace-notice="true"] { --damiao-chrome-notice-space: 2.25rem; }
@@ -39,24 +40,39 @@
   position: absolute;
   z-index: 10;
   inset-inline: 0;
-  height: 0.5rem;
   pointer-events: none;
   content: "";
 }
 
 .damiao-workspace::before {
-  inset-block-start: 0;
-  background: linear-gradient(to bottom, var(--damiao-bg-canvas), transparent);
+  inset-block-start: calc(var(--damiao-chrome-scroll-top) - 0.5rem);
+  height: 1rem;
+  background: linear-gradient(to bottom, var(--damiao-bg-canvas) 50%, transparent);
 }
 
 .damiao-workspace::after {
   z-index: 4;
   inset-block-end: 0;
-  height: calc(var(--damiao-chrome-bottom) + 1rem);
+  height: calc(var(--damiao-chrome-bottom) + 1.5rem);
   background: linear-gradient(to top,
     var(--damiao-bg-canvas) var(--damiao-chrome-bottom),
     color-mix(in srgb, var(--damiao-bg-canvas) 65%, transparent) calc(var(--damiao-chrome-bottom) + 0.5rem),
     transparent);
+}
+
+.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::before,
+.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::after {
+  background: color-mix(in srgb, var(--damiao-bg-canvas) 18%, transparent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+
+.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::before {
+  mask-image: linear-gradient(to bottom, black 50%, transparent);
+}
+
+.damiao-workspace:has(> .damiao-aura-field[data-aura-mode="ambient"])::after {
+  mask-image: linear-gradient(to top, black var(--damiao-chrome-bottom), transparent);
 }
 
 .damiao-chrome-glass,
@@ -64,13 +80,13 @@
   border: 1px solid var(--damiao-chrome-edge);
   background-color: var(--damiao-chrome-fill);
   box-shadow: var(--damiao-chrome-rim), var(--damiao-chrome-shadow);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(180%);
 }
 
 .damiao-sidebar {
-  -webkit-backdrop-filter: blur(26px) saturate(165%);
-  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
 }
 
 .damiao-sidebar-drawer {
@@ -80,7 +96,7 @@
 }
 
 .damiao-sidebar-drawer .damiao-sidebar {
-  --damiao-chrome-fill: color-mix(in srgb, var(--damiao-bg-panel) 69%, transparent);
+  --damiao-chrome-fill: color-mix(in srgb, var(--damiao-bg-panel) 48%, transparent);
 }
 
 .damiao-topbar,
@@ -125,27 +141,36 @@
   scrollbar-gutter: stable;
 }
 
+.damiao-timeline-scroll,
+.damiao-page-scroll:not(.damiao-library-scroll) {
+  /* Keep text out of the glass gutters without masking the dock's backdrop. */
+  --damiao-content-top: calc(var(--damiao-chrome-top-clearance) - var(--damiao-chrome-scroll-top));
+  margin-block: var(--damiao-chrome-scroll-top) var(--damiao-chrome-bottom);
+  scroll-padding-block-start: var(--damiao-content-top);
+}
+
 .damiao-page-scroll,
 .damiao-miniapp-pane {
   padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
   scroll-padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
 }
 
+.damiao-page-scroll:not(.damiao-library-scroll) { padding-block-end: 0; }
+
 .damiao-page-scroll:not(.damiao-library-scroll)::before {
   display: block;
-  block-size: var(--damiao-chrome-top-clearance, 1rem);
+  block-size: var(--damiao-content-top);
   content: "";
 }
 
 .damiao-miniapp-pane { padding-block-start: var(--damiao-chrome-top-clearance, 1rem); }
 
 .damiao-library-toolbar {
-  position: sticky;
-  z-index: 2;
-  inset-block-start: 0;
+  flex: none;
   padding-block-start: var(--damiao-chrome-top-clearance, 1rem);
-  background-color: var(--damiao-bg-canvas);
 }
+
+.damiao-library-body { scrollbar-gutter: stable; }
 
 .damiao-miniapp-pane > .damiao-miniapp-host {
   border-radius: 1rem;
@@ -161,7 +186,7 @@
 
 .damiao-timeline-content {
   flex: 1 0 auto;
-  padding-block: var(--damiao-chrome-top-clearance, 1rem) 0.875rem;
+  padding-block: var(--damiao-content-top) 0.875rem;
 }
 
 /* Normal flow reserves the dock's full height at the end; sticky positioning lets messages pass behind it. */
@@ -170,7 +195,6 @@
   z-index: 5;
   inset-block-end: 0;
   flex: none;
-  padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
   pointer-events: none;
   overflow-anchor: none;
 }
@@ -191,8 +215,8 @@
   position: relative;
   isolation: isolate;
   border-radius: 26px;
-  -webkit-backdrop-filter: blur(24px) saturate(155%);
-  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(185%);
+  backdrop-filter: blur(16px) saturate(185%);
   transition: background-color 200ms var(--damiao-ease-out), border-color 200ms var(--damiao-ease-out), box-shadow 240ms var(--damiao-ease-out);
 }
 

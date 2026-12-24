@@ -459,6 +459,7 @@ test('the sidebar opens 资料库 and nothing is fetched before bootstrap finish
   assert.equal(history.location.pathname, '/library')
   assert.equal(text('header h1'), '资料库')
   assert.ok(query('.damiao-library-scroll > .damiao-library-toolbar:first-child [data-testid="library-search-input"]'))
+  assert.ok(query('.damiao-library-toolbar + .damiao-library-body'))
   await until(() => query(`[data-testid="library-card-${auditId}"]`))
   assert.match(text(`[data-testid="library-card-${auditId}"]`), /季度审计报告/)
   assert.match(text(`[data-testid="library-card-${auditId}"]`), /2026-12-07 \d\d:00/)
@@ -669,6 +670,7 @@ test('chat replies carry clickable asset capsules that open the library preview'
   await until(() => query('[data-testid="library-detail-view"]'))
   assert.equal(history.location.href, `/library?assetId=${encodeURIComponent(auditId)}`)
   assert.ok(query('.damiao-library-scroll > .damiao-library-toolbar:first-child[data-testid="library-detail-header"]'))
+  assert.ok(query('.damiao-library-body > [data-testid="library-detail-view"]'))
   await until(() => text('[data-testid="library-detail-view"]').includes('正文第一段'))
 
   await click('[data-testid="sidebar-thread-thr_active"]')

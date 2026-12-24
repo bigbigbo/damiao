@@ -141,7 +141,7 @@ export function Composer({
       clearQuote()
       textareaRef.current?.focus()
     }}>
-      <div className="damiao-composer-surface flow-root">
+      <div className="flow-root">
         {quote ? (
           <div className="mx-3 mt-2.5 flex items-center gap-2 rounded-xl border border-[var(--damiao-border-hairline)] border-l-[3px] border-l-[#d99b26] bg-[var(--damiao-surface-quote)] px-3 py-1.5 text-xs" data-testid="composer-quote">
             <span className="shrink-0 font-medium text-[var(--damiao-text-primary)]">回复 {quote.role === 'user' ? '你' : assistantName}</span>

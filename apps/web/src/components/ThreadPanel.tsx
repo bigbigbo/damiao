@@ -257,7 +257,7 @@ export function ThreadPanel({
                 {onReopenThread ? (
                   <ReopenSideChatButton thread={currentThread} onReopenThread={onReopenThread} onReopened={browsingHistory ? onExitHistory : undefined} />
                 ) : null}
-          </div>
+              </div>
             ) : !browsingHistory ? (
               <Composer
                 key={threadId}
@@ -273,7 +273,7 @@ export function ThreadPanel({
                 onSubmit={handleReply}
               />
             ) : null}
-      </div>
+          </div>
         </div>
       </div>
       {share?.message.threadId === threadId ? (

@@ -7,13 +7,14 @@ import {
   type ThreadId,
   type Thread,
 } from '@damiao/contracts'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useRouterState } from '@tanstack/react-router'
 import { useActor } from '@xstate/react'
 import { Effect } from 'effect'
 import { X } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type FocusEvent } from 'react'
 import { ArchiveSideChatDialog } from './components/ArchiveSideChatDialog.js'
+import { ChatAmbientField } from './components/ChatAmbientField.js'
 import { ConversationSearchDialog } from './components/ConversationSearchDialog.js'
 import { FocusView } from './components/FocusView.js'
 import { LibraryView } from './components/LibraryView.js'
@@ -60,6 +61,8 @@ import {
   useWorkspaceMeta,
 } from './queries/hooks.js'
 import { mergeReadReceiptRecords } from './queries/conversationProjection.js'
+import { draftsWithoutReplies } from './queries/activityProjection.js'
+import { threadReplyMutationKey } from './queries/keys.js'
 import { selectKnownThreads } from './queries/threadProjection.js'
 import { getWorkspaceCanvas } from './router.js'
 import { createConversationNotifications, isConversationForeground } from './services/conversationNotifications.js'
@@ -67,6 +70,7 @@ import { threadConversation } from './services/conversationStorage.js'
 import { createConversationUnread } from './services/conversationUnread.js'
 import { formatApiError } from './services/errors.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
+import { resolveChatAmbientMode } from './tea/chatAmbient.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
   selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
@@ -74,6 +78,21 @@ import {
 } from './tea/workspace.js'
 
 const SIDEBAR_STORAGE_KEY = 'damiao.sidebar-collapsed'
+const DESKTOP_MEDIA = '(min-width: 48rem)'
+
+function subscribeDesktop(onChange: () => void) {
+  const media = window.matchMedia?.(DESKTOP_MEDIA)
+  if (!media) return () => {}
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}
+
+function getDesktopSnapshot() { return window.matchMedia?.(DESKTOP_MEDIA).matches ?? false }
+function getServerDesktopSnapshot() { return false }
+
+function composerAt(target: EventTarget | null) {
+  return target instanceof Element ? target.closest('.damiao-composer-shell') : null
+}
 
 export function App() {
   const queryClient = useQueryClient()
@@ -96,6 +115,10 @@ export function App() {
     void router.navigate({ to: '/apps/$appId', params: { appId }, search: split ? { split: 1 } : {} })
   }
   const [state, dispatch] = useReducer(updateWorkspace, initialWorkspaceState)
+  const [composerFocus, setComposerFocus] = useState<{ conversation: ReturnType<typeof selectVisibleConversation>; focused: boolean }>({
+    conversation: null, focused: false,
+  })
+  const desktop = useSyncExternalStore(subscribeDesktop, getDesktopSnapshot, getServerDesktopSnapshot)
   const { notice, archiveConfirm, searchOpen, searchJumpVersion } = state
   const setNotice = (text: string | null) => dispatch({ type: 'notice', text })
   const setSearchOpen = (open: boolean) => dispatch({ type: 'searchOpen', open })
@@ -148,7 +171,7 @@ export function App() {
 
   useEffect(() => {
     if (!mobileSidebarOpen) return
-    const desktop = window.matchMedia('(min-width: 48rem)')
+    const desktop = window.matchMedia(DESKTOP_MEDIA)
     const closeOnDesktop = () => {
       if (desktop.matches) workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
     }
@@ -187,11 +210,12 @@ export function App() {
     return selectKnownThreads(threadsQuery.threads, archivedThreadsQuery.threads)
   }, [threadsQuery.threads, archivedThreadsQuery.threads])
   const listedThread = allKnownThreads.find(({ id }) => id === activeThreadId)
-  // The two lists each contain at most 100 threads, so an older permalink needs a detail lookup.
-  const threadLookup = useThreadMessages(api, listedThread || !queriesEnabled ? null : activeThreadId)
+  // Watch the detail for reply activity, also covering permalinks outside the two capped lists.
+  const threadDetail = useThreadMessages(api, queriesEnabled ? activeThreadId : null)
+  const isPostingThread = useIsMutating({ mutationKey: threadReplyMutationKey(activeThreadId) }) > 0
   const {
     activeThread, activeThreadOpen, activeThreadArchived, missingThread, failedThreadQueries, threadLoadError,
-  } = selectThreadCanvas(route, queriesEnabled, listedThread, threadLookup, threadsQuery, archivedThreadsQuery)
+  } = selectThreadCanvas(route, queriesEnabled, listedThread, threadDetail, threadsQuery, archivedThreadsQuery)
   useEffect(() => {
     if (!missingThread) return
     dispatch({ type: 'notice', text: '找不到这条旁聊，已返回主对话。' })
@@ -209,7 +233,7 @@ export function App() {
     }
   }, [allKnownThreads, notifications, queriesEnabled, reopenThreadState, unread])
   useLayoutEffect(() => {
-    const desktop = window.matchMedia('(min-width: 48rem)')
+    const desktop = window.matchMedia(DESKTOP_MEDIA)
     function updateReadConversation() {
       const visible = selectVisibleConversation(route, activeThreadOpen, queriesEnabled, desktop.matches)
       notifications.select(visible)
@@ -290,6 +314,9 @@ export function App() {
     }
   }, [connectionState, connectionError, notifications, connection.discardRejectedToken])
 
+  const visibleConversation = selectVisibleConversation(route, activeThreadOpen, queriesEnabled, desktop)
+  if (composerFocus.conversation !== visibleConversation) setComposerFocus({ conversation: visibleConversation, focused: false })
+
   if (connectionState === 'needsToken') {
     return (
       <TokenGate
@@ -309,13 +336,38 @@ export function App() {
   const brainFailures = brainFailuresQuery.data ?? {}
   const activeBrainMessages = meta?.activeBrainMessages ?? []
   const {
-    streamingStepLabel, assistantMood, isAmbientFlowing, mainStreamingDrafts, isMainBrainRunning, threadStreamingDrafts,
+    streamingStepLabel, assistantMood, mainStreamingDrafts, isMainBrainRunning, threadStreamingDrafts,
   } = selectBrainActivity({
     connected: context.connected, posting: postMainMutation.isPending, drafts: streamingQuery.data ?? {},
     activeMessages: activeBrainMessages, timeline: timelineQuery.messages, activeThreadId,
   })
   const { activeMiniApp, activeMiniAppUpdate, topBarTitle } = selectWorkspaceHeader(route, activeThread, enabledMiniApps, miniAppUpdatesQuery.data)
   const connectionPresentation = selectConnectionStatus(connectionState, context.connected)
+  const threadMessages = threadDetail.messages
+  const isThreadRunning = visibleConversation !== null && activeThreadId !== null
+    && (isPostingThread || draftsWithoutReplies(threadStreamingDrafts, threadMessages).some((draft) => !draft.settledBy)
+      || threadMessages.some((message) => message.role === 'user' && activeBrainMessages.includes(message.id)))
+  const ambientMode = resolveChatAmbientMode({
+    isRunning: visibleConversation === 'main' ? isMainBrainRunning
+      : showThreadCanvas ? isThreadRunning
+        : !showMainColumn && (assistantMood === 'replying' || assistantMood === 'thinking'),
+    isFocused: visibleConversation !== null && composerFocus.conversation === visibleConversation && composerFocus.focused,
+  })
+
+  function handleComposerFocus(event: FocusEvent<HTMLDivElement>) {
+    const from = composerAt(event.relatedTarget)
+    const to = composerAt(event.target)
+    if (visibleConversation && to && from !== to && event.currentTarget.contains(to)) {
+      setComposerFocus({ conversation: visibleConversation, focused: true })
+    }
+  }
+
+  function handleComposerBlur(event: FocusEvent<HTMLDivElement>) {
+    const from = composerAt(event.target)
+    if (from && event.currentTarget.contains(from) && from !== composerAt(event.relatedTarget)) {
+      setComposerFocus({ conversation: visibleConversation, focused: false })
+    }
+  }
 
   async function handleSendMainMessage(payload: ComposerSubmission) {
     const result = await postMainMutation.mutateAsync({
@@ -452,12 +504,11 @@ export function App() {
       data-sidebar-collapsed={sidebarCollapsed}
       data-workspace-notice={Boolean(notice)}
       data-single-conversation={showThreadCanvas || (showMainColumn && !showMiniApp)}
+      onFocusCapture={handleComposerFocus}
+      onBlurCapture={handleComposerBlur}
       className="damiao-workspace damiao-safe-inline relative isolate flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh"
     >
-      <div aria-hidden="true" data-flowing={isAmbientFlowing ? 'true' : 'false'} className="damiao-ambient-wash">
-        <span className="damiao-ambient-grid" />
-        <span className="damiao-ambient-sheen" />
-      </div>
+      <ChatAmbientField mode={ambientMode} />
       <Sidebar
         {...sidebarProps}
         className="damiao-sidebar-island hidden md:flex"

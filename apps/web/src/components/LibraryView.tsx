@@ -357,7 +357,7 @@ export function LibraryView({
 
   if (selectedAssetId !== null) {
     return (
-      <section key={`detail:${selectedAssetId}`} data-testid="library-view" className="damiao-canvas-glow damiao-page-scroll damiao-library-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <section key={`detail:${selectedAssetId}`} data-testid="library-view" className="damiao-canvas-glow damiao-page-scroll damiao-library-scroll flex min-h-0 min-w-0 flex-1 flex-col">
         <div data-testid="library-detail-header" className="damiao-library-toolbar">
           <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-border-hairline)] py-2.5">
             <Button
@@ -419,10 +419,10 @@ export function LibraryView({
           </div>
         </div>
 
-        {noticeBanner}
+        <div className="damiao-library-body min-h-0 flex-1 overflow-y-auto">
+          {noticeBanner}
 
-        <div data-testid="library-detail-view" className="py-5">
-          <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+          <div data-testid="library-detail-view" className="mx-auto flex w-full max-w-4xl flex-col gap-4 py-5">
             {selected ? (
               <>
                 <div className="space-y-1.5">
@@ -478,7 +478,7 @@ export function LibraryView({
   }
 
   return (
-    <section key="list" data-testid="library-view" className="damiao-canvas-glow damiao-page-scroll damiao-library-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
+    <section key="list" data-testid="library-view" className="damiao-canvas-glow damiao-page-scroll damiao-library-scroll flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="damiao-library-toolbar">
         <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 border-b border-[var(--damiao-border-hairline)] py-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -556,10 +556,9 @@ export function LibraryView({
         </div>
       </div>
 
-      {noticeBanner}
-
-      <div className="py-4">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-2">
+      <div className="damiao-library-body min-h-0 flex-1 overflow-y-auto">
+        {noticeBanner}
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-2 py-4">
           {!queriesEnabled || listQuery.isLoading ? (
             <p role="status" className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在翻开资料库…</p>
           ) : listQuery.isError ? (

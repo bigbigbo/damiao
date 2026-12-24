@@ -1,0 +1,195 @@
+.damiao-aura-field {
+  --damiao-aura-edge-depth: clamp(6rem, 15vmin, 10rem);
+  --damiao-aura-grid-depth: clamp(4rem, 10vmin, 7rem);
+  --damiao-aura-blue: rgb(66 133 244 / 0.36);
+  --damiao-aura-cyan: rgb(34 211 238 / 0.32);
+  --damiao-aura-violet: rgb(139 92 246 / 0.36);
+  --damiao-aura-magenta: rgb(232 121 249 / 0.32);
+  --damiao-aura-pink: rgb(244 114 182 / 0.26);
+  --damiao-aura-amber: rgb(251 191 36 / 0.24);
+  contain: strict;
+  background: linear-gradient(#fcfdff, #f4f9ff);
+}
+
+.dark .damiao-aura-field {
+  --damiao-aura-blue: rgb(66 133 244 / 0.32);
+  --damiao-aura-cyan: rgb(34 211 238 / 0.27);
+  --damiao-aura-violet: rgb(139 92 246 / 0.34);
+  --damiao-aura-magenta: rgb(232 121 249 / 0.30);
+  --damiao-aura-pink: rgb(244 114 182 / 0.24);
+  --damiao-aura-amber: rgb(245 198 108 / 0.19);
+  background: linear-gradient(#181716, #141312);
+}
+
+.damiao-aura-center-stage,
+.damiao-aura-edge-stage,
+.damiao-aura-center-grid-mask,
+.damiao-aura-edge-grid-mask,
+.damiao-aura-edge-marquee,
+.damiao-aura-edge-wash,
+.damiao-aura-grid-color {
+  position: absolute;
+  inset: 0;
+}
+
+.damiao-aura-center-stage,
+.damiao-aura-edge-stage {
+  opacity: 0;
+  transition: opacity 680ms var(--damiao-ease-out);
+}
+
+.damiao-aura-center-stage {
+  transform: scale(0.76);
+  transform-origin: 50% 45%;
+  transition: opacity 680ms var(--damiao-ease-out), transform 880ms var(--damiao-ease-out);
+}
+
+.damiao-aura-center-bloom {
+  position: absolute;
+  top: 45%;
+  left: 50%;
+  width: min(560px, 86%);
+  height: min(360px, 56%);
+  transform: translate(-50%, -50%);
+  filter: blur(52px);
+  opacity: 0.72;
+  animation: damiao-aura-orbit-spin 11s linear infinite paused;
+}
+
+.dark .damiao-aura-center-bloom {
+  opacity: 0.56;
+  filter: blur(58px);
+}
+
+.damiao-aura-blob { position: absolute; border-radius: 50%; }
+
+.damiao-aura-blob-blue {
+  top: 10%;
+  left: 16%;
+  width: 56%;
+  height: 68%;
+  background: radial-gradient(circle, rgb(66 133 244 / 0.52), transparent 70%);
+  animation: damiao-aura-sway-a 6.8s ease-in-out infinite paused;
+}
+
+.damiao-aura-blob-cyan {
+  top: 22%;
+  right: 14%;
+  width: 48%;
+  height: 62%;
+  background: radial-gradient(circle, rgb(34 211 238 / 0.44), transparent 70%);
+  animation: damiao-aura-sway-b 7.9s ease-in-out infinite paused;
+}
+
+.damiao-aura-blob-violet {
+  bottom: 8%;
+  left: 26%;
+  width: 54%;
+  height: 64%;
+  background: radial-gradient(circle, rgb(139 92 246 / 0.50), transparent 70%);
+  animation: damiao-aura-sway-b 8.6s ease-in-out infinite reverse paused;
+}
+
+.damiao-aura-blob-magenta {
+  top: 18%;
+  left: 34%;
+  width: 44%;
+  height: 56%;
+  background: radial-gradient(circle, rgb(232 121 249 / 0.42), rgb(244 114 182 / 0.16) 44%, transparent 72%);
+  animation: damiao-aura-sway-a 6.2s ease-in-out infinite reverse paused;
+}
+
+.damiao-aura-center-grid-mask {
+  inset: 45% auto auto 50%;
+  width: min(38rem, 90%);
+  height: min(24rem, 72%);
+  translate: -50% -50%;
+  mask-image: radial-gradient(ellipse closest-side, black, rgb(0 0 0 / 0.45) 48%, transparent);
+}
+
+.damiao-aura-edge-marquee,
+.damiao-aura-edge-grid-mask {
+  --damiao-aura-depth: var(--damiao-aura-edge-depth);
+  --damiao-aura-fade-mid: rgb(0 0 0 / 0.32);
+  mask-image:
+    linear-gradient(to bottom, black, var(--damiao-aura-fade-mid) calc(var(--damiao-aura-depth) * 0.52), transparent var(--damiao-aura-depth)),
+    linear-gradient(to left, black, var(--damiao-aura-fade-mid) calc(var(--damiao-aura-depth) * 0.52), transparent var(--damiao-aura-depth)),
+    linear-gradient(to top, black, var(--damiao-aura-fade-mid) calc(var(--damiao-aura-depth) * 0.52), transparent var(--damiao-aura-depth)),
+    linear-gradient(to right, black, var(--damiao-aura-fade-mid) calc(var(--damiao-aura-depth) * 0.52), transparent var(--damiao-aura-depth));
+}
+
+.damiao-aura-edge-grid-mask {
+  --damiao-aura-depth: var(--damiao-aura-grid-depth);
+  --damiao-aura-fade-mid: rgb(0 0 0 / 0.18);
+}
+
+.damiao-aura-edge-wash,
+.damiao-aura-grid-color {
+  background: conic-gradient(
+    from var(--damiao-aura-phase),
+    var(--damiao-aura-blue),
+    var(--damiao-aura-cyan) 72deg,
+    var(--damiao-aura-violet) 150deg,
+    var(--damiao-aura-magenta) 225deg,
+    var(--damiao-aura-pink) 282deg,
+    var(--damiao-aura-amber) 324deg,
+    var(--damiao-aura-blue)
+  );
+  animation: damiao-aura-sweep 9.5s linear infinite paused;
+}
+
+.damiao-aura-edge-wash {
+  inset: -8%;
+  filter: blur(40px);
+}
+
+.damiao-aura-grid-color {
+  mask-image:
+    repeating-linear-gradient(to right, black 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(to bottom, black 0 1px, transparent 1px 8px);
+}
+
+.damiao-aura-grid-color-center { opacity: 0.43; }
+.damiao-aura-grid-color-edges { opacity: 0.24; }
+.dark .damiao-aura-grid-color-center { opacity: 0.38; }
+.dark .damiao-aura-grid-color-edges { opacity: 0.21; }
+
+.damiao-aura-field[data-aura-mode="listening"] .damiao-aura-center-stage {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.damiao-aura-field[data-aura-mode="ambient"] .damiao-aura-center-stage { transform: scale(1.56); }
+.damiao-aura-field[data-aura-mode="ambient"] .damiao-aura-edge-stage { opacity: 1; }
+
+.damiao-aura-field[data-aura-mode="listening"] :is(.damiao-aura-center-bloom, .damiao-aura-blob, .damiao-aura-grid-color-center),
+.damiao-aura-field[data-aura-mode="ambient"] :is(.damiao-aura-edge-wash, .damiao-aura-grid-color-edges) {
+  animation-play-state: running;
+}
+
+@keyframes damiao-aura-orbit-spin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes damiao-aura-sway-a {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(10%, -8%) scale(1.12); }
+}
+
+@keyframes damiao-aura-sway-b {
+  0%, 100% { transform: translate(0, 0) scale(1.06); }
+  50% { transform: translate(-10%, 9%) scale(0.94); }
+}
+
+@keyframes damiao-aura-sweep {
+  from { --damiao-aura-phase: 0deg; }
+  to { --damiao-aura-phase: 360deg; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .damiao-aura-field :is(.damiao-aura-center-stage, .damiao-aura-edge-stage) { transition: none; }
+  .damiao-aura-field :is(.damiao-aura-center-bloom, .damiao-aura-blob, .damiao-aura-edge-wash, .damiao-aura-grid-color) {
+    animation: none;
+  }
+}

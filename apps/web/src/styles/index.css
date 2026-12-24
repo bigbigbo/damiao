@@ -2,6 +2,7 @@
 @import "yet-another-react-lightbox/styles.css";
 @import "yet-another-react-lightbox/plugins/counter.css";
 @import "./damiao.css";
+@import "./chat-ambient.css";
 @import "./floating-chrome.css";
 @import "./liquid-glass.css";
 @import "./rich-message.css";
@@ -27,27 +28,9 @@
   inherits: false;
 }
 
-@property --damiao-src-x {
-  syntax: "<percentage>";
-  initial-value: 32%;
-  inherits: true;
-}
-
-@property --damiao-cone-angle {
+@property --damiao-aura-phase {
   syntax: "<angle>";
-  initial-value: 146deg;
-  inherits: true;
-}
-
-@property --damiao-cone-spread {
-  syntax: "<angle>";
-  initial-value: 24deg;
-  inherits: true;
-}
-
-@property --damiao-cone-reach {
-  syntax: "<percentage>";
-  initial-value: 76%;
+  initial-value: 0deg;
   inherits: true;
 }
 
