@@ -146,7 +146,7 @@ export function MainTimeline({
   const unreadDividerMessageId = history ? undefined : findUnreadDividerMessageId(timelineMessages, unreadDividerAfterSeq)
 
   return (
-    <div data-conversation-lane="main" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-conversation-lane="main" className="damiao-canvas-glow relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -236,8 +236,10 @@ export function MainTimeline({
 
           <div ref={bottomRef} />
         </div>
+      </div>
 
-        <div ref={dockRef} className="damiao-timeline-dock mx-auto w-full max-w-3xl">
+      <div ref={dockRef} className="damiao-timeline-dock">
+        <div className="relative mx-auto w-full max-w-3xl">
           <ScrollToLatestButton
             visible={!history && showJumpButton}
             unreadCount={unreadCount}

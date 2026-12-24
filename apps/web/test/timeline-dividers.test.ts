@@ -225,8 +225,11 @@ test('MainTimeline and ThreadPanel use gap-6 and render time and unread dividers
   })
 
   const mainScroll = container.querySelector('[data-testid="main-timeline-scroll"]')!
+  const mainDock = container.querySelector('.damiao-timeline-dock')
   assert.ok(mainScroll.querySelector('.damiao-timeline-content')?.classList.contains('gap-6'))
-  assert.ok(mainScroll.querySelector('.damiao-timeline-dock [data-testid="main-composer"]'))
+  assert.ok(mainDock && !mainScroll.contains(mainDock))
+  assert.equal(mainDock.parentElement, mainScroll.parentElement)
+  assert.ok(mainDock.querySelector('[data-testid="main-composer"]'))
   assert.equal(container.querySelectorAll('[data-testid="timeline-time-divider"]').length, 1)
   const mainUnread = container.querySelector('[data-testid="unread-divider"]')
   assert.ok(mainUnread)
@@ -269,8 +272,11 @@ test('MainTimeline and ThreadPanel use gap-6 and render time and unread dividers
   })
 
   const threadScroll = container.querySelector('[data-testid="thread-timeline-scroll"]')!
+  const threadDock = container.querySelector('.damiao-timeline-dock')
   assert.ok(threadScroll.querySelector('.damiao-timeline-content')?.classList.contains('gap-6'))
-  assert.ok(threadScroll.querySelector('.damiao-timeline-dock [data-testid="thread-composer"]'))
+  assert.ok(threadDock && !threadScroll.contains(threadDock))
+  assert.equal(threadDock.parentElement, threadScroll.parentElement)
+  assert.ok(threadDock.querySelector('[data-testid="thread-composer"]'))
   assert.equal(container.querySelectorAll('[data-testid="timeline-time-divider"]').length, 1)
   assert.equal(container.querySelectorAll('[data-testid="unread-divider"]').length, 1)
 })

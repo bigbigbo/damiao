@@ -168,7 +168,7 @@ export function ThreadPanel({
     <section
       data-testid="thread-panel"
       data-conversation-lane={`thread:${threadId}`}
-      className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col"
+      className="damiao-canvas-glow relative flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <div
         ref={scrollRef}
@@ -244,8 +244,10 @@ export function ThreadPanel({
 
           <div ref={bottomRef} />
         </div>
+      </div>
 
-        <div ref={dockRef} className="damiao-timeline-dock mx-auto w-full max-w-3xl">
+      <div ref={dockRef} className="damiao-timeline-dock">
+        <div className="relative mx-auto w-full max-w-3xl">
           <ScrollToLatestButton
             visible={!browsingHistory && showJumpButton}
             unreadCount={unreadCount}

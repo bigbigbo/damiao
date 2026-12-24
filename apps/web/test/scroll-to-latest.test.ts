@@ -213,3 +213,86 @@ test('ThreadPanel supports scroll-to-latest and respects prefers-reduced-motion'
   assert.equal(metrics.scrollCalls.at(-1)?.behavior, 'auto')
   assert.equal(container.querySelector('[data-testid="scroll-to-latest-button"]'), null)
 })
+
+test('dock height changes keep the bottom pinned without moving readers, even when a tall dock collapses', (context) => {
+  const { restore, window } = mountDom()
+  const container = window.document.getElementById('root')!
+  const root = createRoot(container)
+  context.after(() => {
+    act(() => root.unmount())
+    restore()
+  })
+
+  const observed = new Set<Element>()
+  let resize = () => {}
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) { resize = () => callback([], this) }
+    observe(element: Element) { observed.add(element) }
+    unobserve(element: Element) { observed.delete(element) }
+    disconnect() { observed.clear() }
+  }
+
+  act(() => root.render(createElement(MainTimeline, {
+    messages: [],
+    pendingDecisions: [],
+    streamingDrafts: [],
+    hasOlderMessages: false,
+    isFetchingOlder: false,
+    isLoading: false,
+    onLoadOlder() {},
+    onOpenThreadById() {},
+    async onSendMessage() {},
+    async onAnswerDecision() {},
+  })))
+  const scroll = container.querySelector<HTMLElement>('.damiao-timeline-scroll')!
+  const content = container.querySelector<HTMLElement>('.damiao-timeline-content')!
+  const dock = container.querySelector<HTMLElement>('.damiao-timeline-dock')!
+  assert.deepEqual([...observed], [scroll, content, dock])
+
+  let dockHeight = 100
+  let top = 0
+  const dockSize = () => scroll.style.getPropertyValue('--damiao-dock-size')
+  const maxTop = () => 1000 + Number.parseFloat(scroll.style.getPropertyValue('--damiao-dock-reserve') || dockSize())
+  Object.defineProperties(dock, { offsetHeight: { get: () => dockHeight } })
+  Object.defineProperties(scroll, {
+    offsetWidth: { value: 808 },
+    clientWidth: { value: 800 },
+    clientHeight: { value: 500 },
+    scrollHeight: { get: () => maxTop() + 500 },
+    scrollTop: { get: () => (top = Math.min(top, maxTop())), set: (value: number) => { top = Math.min(value, maxTop()) } },
+  })
+  const changeHeight = (height: number) => {
+    dockHeight = height
+    act(resize)
+    assert.equal(dockSize(), `${height}px`)
+  }
+  const scrollTo = (position: number) => act(() => {
+    scroll.scrollTop = position
+    scroll.dispatchEvent(new window.Event('scroll'))
+  })
+  const jumpButton = () => container.querySelector('[data-testid="scroll-to-latest-button"]')
+
+  changeHeight(100)
+  assert.equal(dock.style.getPropertyValue('--damiao-scrollbar-gutter'), '8px')
+  scrollTo(maxTop())
+  changeHeight(340)
+  assert.equal(scroll.scrollTop, 1340)
+  assert.equal(jumpButton(), null)
+
+  scrollTo(1175)
+  assert.ok(jumpButton())
+  changeHeight(100)
+  assert.equal(scroll.scrollTop, 1175)
+  assert.ok(jumpButton())
+  changeHeight(140)
+  assert.equal(scroll.scrollTop, 1175)
+  assert.ok(jumpButton())
+
+  scrollTo(500)
+  assert.equal(scroll.scrollTop, 500)
+  assert.equal(maxTop(), 1140)
+  scrollTo(maxTop())
+  changeHeight(100)
+  assert.equal(scroll.scrollTop, 1100)
+  assert.equal(jumpButton(), null)
+})

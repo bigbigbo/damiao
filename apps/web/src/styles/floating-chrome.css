@@ -130,6 +130,7 @@
 
 .damiao-page-scroll,
 .damiao-timeline-scroll,
+.damiao-timeline-dock,
 .damiao-miniapp-pane {
   padding-inline: var(--damiao-chrome-start, 0.75rem) var(--damiao-chrome-gap, 0.75rem);
   transition: padding-inline-start var(--damiao-chrome-motion);
@@ -186,17 +187,16 @@
 
 .damiao-timeline-content {
   flex: 1 0 auto;
-  padding-block: var(--damiao-content-top) 0.875rem;
+  padding-block: var(--damiao-content-top) calc(var(--damiao-dock-reserve, var(--damiao-dock-size)) + 0.875rem);
 }
 
-/* Normal flow reserves the dock's full height at the end; sticky positioning lets messages pass behind it. */
 .damiao-timeline-dock {
-  position: sticky;
+  position: absolute;
   z-index: 5;
-  inset-block-end: 0;
-  flex: none;
+  inset-inline: 0;
+  inset-block-end: var(--damiao-chrome-bottom, 0.75rem);
+  padding-inline-end: calc(var(--damiao-chrome-gap, 0.75rem) + var(--damiao-scrollbar-gutter, 0px));
   pointer-events: none;
-  overflow-anchor: none;
 }
 
 .damiao-timeline-dock .damiao-chrome-glass:has(+ .damiao-chrome-glass) {
