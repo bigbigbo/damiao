@@ -430,7 +430,11 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       const item = (id: string) => query(`message-item-${id}`)
       const tray = () => query('queued-messages-tray')
       const composer = () => query(threadId ? 'thread-composer' : 'main-composer')
-      const stack = () => window.document.querySelector('.damiao-timeline-dock .damiao-composer-stack')
+      const stack = () => {
+        const stacks = window.document.querySelectorAll('.damiao-timeline-dock .damiao-composer-stack')
+        assert.ok(stacks.length <= 1)
+        return stacks.item(0)
+      }
       const timelineIds = () => [...window.document.querySelectorAll('[data-testid^="message-item-"]')]
         .map((node) => node.id)
       const status = () => button(queued.id)?.closest('li')?.querySelector('[role="status"]')?.textContent

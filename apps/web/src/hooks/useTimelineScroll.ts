@@ -162,6 +162,63 @@ export function useTimelineScroll({
     lastStreamingCountRef.current = streamingCount
   }, [browsingHistory, clearJumpTimer, scrollLane, latestRole, latestSeq, messages, performScrollToBottom, streamingCount])
 
+  const syncDockInset = useCallback(() => {
+    const scrollElement = scrollRef.current
+    const dockElement = dockRef.current
+    if (!scrollElement || !dockElement) return
+
+    const { style } = scrollElement
+    const dockSize = dockElement.offsetHeight
+    const previousSize = Number.parseFloat(style.getPropertyValue('--damiao-dock-size'))
+    const retainedInset = style.getPropertyValue('--damiao-dock-reserve')
+    const previousReserve = retainedInset ? Number.parseFloat(retainedInset) : previousSize
+    if (dockSize === previousSize && dockSize === previousReserve) return
+
+    const distance = getDistanceFromBottom(scrollElement)
+    const pinned = !browsingHistory && !isScrolledUpRef.current && !jumpingToBottomRef.current && distance <= 1
+    // Don't let a large shrink clamp scrollTop or drop the reader out of the jump-button range.
+    // Re-evaluate the extra reserve on scroll so it disappears as the reader moves through the timeline.
+    const reserve = !browsingHistory && isScrolledUpRef.current && dockSize < previousReserve
+      ? Math.max(dockSize, previousReserve - Math.floor(Math.max(0, distance - thresholdPx - 1)))
+      : dockSize
+
+    if (dockSize !== previousSize) style.setProperty('--damiao-dock-size', `${dockSize}px`)
+    const nextRetainedInset = reserve > dockSize ? `${reserve}px` : ''
+    if (nextRetainedInset !== retainedInset) style.setProperty('--damiao-dock-reserve', nextRetainedInset)
+    if (pinned && reserve !== previousReserve) scrollElement.scrollTop = scrollElement.scrollHeight
+  }, [browsingHistory, thresholdPx])
+
+  const handleScroll = useCallback(() => {
+    syncScrollState()
+    if (scrollRef.current?.style.getPropertyValue('--damiao-dock-reserve')) syncDockInset()
+  }, [syncDockInset, syncScrollState])
+
+  useLayoutEffect(() => {
+    const scrollElement = scrollRef.current
+    const contentElement = contentRef.current
+    const dockElement = dockRef.current
+    if (!scrollElement || !dockElement) return
+
+    const syncGeometry = () => {
+      const gutter = `${scrollElement.offsetWidth - scrollElement.clientWidth}px`
+      if (dockElement.style.getPropertyValue('--damiao-scrollbar-gutter') !== gutter) {
+        dockElement.style.setProperty('--damiao-scrollbar-gutter', gutter)
+      }
+      syncDockInset()
+    }
+    syncGeometry()
+    if (typeof ResizeObserver === 'undefined') return
+
+    const observer = new ResizeObserver(() => {
+      syncGeometry()
+      syncScrollState()
+    })
+    observer.observe(scrollElement)
+    if (contentElement) observer.observe(contentElement, { box: 'border-box' })
+    observer.observe(dockElement, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [laneKey, syncDockInset, syncScrollState])
+
   useLayoutEffect(() => {
     if (!anchorId) return
     const target = document.getElementById(`message-${anchorId}`)
@@ -174,28 +231,6 @@ export function useTimelineScroll({
     return () => animation?.cancel()
   }, [anchorId, jumpVersion])
 
-  useEffect(() => {
-    const scrollElement = scrollRef.current
-    const contentElement = contentRef.current
-    const dockElement = dockRef.current
-    if (!scrollElement) return
-
-    const syncDockInset = () => {
-      if (dockElement) scrollElement.style.setProperty('--damiao-dock-size', `${dockElement.offsetHeight}px`)
-    }
-    syncDockInset()
-    if (typeof ResizeObserver === 'undefined') return
-
-    const observer = new ResizeObserver(() => {
-      syncDockInset()
-      syncScrollState()
-    })
-    observer.observe(scrollElement)
-    if (contentElement) observer.observe(contentElement)
-    if (dockElement) observer.observe(dockElement)
-    return () => observer.disconnect()
-  }, [laneKey, syncScrollState])
-
   return {
     scrollRef,
     contentRef,
@@ -203,7 +238,7 @@ export function useTimelineScroll({
     dockRef,
     showJumpButton,
     unreadCount,
-    handleScroll: syncScrollState,
+    handleScroll,
     scrollToLatest,
   }
 }
