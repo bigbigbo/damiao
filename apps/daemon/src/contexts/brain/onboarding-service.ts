@@ -191,7 +191,9 @@ const make = Effect.gen(function* () {
         ],
       }]
       yield* store.write((tx) => {
-        if (!commitIcebreaker(tx, lease, text, widgets)) failIcebreaker(tx, lease, 'timeout')
+        const result = commitIcebreaker(tx, lease, text, widgets)
+        if (result === 'deadline_elapsed') failIcebreaker(tx, lease, 'timeout')
+        if (result === 'not_dispatched') failIcebreaker(tx, lease, transportError ?? 'model_error')
       })
     })
     return run.pipe(

@@ -27,7 +27,7 @@ import {
 import type { BrainDeltaFrame } from '../services/sse.js'
 import {
   applyActionReceiptEvent, applyActionReceipts, applyIcebreakerDelta, applyOnboardingEvent, applyOnboardingSummary,
-  promoteIcebreaker, resetOnboarding, workspaceGeneration,
+  promoteIcebreaker, refreshOnboardingPreview, resetOnboarding, workspaceGeneration,
 } from './onboarding.js'
 import {
   queryKeys,
@@ -403,7 +403,10 @@ export async function applySseEvent(
   const completedMessageId = completedSource(event, summary)
   queryClient.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, (prev) => projectEventMeta(prev, event, summary))
   if (event.type === 'onboarding.updated') {
-    applyOnboardingEvent(queryClient, event)
+    if (applyOnboardingEvent(queryClient, event)) {
+      await refreshOnboardingPreview(queryClient, api, generation).catch(() => {})
+      if (generation !== workspaceGeneration(queryClient)) return
+    }
     await promoteIcebreaker(queryClient, api, (page) => mergeLatestTimelinePage(queryClient, page))
     return
   }

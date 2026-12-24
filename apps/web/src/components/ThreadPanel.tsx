@@ -26,7 +26,7 @@ import {
 import type { ProviderAuthRuntime } from '../queries/providerAuth.js'
 import { mergeReadReceiptRecords } from '../queries/sync.js'
 import { useOnboarding } from '../queries/onboarding.js'
-import { actionReceiptHosts } from '../tea/onboarding.js'
+import { actionReceiptHosts, type ReceiptNavigation } from '../tea/onboarding.js'
 import { ActionReceiptBar } from './OnboardingCards.js'
 import type { ApiClient } from '../services/api.js'
 import { mapAssetsToReplies } from '../services/assets.js'
@@ -48,6 +48,7 @@ export interface ThreadPanelProps {
   readonly providerRuntime?: ProviderAuthRuntime
   readonly brainModels?: Parameters<typeof BrainModelQuickChip>[0]['models']
   readonly onOpenModelSettings?: () => void
+  readonly onViewActionReceipt?: (destination: ReceiptNavigation) => void
   readonly api: ApiClient
   readonly threadId: ThreadId
   readonly listedThread?: Thread
@@ -79,6 +80,7 @@ export function ThreadPanel({
   providerRuntime,
   brainModels = [],
   onOpenModelSettings,
+  onViewActionReceipt,
   api,
   threadId,
   listedThread,
@@ -226,7 +228,7 @@ export function ThreadPanel({
               onOpenThreadById={onOpenThread}
               onReply={showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined}
               onShare={(trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) })}
-            /><ActionReceiptBar receipts={receiptsByHost.get(message.id)} /></div>
+            /><ActionReceiptBar receipts={receiptsByHost.get(message.id)} onView={onViewActionReceipt} /></div>
           })}
 
           {showLiveActivity && (streamingDrafts.length > 0 ? (
@@ -252,7 +254,7 @@ export function ThreadPanel({
               decision={decision}
               onAnswer={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
-            /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} /></div>
+            /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} onView={onViewActionReceipt} /></div>
           ))}
 
           <div ref={bottomRef} />

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { ClientRequestId, EventSeq, MessageId, ValidationError, type Bootstrap, type MessagePage, type OnboardingStatus } from '@damiao/contracts'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { Deferred, Effect, Fiber, Layer, PubSub, Schedule } from 'effect'
 import { TestClock } from 'effect/testing'
@@ -228,17 +229,50 @@ test('a main user write preempts the exact owner before any request can dispatch
   try {
     assert.equal((await fixture.start(state)).status, 202)
     const signal = await entering.promise
+    const claimed = await fixture.daemon.runtime.runPromise(fixture.store.read(readOnboardingState))
+    assert.ok(claimed.icebreaker_claim_id && claimed.icebreaker_owner_id && claimed.icebreaker_model_version && claimed.icebreaker_deadline_at)
+    const lease = { claimId: claimed.icebreaker_claim_id, ownerId: claimed.icebreaker_owner_id,
+      revision: claimed.icebreaker_model_version, deadline: claimed.icebreaker_deadline_at }
     const conversation = await fixture.daemon.runtime.runPromise(Conversation)
     await fixture.daemon.runtime.runPromise(conversation.postMessage({
       content: 'fixture question', clientRequestId: ClientRequestId.make('icebreaker-preempt'), expectedVersion: 0,
     }))
     assert.equal(signal.aborted, true)
-    assert.equal((await fixture.status()).status, 'skipped')
+    const preempted = await fixture.status()
+    assert.equal(preempted.status, 'skipped')
+    await fixture.daemon.runtime.runPromise(fixture.store.write((tx) => commitIcebreaker(tx, lease, 'late greeting', [])))
+    assert.deepEqual(await fixture.status(), preempted)
   } finally {
     blocked.resolve()
     runtime.getAuth = getAuth
   }
   assert.equal(requests, 0)
+})
+
+test('a successful-looking Pi result without dispatch does not commit or report a timeout', async (context) => {
+  let requests = 0
+  const fixture = await greetingFixture(context, (_request, response) => { requests++; greetingSse(response) })
+  const ready = await fixture.status()
+  const runtime = await fixture.daemon.runtime.runPromise(PiModelRuntime).then((model) => model.getRuntime())
+  context.mock.method(runtime, 'streamSimple', (...[selected, request]: Parameters<ModelRuntime['streamSimple']>) => {
+    const stream = createAssistantMessageEventStream()
+    stream.end({
+      role: 'assistant', api: selected.api, provider: selected.provider, model: selected.id, stopReason: 'stop',
+      content: [{ type: 'text', text: 'fixture greeting without transport' }],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      timestamp: request.messages[0]!.timestamp,
+    })
+    return stream
+  })
+  assert.equal((await fixture.start(ready)).status, 202)
+  const failed = await fixture.terminal()
+  assert.equal(failed.status, 'icebreaker_failed')
+  assert.equal(failed.error?.code, 'model_error')
+  assert.equal(failed.requestDispatchedAt, null)
+  assert.equal(failed.messageId, null)
+  assert.equal(requests, 0)
+  assert.deepEqual((await (await fixture.api('/messages')).json() as MessagePage).messages, [])
 })
 
 test('first-text timeout publishes failure and releases the lease while credential cleanup is still blocked', async (context) => {

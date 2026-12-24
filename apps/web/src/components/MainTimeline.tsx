@@ -22,7 +22,7 @@ import type { StreamingDraft } from '../queries/keys.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta, hasProposalCard, replayMessage } from '../services/payloads.js'
 import { hasProtectedComposerInput, isActiveSession } from '../tea/providerAuth.js'
-import { actionReceiptHosts, onboardingWidgets, prefillDraft, showOnboardingRail, type OnboardingState } from '../tea/onboarding.js'
+import { actionReceiptHosts, onboardingWidgets, prefillDraft, showOnboardingRail, type OnboardingState, type ReceiptNavigation } from '../tea/onboarding.js'
 import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
@@ -43,6 +43,7 @@ export interface MainTimelineProps {
   readonly onOpenModelSettings?: () => void
   readonly onboarding?: OnboardingState
   readonly actionReceipts?: readonly ActionReceiptView[]
+  readonly onViewActionReceipt?: (destination: ReceiptNavigation) => void
   readonly onOnboardingAction?: (action: 'start' | 'retry' | 'skip' | 'dismiss', rendered?: OnboardingState) => void
   readonly onOnboardingStep?: (step: 'model' | 'persona' | 'orchestration') => void
   readonly onOnboardingError?: (error: unknown) => void
@@ -87,6 +88,7 @@ export function MainTimeline({
   onOpenModelSettings,
   onboarding,
   actionReceipts = [],
+  onViewActionReceipt,
   onOnboardingAction,
   onOnboardingStep,
   onOnboardingError,
@@ -303,7 +305,7 @@ export function MainTimeline({
               onAnswerDecision={onAnswerDecision}
               onLoadAppPreview={onLoadAppPreview}
             />
-              <ActionReceiptBar receipts={receiptsByHost.get(message.id)} />
+              <ActionReceiptBar receipts={receiptsByHost.get(message.id)} onView={onViewActionReceipt} />
               {onboardingWidgets(message).map((widget, i) => widget.kind === 'onboarding_radar' ? <OnboardingRadar key={i} radar={widget} /> : null)}
             </div>
           ))}
@@ -337,7 +339,7 @@ export function MainTimeline({
                   onAnswer={onAnswerDecision}
                   onOpenThread={onOpenThreadById}
                   onLoadAppPreview={onLoadAppPreview}
-                /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} /></div>
+                /><ActionReceiptBar receipts={receiptsByHost.get(decision.id)} onView={onViewActionReceipt} /></div>
               ))}
             </div>
           ) : null}

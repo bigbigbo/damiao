@@ -61,7 +61,7 @@ export function mainMessageOrSkipPreempt() {
 export function commitOrFail(tab: Tab, outcome: 'success' | 'timeout' | 'conflict') {
   // onboarding-store.ts:commitIcebreaker/failIcebreaker: check, insert, CAS or rollback.
   if (status !== 'generating' || owner !== tab) return
-  if (outcome === 'timeout') status = 'failed'
+  if (outcome === 'timeout' || (outcome === 'success' && !dispatched)) status = 'failed'
   else {
     if (!sent) return
     if (outcome === 'conflict') {
@@ -77,8 +77,8 @@ export function commitOrFail(tab: Tab, outcome: 'success' | 'timeout' | 'conflic
 }
 
 export function lateStaleCallback(tab: Tab, generation: 1 | 2) {
-  // Every write matches both owner and unique claim, including same-tab retries.
-  if (generation === attempt || owner !== tab || status !== 'generating') return
+  // Only a previously issued attempt can deliver a stale callback on the current tab.
+  if (generation >= attempt || owner !== tab || status !== 'generating') return
   if (generation !== attempt) return
   staleMutation = true
 }

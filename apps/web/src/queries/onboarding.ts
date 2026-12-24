@@ -23,7 +23,8 @@ export const workspaceGeneration = (client: QueryClient) => read(client).workspa
 
 export function resetOnboarding(client: QueryClient, snapshot?: Bootstrap) {
   const state = emptyOnboarding(workspaceGeneration(client) + 1, snapshot?.cursorSeq)
-  const next = snapshot?.onboarding ? projectOnboardingSummary(state, snapshot.onboarding, 'snapshot') : state
+  const next = snapshot?.onboarding
+    ? projectOnboardingSummary(state, snapshot.onboarding, 'snapshot', snapshot.messages[0]?.seq) : state
   write(client, () => settleIcebreakerIfCached(projectActionReceipts(next, snapshot?.actionReceipts ?? []), snapshot?.messages ?? []))
 }
 
@@ -47,13 +48,18 @@ export function applyOnboardingSummary(client: QueryClient, summary: OnboardingB
   source: Parameters<typeof projectOnboardingSummary>[2]) {
   const pages = client.getQueryData<InfiniteData<MessagePage, EventSeq | undefined>>(queryKeys.timeline)?.pages
   write(client, (state) => settleIcebreakerIfCached(
-    projectOnboardingSummary(state, summary, source), pages?.flatMap(({ messages }) => messages) ?? [],
+    projectOnboardingSummary(state, summary, source, pages?.[0]?.messages[0]?.seq),
+    pages?.flatMap(({ messages }) => messages) ?? [],
   ))
 }
 
 export function applyOnboardingEvent(client: QueryClient, event: AgentEvent) {
-  const summary = decodeSummary(event.summary)
-  if (summary._tag === 'Some' && summary.value.stateVersion === event.version) applyOnboardingSummary(client, summary.value, 'event')
+  const decoded = decodeSummary(event.summary)
+  if (decoded._tag !== 'Some' || decoded.value.stateVersion !== event.version) return false
+  const summary = decoded.value
+  if (summary.stateVersion < (read(client).summary?.stateVersion ?? 0)) return false
+  applyOnboardingSummary(client, summary, 'event')
+  return (summary.status === 'pending' || summary.status === 'icebreaker_failed') && !read(client).summary?.preview
 }
 
 export async function promoteIcebreaker(client: QueryClient, api: ApiClient, merge: (page: MessagePage) => void, signal?: AbortSignal) {
@@ -62,8 +68,12 @@ export async function promoteIcebreaker(client: QueryClient, api: ApiClient, mer
   const messageSeq = summary?.messageSeq
   if (icebreakerSlot?.phase !== 'promoting' || messageSeq == null) return
   const claim = icebreakerSlot.claimId
-  const stillCurrent = () => !signal?.aborted && generation === workspaceGeneration(client)
-    && read(client).icebreakerSlot?.claimId === claim
+  const stillCurrent = () => {
+    const current = read(client)
+    return !signal?.aborted && generation === current.workspaceGeneration
+      && current.icebreakerSlot?.phase === 'promoting' && current.icebreakerSlot.claimId === claim
+      && current.summary?.messageSeq === messageSeq
+  }
   const matches = (page: MessagePage) => page.messages.find((message) => message.id === claim && message.seq === messageSeq)
   try {
     const latest = await Effect.runPromise(api.getMessages({ limit: 50 }, signal))
@@ -156,7 +166,8 @@ export function useRelayDisclosure(api: ApiClient, enabled: boolean) {
   }).data
 }
 
-async function refreshOnboardingPreview(client: QueryClient, api: ApiClient, generation: number) {
+export async function refreshOnboardingPreview(client: QueryClient, api: ApiClient, generation: number) {
+  if (generation !== workspaceGeneration(client)) return
   const summary = await Effect.runPromise(api.onboardingStatus())
   if (generation === workspaceGeneration(client)) applyOnboardingSummary(client, summary, 'snapshot')
 }

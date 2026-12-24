@@ -1,6 +1,7 @@
 import type { ActionReceiptView, IcebreakerDisclosedPayload, InlineWidgetRef, OnboardingBootstrapSummary } from '@damiao/contracts'
 import { Check, ChevronDown, Circle, X } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { receiptNavigation, type ReceiptNavigation } from '../tea/onboarding.js'
 import { Button } from './ui/button.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
 
@@ -125,13 +126,19 @@ export function OnboardingRail({ steps, onDismiss, onStep }: {
   </div>
 }
 
-export function ActionReceiptBar({ receipts, children }: { receipts?: readonly ActionReceiptView[] | undefined; children?: ReactNode }) {
+export function ActionReceiptBar({ receipts, onView, children }: {
+  receipts?: readonly ActionReceiptView[] | undefined
+  onView?: ((destination: ReceiptNavigation) => void) | undefined
+  children?: ReactNode
+}) {
   if (!receipts?.length && !children) return null
   return <>
     {receipts?.length ? <ul aria-label="已执行动作回执" className="mt-2 flex flex-wrap gap-2 text-xs" data-testid="action-receipt-bar">
       {receipts.map((receipt) => <li key={receipt.id} className="damiao-onboarding-note flex flex-wrap items-center gap-1">
         <Check size={12} aria-hidden="true" />{receiptLabels[receipt.actionKind]}：{receipt.title}
         {receipt.nextFireAt && <time dateTime={receipt.nextFireAt}> · {new Date(receipt.nextFireAt).toLocaleString()}</time>}
+        {onView && <button type="button" className="cursor-pointer underline"
+          aria-label={`查看${receipt.title}`} onClick={() => onView(receiptNavigation(receipt.actionKind))}>查看 →</button>}
       </li>)}
     </ul> : null}
     {children}

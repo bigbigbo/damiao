@@ -283,7 +283,7 @@ async function openDatabase(path: string, directory: string, now: string) {
         }
         if (version < 26) migrateProactiveAgent(db)
         if (version < 27) db.exec(migrateV26ToV27Sql)
-        if (version < 28) db.exec(migrateV27ToV28Sql)
+        if (version > 0 && version < 28) db.exec(migrateV27ToV28Sql)
         initializeOnboarding(db, directory, version, now)
         if ((db.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)

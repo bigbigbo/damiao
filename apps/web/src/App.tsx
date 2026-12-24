@@ -70,6 +70,7 @@ import { threadConversation } from './services/conversationStorage.js'
 import { createConversationUnread } from './services/conversationUnread.js'
 import { formatApiError } from './services/errors.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
+import type { ReceiptNavigation } from './tea/onboarding.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
   selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
@@ -393,6 +394,10 @@ export function App() {
 
   const showMiniApp = activeMiniAppId !== null
   const closeMobileSidebar = () => workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
+  const selectFocus = () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) }
+  const selectSchedules = () => { closeMobileSidebar(); openSchedules() }
+  const viewActionReceipt = (destination: ReceiptNavigation) =>
+    destination === 'focus' ? selectFocus() : selectSchedules()
   function selectSearchHit(hit: ConversationSearchHit) {
     dispatch({ type: 'searchJump' })
     void router.navigate(selectSearchDestination(hit))
@@ -416,8 +421,8 @@ export function App() {
     connectionTone: connectionPresentation.tone,
     connectionLabel: connectionPresentation.label,
     onSelectMain: () => { closeMobileSidebar(); openMain() },
-    onSelectFocus: () => { closeMobileSidebar(); void router.navigate({ to: '/focus' }) },
-    onSelectSchedules: () => { closeMobileSidebar(); openSchedules() },
+    onSelectFocus: selectFocus,
+    onSelectSchedules: selectSchedules,
     onSelectLibrary: () => { closeMobileSidebar(); openAsset(null) },
     onSelectThread: (threadId) => { closeMobileSidebar(); openThread(threadId) },
     onCreateSideChat: handleCreateSideChat,
@@ -438,6 +443,7 @@ export function App() {
       onboarding={onboarding}
       actionReceipts={[...Object.values(onboarding.actionReceipts), ...(viewingMainHistory ? mainHistory : timelineQuery).actionReceipts]
         .filter((receipt) => receipt.threadId === null)}
+      onViewActionReceipt={viewActionReceipt}
       onOnboardingAction={(action, rendered) => { void onboardingActions.execute(action, rendered).catch((error) => setNotice(formatApiError(error))) }}
       onOnboardingError={(error) => setNotice(formatApiError(error))}
       onOnboardingStep={(step) => workspaceSend({ type: 'OPEN_SETTINGS',
@@ -607,6 +613,7 @@ export function App() {
               providerRuntime={providerRuntime}
               brainModels={brainModels}
               onOpenModelSettings={openModelSettings}
+              onViewActionReceipt={viewActionReceipt}
               threadId={activeThread.id}
               listedThread={activeThread}
               onReopenThread={reopenThreadMutation.mutateAsync}

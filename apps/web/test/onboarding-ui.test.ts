@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { DecisionId, EventSeq, MessageId, type Decision, type Message } from '@damiao/contracts'
+import {
+  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type Decision,
+  type Message, type OnboardingStatus, type OnboardingUpdatedSummary,
+} from '@damiao/contracts'
 import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -10,7 +13,9 @@ import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
 import { useBrainModelSettings } from '../src/queries/hooks.js'
 import { queryKeys } from '../src/queries/keys.js'
+import { useOnboarding } from '../src/queries/onboarding.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
+import { applyBootstrapSnapshot, applySseEvent } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationNotifications } from '../src/services/conversationNotifications.js'
 import { deriveDamiaoScene } from '../src/services/damiaoScene.js'
@@ -29,6 +34,10 @@ const emptyMain: MainTimelineProps = {
   isFetchingOlder: false, isLoading: false, onLoadOlder() {}, onOpenThreadById() {},
   async onSendMessage() {}, async onAnswerDecision() {},
 }
+const greetingPreview: OnboardingStatus['preview'] = { fetchBindable: true, effectiveMaxTokens: 220, authorizedTarget: {
+  provider: 'fixture', modelId: 'fixture-model', targetOriginAndPath: 'http://127.0.0.1:8080/v1', modelConfigRevision: 'fixture-revision',
+  disclosedPayload: { timeBucket: 'morning', assistantName: '大喵', modelLabel: '当前已连接模型', installedClis: [], enabledSkillsCount: 0 },
+} }
 
 async function mount(t: TestContext) {
   const dom = mountDom()
@@ -87,10 +96,7 @@ test('ready consent never infers on mount and yields to draft, attachments, a qu
       status: 'pending', stateVersion: 1, claimId: null, messageId: null, messageSeq: null, error: null,
       mainTurnCount: 0, declinedCapabilities: [],
       railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
-      preview: { fetchBindable: true, effectiveMaxTokens: 220, authorizedTarget: {
-        provider: 'fixture', modelId: 'fixture-model', targetOriginAndPath: 'http://127.0.0.1:8080/v1', modelConfigRevision: 'fixture-revision',
-        disclosedPayload: { timeBucket: 'morning', assistantName: '大喵', modelLabel: '当前已连接模型', installedClis: [], enabledSkillsCount: 0 },
-      } },
+      preview: greetingPreview,
     },
   } as const
   await ui.render(createElement(MainTimeline, {
@@ -121,6 +127,119 @@ test('ready consent never infers on mount and yields to draft, attachments, a qu
   await act(() => ui.button('唤醒大喵打个招呼').click())
   assert.equal(action.mock.callCount(), 1)
   assert.deepEqual(action.mock.calls[0]?.arguments, ['start', onboarding])
+})
+
+const generating: OnboardingUpdatedSummary = {
+  status: 'icebreaker_generating', stateVersion: 3, claimId: MessageId.make('fixture-claim'),
+  messageId: null, messageSeq: null, error: null, mainTurnCount: 0, declinedCapabilities: [],
+  railSteps: { brainConnected: true, personaConfigured: false, orchestrationConfigured: false, railDismissed: false },
+}
+const greetingBootstrap = (onboarding: Bootstrap['onboarding']): Bootstrap => ({
+  messages: [], nextBefore: null, cursorSeq: EventSeq.make(7),
+  lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 }, brief: [], pendingDecisions: [], enabledMiniApps: [],
+  ...(onboarding && { onboarding }),
+})
+const greetingStatus = (summary: OnboardingUpdatedSummary): OnboardingStatus => ({
+  ...summary, preview: greetingPreview, attempt: 1, startedAt: null, requestDispatchedAt: null, deadlineAt: null, sentAt: null,
+  piSyncedAt: null, firstModelReadyAt: fixtureTime, completedAt: null, updatedAt: fixtureTime,
+})
+const onboardingEvent = (summary: OnboardingUpdatedSummary) => ({
+  seq: EventSeq.make(8), type: 'onboarding.updated', entityId: 'onboarding',
+  version: summary.stateVersion, summary, createdAt: fixtureTime,
+})
+
+for (const outcome of ['interrupted', 'pending', 'target_changed'] as const) {
+  test(`SSE ${outcome} refreshes consent and enables the matching greeting action`, async (t) => {
+    const ui = await mount(t)
+    const { MainTimeline } = await import('../src/components/MainTimeline.js')
+    const oldPreview = { ...greetingPreview, authorizedTarget: { ...greetingPreview.authorizedTarget!,
+      modelConfigRevision: 'old-revision', disclosedPayload: { ...greetingPreview.authorizedTarget!.disclosedPayload, modelLabel: '旧模型' },
+    } }
+    const failed = outcome !== 'pending'
+    const summary: OnboardingUpdatedSummary = {
+      ...generating, status: failed ? 'icebreaker_failed' : 'pending', stateVersion: 4,
+      error: outcome === 'pending' ? null : { code: outcome, message: 'fixture failure' },
+    }
+    const snapshot = outcome === 'target_changed'
+      ? { ...summary, stateVersion: 3, error: { code: 'interrupted' as const, message: 'old failure' }, preview: oldPreview }
+      : generating
+    applyBootstrapSnapshot(ui.client, greetingBootstrap(snapshot))
+    const requests: string[] = []
+    const response = Promise.withResolvers<Response>()
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+      requests.push(`${init?.method ?? 'GET'} ${url}`)
+      return response.promise
+    } })
+    const action = t.mock.fn()
+    function Timeline() {
+      const onboarding = useOnboarding()
+      return createElement(MainTimeline, { ...emptyMain, effectiveBrainModel: { ...unconfigured, modelReady: true },
+        onboarding, onOnboardingAction: action })
+    }
+    await ui.render(createElement(Timeline))
+    if (outcome !== 'target_changed') assert.match(ui.text(), /正在生成初次问候/)
+    let applying!: Promise<void>
+    await act(() => { applying = applySseEvent(ui.client, api, onboardingEvent(summary)) })
+    const selector = failed ? '[data-testid=icebreaker-recovery-card]' : '[data-testid=ready-to-wake-card]'
+    const transitionText = outcome === 'target_changed' ? /fixture failure/ : failed ? /问候没有完成/ : /大脑已连接，等你唤醒/
+    await ui.until(() => assert.match(ui.get(selector).textContent ?? '', transitionText))
+    const card = ui.get(selector)
+    assert.equal(card.querySelector('summary'), null)
+    const label = failed ? '重试问候' : '唤醒大喵打个招呼'
+    if (failed) assert.equal(ui.button(label, card).disabled, true)
+    else assert.ok(!card.textContent?.includes(label))
+    assert.deepEqual(requests, ['GET /v1/onboarding/status'])
+    await act(async () => { response.resolve(Response.json(greetingStatus(summary))); await applying })
+    await ui.until(() => assert.match(card.textContent ?? '', /查看外发摘要.*当前已连接模型/))
+    const primary = ui.button(label, card)
+    assert.equal(primary.disabled, false)
+    await act(() => primary.click())
+    assert.equal(action.mock.calls[0]?.arguments[0], failed ? 'retry' : 'start')
+  })
+}
+
+test('a delayed onboarding preview cannot overwrite a different workspace or a newer SSE state', async (t) => {
+  const client = new QueryClient()
+  t.after(() => client.clear())
+  const pending: OnboardingUpdatedSummary = { ...generating, status: 'pending', stateVersion: 4 }
+  for (const switchWorkspace of [true, false]) {
+    applyBootstrapSnapshot(client, greetingBootstrap(generating))
+    const started = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<Response>()
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+      assert.equal(url, '/v1/onboarding/status')
+      started.resolve()
+      return response.promise
+    } })
+    const refreshing = applySseEvent(client, api, onboardingEvent(pending))
+    await started.promise
+    // A new workspace starts at a lower version, so a version check alone cannot reject the response.
+    if (switchWorkspace) applyBootstrapSnapshot(client, greetingBootstrap({ ...generating, stateVersion: 1 }))
+    else await applySseEvent(client, api, onboardingEvent({ ...generating, stateVersion: 5 }))
+    const current = client.getQueryData(queryKeys.onboarding)
+    response.resolve(Response.json(greetingStatus(pending)))
+    await refreshing
+    assert.equal(client.getQueryData(queryKeys.onboarding), current)
+  }
+})
+
+test('main timeline receipt buttons open the corresponding sidebar destination', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const message: Message = {
+    id: MessageId.make('fixture-origin'), seq: EventSeq.make(4), version: 1, threadId: null,
+    content: 'fixture action', role: 'user', refs: [], createdAt: fixtureTime,
+  }
+  const kinds = ['todo_created', 'focus_set', 'schedule_created'] as const
+  const receipts: ActionReceiptView[] = kinds.map((actionKind, index) => ({
+    actionKind, id: actionKind, title: actionKind, entityId: `entity-${index}`, originMessageId: message.id, threadId: null,
+    nextFireAt: index === 2 ? fixtureTime : null, seq: EventSeq.make(5 + index), createdAt: fixtureTime,
+  }))
+  const view = t.mock.fn<NonNullable<MainTimelineProps['onViewActionReceipt']>>()
+  await ui.render(createElement(MainTimeline, { ...emptyMain, messages: [message], actionReceipts: receipts, onViewActionReceipt: view }))
+  const bar = ui.get('[data-testid=action-receipt-bar]')
+  for (const actionKind of kinds) await act(() => ui.get(`[aria-label="查看${actionKind}"]`, bar).click())
+  assert.deepEqual(view.mock.calls.map(({ arguments: args }) => args[0]), ['focus', 'focus', 'schedules'])
 })
 
 test('wakeup first run prioritizes probed loopbacks, opens the three-field relay inline, and saves without inferring', async (t) => {

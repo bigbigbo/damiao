@@ -12,6 +12,9 @@ export interface IcebreakerSlot {
 }
 
 export type ReceiptNavigation = 'focus' | 'schedules'
+export const receiptNavigation = (kind: ActionReceiptView['actionKind']): ReceiptNavigation =>
+  kind === 'schedule_created' ? 'schedules' : 'focus'
+
 export interface OnboardingState {
   readonly workspaceGeneration: number
   readonly bootstrapCursorSeq: number
@@ -38,10 +41,15 @@ function addClaim(claims: ReadonlySet<MessageId>, claim: MessageId | null) {
 
 export function projectOnboardingSummary(
   state: OnboardingState, summary: OnboardingBootstrapSummary, source: 'snapshot' | 'event' | 'response',
+  oldestLiveMessageSeq?: EventSeq,
 ): OnboardingState {
-  if (state.summary && state.summary.stateVersion > summary.stateVersion) return state
+  const previous = state.summary
+  if (previous && previous.stateVersion > summary.stateVersion) return state
   const { status, claimId, stateVersion } = summary
-  const next = { ...state, summary: { ...state.summary, ...summary } }
+  const { preview: _preview, ...withoutPreview } = previous ?? {}
+  const refreshPreview = source === 'event' && (status === 'pending' || status === 'icebreaker_failed')
+    && (status !== previous?.status || (summary.error?.code === 'target_changed' && stateVersion !== previous.stateVersion))
+  const next = { ...state, summary: { ...(refreshPreview ? withoutPreview : previous), ...summary } }
   const slot = state.icebreakerSlot?.claimId === claimId ? state.icebreakerSlot : null
   if (status === 'icebreaker_generating' && claimId && !state.settledClaims.has(claimId)) {
     const early = state.earlyDeltaBuffer.filter((delta) =>
@@ -54,11 +62,16 @@ export function projectOnboardingSummary(
         text: waiting ? '' : (slot?.text ?? '') + early.map(({ text }) => text).join(''), phase: 'generating' },
     }
   }
-  const promote = (status === 'icebreaker_sent' || status === 'completed') && claimId
-    && summary.messageSeq !== null && !state.settledClaims.has(claimId)
+  const { messageSeq } = summary
+  const sent = (status === 'icebreaker_sent' || status === 'completed') && claimId && messageSeq !== null
+  const inHistory = sent && source === 'snapshot' && !slot
+    && oldestLiveMessageSeq !== undefined && messageSeq < oldestLiveMessageSeq
+  const promote = sent && !inHistory && !state.settledClaims.has(claimId)
+  const settled = inHistory ? claimId
+    : status === 'icebreaker_failed' || status === 'skipped' ? (claimId ?? slot?.claimId ?? null) : null
   return {
     ...next, earlyDeltaBuffer: [],
-    settledClaims: addClaim(state.settledClaims, ['icebreaker_failed', 'skipped'].includes(status) ? (claimId ?? slot?.claimId ?? null) : null),
+    settledClaims: addClaim(state.settledClaims, settled),
     icebreakerSlot: promote ? { claimId, version: stateVersion, text: slot?.text ?? '', phase: 'promoting' } : null,
   }
 }
@@ -94,7 +107,7 @@ export function projectActionReceipts(state: OnboardingState, receipts: readonly
   for (const receipt of receipts) {
     actionReceipts[receipt.id] = receipt
     if (!live || receipt.seq <= state.bootstrapCursorSeq) continue
-    const destination = receipt.actionKind === 'schedule_created' ? 'schedules' : 'focus'
+    const destination = receiptNavigation(receipt.actionKind)
     const key = `${receipt.originMessageId}:${destination}`
     if (highlightedTurns.has(key)) continue
     highlightedTurns.add(key)

@@ -125,8 +125,14 @@ export function failIcebreaker(tx: WriteTransaction, lease: IcebreakerLease, cod
 }
 
 export function commitIcebreaker(tx: WriteTransaction, lease: IcebreakerLease, content: string, refs: readonly InlineWidgetRef[]) {
-  if (!tx.db.prepare(`SELECT 1 FROM onboarding_state WHERE ${ownsLease} AND icebreaker_deadline_at >= ?
-    AND icebreaker_request_dispatched_at IS NOT NULL AND ${mainEmpty}`).get(...leaseArgs(lease), tx.now)) return false
+  const current = tx.db.prepare<[...ReturnType<typeof leaseArgs>],
+    Pick<State, 'icebreaker_deadline_at' | 'icebreaker_request_dispatched_at'>>(
+      `SELECT icebreaker_deadline_at, icebreaker_request_dispatched_at FROM onboarding_state WHERE ${ownsLease} AND ${mainEmpty}`,
+    ).get(...leaseArgs(lease))
+  if (!current) return 'not_owned'
+  if (current.icebreaker_deadline_at === null) throw conflict()
+  if (current.icebreaker_deadline_at < tx.now) return 'deadline_elapsed'
+  if (current.icebreaker_request_dispatched_at === null) return 'not_dispatched'
   const event = tx.appendEvent({
     type: 'message.created', entityId: lease.claimId, version: 1,
     summary: { threadId: null, threadVersion: null, role: 'assistant', preview: content.slice(0, 160), quiet: true,
@@ -139,7 +145,8 @@ export function commitIcebreaker(tx: WriteTransaction, lease: IcebreakerLease, c
     icebreaker_sent_at = ?, updated_at = ? WHERE ${ownsLease}`)
     .run(lease.claimId, tx.now, tx.now, ...leaseArgs(lease))
   if (changes !== 1) throw conflict()
-  return publish(tx)
+  publish(tx)
+  return 'committed'
 }
 
 export function skipIcebreaker(tx: WriteTransaction, input?: SkipIcebreakerInput) {

@@ -110,6 +110,33 @@ test('terminal snapshots retain the isolated draft until anchored catch-up, and 
   } finally { client.clear() }
 })
 
+test('bootstrap and reconnect do not fetch a greeting that already rolled off the homepage', async () => {
+  for (const status of ['icebreaker_sent', 'completed'] as const) {
+    const client = new QueryClient()
+    const snapshot: Bootstrap = {
+      messages: Array.from({ length: 50 }, (_, index) => makeMessage(60 + index)),
+      nextBefore: EventSeq.make(60), cursorSeq: EventSeq.make(109), onboarding: { ...sent, status },
+      lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+      brief: [], pendingDecisions: [], enabledMiniApps: [],
+    }
+    const requests: string[] = []
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+      requests.push(String(url))
+      return String(url).startsWith('/v1/bootstrap') ? Response.json({ ...snapshot, messages: [makeMessage(109)] })
+        : Response.json({ messages: [greeting], nextBefore: null })
+    } })
+    try {
+      applyBootstrapSnapshot(client, snapshot)
+      const state = () => client.getQueryData<OnboardingState>(queryKeys.onboarding)!
+      assert.equal(state().icebreakerSlot, null)
+      await promoteIcebreaker(client, api, () => {})
+      await refreshWorkspaceMeta(client, api)
+      assert.deepEqual(requests, ['/v1/bootstrap?limit=1'])
+      assert.equal(state().icebreakerSlot, null)
+    } finally { client.clear() }
+  }
+})
+
 test('receipts mount on exactly one row and only post-bootstrap live actions highlight a destination once', () => {
   const origin = makeMessage(3)
   const reply = { ...greeting, refs: [{ kind: 'reply_to', messageId: origin.id }] }
