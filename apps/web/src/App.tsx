@@ -70,6 +70,7 @@ import { threadConversation } from './services/conversationStorage.js'
 import { createConversationUnread } from './services/conversationUnread.js'
 import { formatApiError } from './services/errors.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
+import { createAuraSpriteTracker } from './lib/auraSpriteTracker.js'
 import { resolveChatAmbientMode } from './tea/chatAmbient.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
@@ -132,6 +133,7 @@ export function App() {
   const [workspaceSnapshot, workspaceSend] = useActor(workspaceMachine, { input: { sidebarCollapsed: initialSidebarCollapsed } })
   const { sidebarCollapsed, mobileSidebarOpen } = workspaceSnapshot.context
   const [composerSessions] = useState(createComposerSessions)
+  const [auraSpriteTracker] = useState(createAuraSpriteTracker)
   const [unread] = useState(createConversationUnread)
   const [notifications] = useState(() => createConversationNotifications((threadId) => {
     workspaceSend({ type: 'CLOSE_MOBILE_SIDEBAR' })
@@ -354,11 +356,14 @@ export function App() {
     isFocused: visibleConversation !== null && composerFocus.conversation === visibleConversation && composerFocus.focused,
   })
 
+  useEffect(() => () => auraSpriteTracker.dispose(), [auraSpriteTracker])
+
   function handleComposerFocus(event: FocusEvent<HTMLDivElement>) {
     const from = composerAt(event.relatedTarget)
     const to = composerAt(event.target)
     if (visibleConversation && to && from !== to && event.currentTarget.contains(to)) {
       setComposerFocus({ conversation: visibleConversation, focused: true })
+      auraSpriteTracker.focusCenter(event.target)
     }
   }
 
@@ -366,6 +371,7 @@ export function App() {
     const from = composerAt(event.target)
     if (from && event.currentTarget.contains(from) && from !== composerAt(event.relatedTarget)) {
       setComposerFocus({ conversation: visibleConversation, focused: false })
+      auraSpriteTracker.clearTyping()
     }
   }
 
@@ -506,9 +512,12 @@ export function App() {
       data-single-conversation={showThreadCanvas || (showMainColumn && !showMiniApp)}
       onFocusCapture={handleComposerFocus}
       onBlurCapture={handleComposerBlur}
+      onInputCapture={(event) => auraSpriteTracker.track(event.target, { typing: true })}
+      onKeyUpCapture={(event) => auraSpriteTracker.track(event.target, { typing: false })}
+      onClickCapture={(event) => auraSpriteTracker.track(event.target, { typing: false })}
       className="damiao-workspace damiao-safe-inline relative isolate flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh"
     >
-      <ChatAmbientField mode={ambientMode} />
+      <ChatAmbientField mode={ambientMode} fieldRef={auraSpriteTracker.attach} />
       <Sidebar
         {...sidebarProps}
         className="damiao-sidebar-island hidden md:flex"

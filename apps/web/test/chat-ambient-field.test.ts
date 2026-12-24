@@ -14,7 +14,9 @@ test('edge wash and micro-grid share an all-four-sides mask with a reduced-motio
   const css = await readFile(new URL('../src/styles/chat-ambient.css', import.meta.url), 'utf8')
   const mask = /\.damiao-aura-edge-marquee,\s*\.damiao-aura-edge-grid-mask\s*\{([^}]+)\}/.exec(css)?.[1]
   assert.ok(mask)
-  assert.deepEqual([...mask.matchAll(/linear-gradient\(to (\w+), black/g)].map(([, direction]) => direction).sort(),
+  assert.match(mask, /-webkit-mask-image:/)
+  assert.match(mask, /(?<!-webkit-)mask-image:/)
+  assert.deepEqual([...new Set([...mask.matchAll(/linear-gradient\(to (\w+), black/g)].map(([, direction]) => direction))].sort(),
     ['bottom', 'left', 'right', 'top'])
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*transition:\s*none;[\s\S]*animation:\s*none;/)
 })
