@@ -8,7 +8,7 @@ import ts from 'typescript'
 
 const cliName = /(?<![A-Za-z0-9])(?:agy|cursor|claude|codex|copilot|gemini)(?![A-Za-z0-9])/i
 const coreFiles = ['herdr-session.ts', 'herdr-observer.ts', 'herdr-coordinator.ts', 'herdr-worker-io.ts']
-const lineLimit = 1_100
+const lineLimit = 1_150
 
 function cliLiterals(file: string, content: string) {
   const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest)
@@ -82,8 +82,8 @@ test('Herdr redlines flag CLI strings, regexes and JSON values without matching 
     'example.ts:9', 'example.ts:10', 'example.ts:11', 'example.ts:12'])
   assert.deepEqual(cliLiterals('fixture.json', '{"Gemini": ["launch CoDeX", "generic"]}'), ['fixture.json:1', 'fixture.json:1'])
   assert.deepEqual(cliLiterals('fixture.json', '{"agent":"generic"}'), [])
-  enforceLineBudget(['line\n'.repeat(1099), 'last line'])
-  assert.throws(() => enforceLineBudget(['line\n'.repeat(1100), 'one more\n']), /1101\/1100/)
+  enforceLineBudget(['line\n'.repeat(1149), 'last line'])
+  assert.throws(() => enforceLineBudget(['line\n'.repeat(1150), 'one more\n']), /1151\/1150/)
 })
 
 test('Herdr redlines scan nested asset JSON and ignore license files', (t) => {

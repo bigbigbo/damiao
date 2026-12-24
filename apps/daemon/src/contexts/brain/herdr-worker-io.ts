@@ -25,16 +25,59 @@ export async function verifyHerdrWorker(gateway: Gateway, worker: WorkerRow, sig
   return live
 }
 
-const hash = (text: string) => createHash('sha256').update(text).digest('hex')
-const elapsed = /\b\d+(?:\.\d+)?\s*(?:ms|s|m)\s*$/u
-const dynamic = /\b\d+(?:\.\d+)?\s*(?:(?:ms|s|m|tok(?:ens)?|KB|MB)\b|%)/gu
+const amount = String.raw`\d+(?:\.\d+)?`
+const duration = `${amount}[ \t]*(?:ms|h|m|s)`
+const elapsed = new RegExp(`^${duration}(?:[ \t]+${duration}){0,3}$`, 'u')
+const clock = /^\d{2}:[0-5]\d:[0-5]\d$/u
+const counter = new RegExp(`^${amount}(?:[kKmMbB]?[ \t]+tok(?:ens?)?|[ \t]*[KMGT]i?B|[ \t]*%)$`, 'u')
+const sessionUsage = new RegExp(`^(Session:[ \t]+)${amount}([ \t]+AIC[ \t]+used)$`, 'u')
+const spinner = /^[ \t]*[\u2801-\u28ff](?:[ \t]+|$)/u
+const focus = /^[ \t]*[>❯›▶][ \t]*/u
+const optionPrefix = /^[ \t]*(?:\d+、[ \t]*|(?:\d+[.):]|[A-Za-z][.)]|\((?:\d+|[A-Za-z])\)|\[[^\]\r\n]{1,2}\]|[-+*●○◉•✓✔✗✕☑☐→▸▹◆◇])[ \t]+)/u
+const separator = /((?<!\S)[·|](?!\S))/u
+const reading = '\0' // Not present in ANSI-stripped screen text.
+const isTime = (value: string) => elapsed.test(value) || clock.test(value)
+const isReading = (field: string) => field.length <= 128 && field.split(',').every((part) => {
+  const value = part.trim()
+  return isTime(value) || counter.test(value)
+})
+function normalizeField(field: string, counters = true) {
+  const value = field.trim()
+  if (value.length > 128) return field
+  if (counters ? isReading(value) : isTime(value)) return reading
+  const usage = sessionUsage.exec(value)
+  return usage ? `${usage[1]}${reading}${usage[2]}` : field
+}
+function normalizeHerdrScreenLine(raw: string): string {
+  const line = raw.trimEnd()
+  const body = line.replace(spinner, '')
+  const decoration = body === line ? '' : '\x01'
+  const focused = focus.exec(body)?.[0] ?? ''
+  const option = focused + (optionPrefix.exec(body.slice(focused.length))?.[0] ?? '')
+  if (option) {
+    // Inside a menu label, only a padded right-hand time column is telemetry.
+    const label = body.slice(option.length)
+    const columns = label.split(/([ \t]{2,}|\t)/u)
+    const last = columns.at(-1)!
+    return !decoration && columns.length > 2 && !isReading(label) && last.length <= 128 && isTime(last)
+      ? option + columns.slice(0, -2).join('') + reading : line
+  }
+  const fields = body.split(separator)
+  if (fields.length >= 5 && body.trimStart().startsWith('|') && body.endsWith('|')) return decoration + body
+  return decoration + fields.map((field, index) => {
+    if (index % 2) return field
+    if (index || decoration || fields.length === 1) return normalizeField(field)
+    // A middle dot can introduce a timed status, but a pipe can introduce a data column.
+    return fields[1] === '·' && !body.includes('|') ? normalizeField(field, false) : field
+  }).join('')
+}
 
+const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 export function herdrScreenFingerprints(raw: string) {
-  const lines = stripAnsi(raw).replace(/[\u2800-\u28ff]/gu, '').split('\n')
-    .map((line) => line.trimEnd().replace(elapsed, '').trimEnd())
+  const lines = stripAnsi(raw).split('\n').map(normalizeHerdrScreenLine)
   return {
     screenToken: hash(lines.join('\n').trimEnd()),
-    blockHash: hash(lines.slice(-40).map((line) => line.replace(dynamic, '').replace(/[ \t]+/g, ' ').trimEnd()).join('\n').trimEnd()),
+    blockHash: hash(lines.slice(-40).map((line) => line.replace(/[ \t]+/g, ' ')).join('\n').trimEnd()),
   }
 }
 
