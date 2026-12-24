@@ -768,10 +768,10 @@ export function useUpdateBrainModel(api: ApiClient) {
   })
 }
 
-export function useSteerBrain(steerBrain: ApiClient['steerBrain']) {
+export function useSteerBrain(steerBrain: ApiClient['steerBrain'] | undefined) {
   const locked = useRef(false)
   const mutation = useMutation({
-    mutationFn: (input: SteerBrainInput) => Effect.runPromise(steerBrain(input)),
+    mutationFn: steerBrain ? (input: SteerBrainInput) => Effect.runPromise(steerBrain(input)) : undefined,
   })
   return {
     pending: mutation.isPending,
@@ -779,7 +779,7 @@ export function useSteerBrain(steerBrain: ApiClient['steerBrain']) {
     notice: mutation.isError ? '插队请求失败，请重试。'
       : mutation.data?.steered === false ? '未能插队，消息会继续处理。' : null,
     steer(input: SteerBrainInput) {
-      if (locked.current) return
+      if (!steerBrain || locked.current) return
       locked.current = true
       void mutation.mutateAsync(input).then(
         ({ steered }) => { locked.current = steered },

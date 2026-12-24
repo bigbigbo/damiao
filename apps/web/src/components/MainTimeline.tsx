@@ -1,6 +1,7 @@
 import {
   defaultAssistantName,
   type AssetRecord,
+  type BrainQueueSnapshot,
   type Decision,
   type JsonValue,
   type Message,
@@ -14,8 +15,9 @@ import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
-import { draftsWithoutReplies } from '../queries/activityProjection.js'
+import { draftsWithoutReplies, splitQueuedMessages } from '../queries/activityProjection.js'
 import type { StreamingDraft } from '../queries/keys.js'
+import type { ApiClient } from '../services/api.js'
 import { mapAssetsToReplies } from '../services/assets.js'
 import { extractMessageMeta } from '../services/payloads.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
@@ -24,6 +26,7 @@ import { ConversationHistoryControls, type ConversationHistory } from './Convers
 import { ConversationTurn, turnDraftKey, turnMessageKey } from './ConversationTurn.js'
 import { DecisionCard } from './DecisionCard.js'
 import type { MessageItemProps } from './MessageItem.js'
+import { QueuedMessagesTray } from './QueuedMessagesTray.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
 import {
@@ -39,8 +42,8 @@ export interface MainTimelineProps {
   readonly messages: ReadonlyArray<Message>
   readonly unreadDividerAfterSeq?: number | undefined
   readonly readReceipts?: Readonly<Record<string, MessageReadReceipt>>
-  readonly brainQueue?: MessageItemProps['brainQueue']
-  readonly steerBrain?: MessageItemProps['steerBrain']
+  readonly brainQueue?: BrainQueueSnapshot
+  readonly steerBrain?: ApiClient['steerBrain']
   readonly brainFailures?: Readonly<Record<string, string>>
   readonly threads?: ReadonlyArray<Thread>
   readonly pendingDecisions: ReadonlyArray<Decision>
@@ -109,6 +112,7 @@ export function MainTimeline({
   const [share, setShare] = useState<ShareCardSelection | null>(null)
   const session = useResolvedComposerSession(composerSession)
   const visibleDrafts = draftsWithoutReplies(streamingDrafts, messages)
+  const { timelineMessages, queuedMessages } = splitQueuedMessages(messages, history ? undefined : brainQueue, readReceipts, brainFailures)
   const {
     scrollRef,
     contentRef,
@@ -120,7 +124,7 @@ export function MainTimeline({
     scrollToLatest,
   } = useTimelineScroll({
     laneKey: 'main',
-    messages,
+    messages: timelineMessages,
     streamingCount: visibleDrafts.length,
     browsingHistory: Boolean(history),
     anchorId: history?.anchorId,
@@ -130,7 +134,7 @@ export function MainTimeline({
   const assetsByReply = mapAssetsToReplies(messages, assets)
   const decisionById = new Map(pendingDecisions.map((decision) => [decision.id, decision]))
   const attachedDecisionIds = new Set<string>()
-  const renderedRows = messages.map((message) => {
+  const renderedRows = timelineMessages.map((message) => {
     const meta = extractMessageMeta(message)
     const linkedDecision = meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined
     const linkedThreadId = meta.linkedThreadId ?? linkedDecision?.threadId ?? undefined
@@ -139,7 +143,7 @@ export function MainTimeline({
   })
 
   const standaloneMainDecisions = pendingDecisions.filter((decision) => !attachedDecisionIds.has(decision.id))
-  const unreadDividerMessageId = history ? undefined : findUnreadDividerMessageId(messages, unreadDividerAfterSeq)
+  const unreadDividerMessageId = history ? undefined : findUnreadDividerMessageId(timelineMessages, unreadDividerAfterSeq)
 
   return (
     <div data-conversation-lane="main" className="damiao-canvas-glow flex min-h-0 min-w-0 flex-1 flex-col">
@@ -194,8 +198,6 @@ export function MainTimeline({
                 <ConversationTurn key={key} messageItem={{
                   message, assistantName,
                   readReceipt: readReceipts[message.id],
-                  brainQueue: history ? undefined : brainQueue,
-                  steerBrain,
                   brainFailure: brainFailures[message.id],
                   linkedThreadId,
                   linkedThreadTitle: linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined,
@@ -203,7 +205,7 @@ export function MainTimeline({
                   assets: assetsByReply.get(message.id),
                   assetApi, bookmarks, onOpenAsset, onOpenThreadById,
                   onReply: history ? undefined : (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }),
-                  onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) }),
+                  onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(timelineMessages, message.id) }),
                   onAnswerDecision, onLoadAppPreview,
                 }} />,
               )
@@ -241,7 +243,8 @@ export function MainTimeline({
             unreadCount={unreadCount}
             onClick={() => scrollToLatest()}
           />
-          <div className="pointer-events-auto">
+          <div className={queuedMessages.length ? 'pointer-events-auto damiao-composer-stack' : 'pointer-events-auto'}>
+            <QueuedMessagesTray queuedMessages={queuedMessages} brainQueue={brainQueue} steerBrain={steerBrain} />
             {history && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : <Composer
               placeholder="交代任务、追问进展，或随手记下一件事..."
               ariaLabel={`给 ${assistantName} 发消息...`}

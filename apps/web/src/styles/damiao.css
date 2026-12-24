@@ -54,6 +54,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .damiao-composer-shell,
+  .damiao-composer-stack,
   .damiao-sidebar,
   .damiao-msg-enter,
   .damiao-message-action,

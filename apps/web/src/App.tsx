@@ -659,6 +659,7 @@ export function App() {
               }}
               composerSession={activeThreadOpen ? composerSessions.get(threadConversation(activeThread.id)) : undefined}
               readReceipts={readReceipts}
+              brainFailures={brainFailures}
               pendingDecisions={pendingDecisions}
               streamingDrafts={threadStreamingDrafts}
               activeBrainMessages={activeBrainMessages}

@@ -1,5 +1,6 @@
 import {
   defaultAssistantName,
+  type BrainQueueSnapshot,
   type Decision,
   type EventSeq,
   type JsonValue,
@@ -13,7 +14,7 @@ import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
-import { draftsWithoutReplies } from '../queries/activityProjection.js'
+import { draftsWithoutReplies, splitQueuedMessages } from '../queries/activityProjection.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import {
   useChatAssets,
@@ -31,6 +32,7 @@ import { ConversationHistoryControls } from './ConversationHistoryControls.js'
 import { ConversationTurn, turnDraftKey, turnMessageKey } from './ConversationTurn.js'
 import { DecisionCard } from './DecisionCard.js'
 import type { MessageItemProps } from './MessageItem.js'
+import { QueuedMessagesTray } from './QueuedMessagesTray.js'
 import { ReopenSideChatButton } from './ReopenSideChatButton.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
@@ -56,7 +58,8 @@ export interface ThreadPanelProps {
   readonly pendingDecisions: ReadonlyArray<Decision>
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
   readonly activeBrainMessages?: ReadonlyArray<string>
-  readonly brainQueue?: MessageItemProps['brainQueue']
+  readonly brainQueue?: BrainQueueSnapshot
+  readonly brainFailures?: Readonly<Record<string, string>>
   readonly isStoppingBrain?: boolean
   readonly onStopBrain?: () => void
   readonly onOpenThread: (threadId: ThreadId) => void
@@ -86,6 +89,7 @@ export function ThreadPanel({
   streamingDrafts,
   activeBrainMessages = [],
   brainQueue,
+  brainFailures = {},
   isStoppingBrain = false,
   onStopBrain,
   onOpenThread,
@@ -111,6 +115,13 @@ export function ThreadPanel({
     { ...(globalReadReceiptsQuery.data ?? {}), ...(readReceipts ?? {}) },
     Object.values(page.readReceipts),
   )
+  const thread = threadQuery.thread
+  const currentThread = !thread || (listedThread && listedThread.version > thread.version) ? listedThread : thread
+  const isArchived = currentThread?.status === 'closed'
+  const showLiveActivity = !browsingHistory && !isArchived
+  const { timelineMessages, queuedMessages } = splitQueuedMessages(
+    messages, showLiveActivity ? brainQueue : undefined, mergedReadReceipts, brainFailures,
+  )
   const shareId = useRef(0)
   const [share, setShare] = useState<ShareCardSelection | null>(null)
 
@@ -127,18 +138,14 @@ export function ThreadPanel({
     scrollToLatest,
   } = useTimelineScroll({
     laneKey: `thread:${threadId}`,
-    messages,
+    messages: timelineMessages,
     streamingCount: visibleDrafts.length,
     browsingHistory,
     anchorId: history.anchorId,
     jumpVersion,
   })
 
-  const thread = threadQuery.thread
-  const currentThread = !thread || (listedThread && listedThread.version > thread.version) ? listedThread : thread
-  const isArchived = currentThread?.status === 'closed'
   const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
-  const showLiveActivity = !browsingHistory && !isArchived
   const isRunning = visibleDrafts.some((draft) => !draft.settledBy) || replyMutation.isPending || Boolean(pendingSource)
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
   async function handleReply(payload: ComposerSubmission) {
@@ -155,7 +162,7 @@ export function ThreadPanel({
 
   const hasContent = messages.length > 0 || threadDecisions.length > 0
   const assetsByReply = mapAssetsToReplies(messages, threadAssets)
-  const unreadDividerMessageId = browsingHistory ? undefined : findUnreadDividerMessageId(messages, unreadDividerAfterSeq)
+  const unreadDividerMessageId = browsingHistory ? undefined : findUnreadDividerMessageId(timelineMessages, unreadDividerAfterSeq)
 
   return (
     <section
@@ -197,8 +204,8 @@ export function ThreadPanel({
           ) : null}
 
           {[
-            ...messages.flatMap((message, index) => {
-              const previous = index > 0 ? messages[index - 1] : undefined
+            ...timelineMessages.flatMap((message, index) => {
+              const previous = index > 0 ? timelineMessages[index - 1] : undefined
               const showTime = shouldShowTimeDivider(previous, message)
               const showUnread = unreadDividerMessageId === message.id
               const items = []
@@ -208,12 +215,11 @@ export function ThreadPanel({
                 <ConversationTurn key={turnMessageKey(message)} messageItem={{
                   message, assistantName,
                   readReceipt: mergedReadReceipts[message.id],
-                  brainQueue: showLiveActivity ? brainQueue : undefined,
-                  steerBrain: api.steerBrain,
+                  brainFailure: brainFailures[message.id],
                   assets: assetsByReply.get(message.id),
                   assetApi: api, bookmarks, onOpenAsset, onOpenThreadById: onOpenThread,
                   onReply: showLiveActivity && currentThread?.status === 'open' ? (quote) => session.actor.send({ type: 'CHANGE_QUOTE', quote }) : undefined,
-                  onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(messages, message.id) }),
+                  onShare: (trigger) => setShare({ id: ++shareId.current, message, trigger, question: precedingShareQuestion(timelineMessages, message.id) }),
                 }} />,
               )
               return items
@@ -245,7 +251,8 @@ export function ThreadPanel({
             unreadCount={unreadCount}
             onClick={() => scrollToLatest()}
           />
-          <div className="pointer-events-auto">
+          <div className={queuedMessages.length ? 'pointer-events-auto damiao-composer-stack' : 'pointer-events-auto'}>
+            <QueuedMessagesTray queuedMessages={queuedMessages} brainQueue={brainQueue} steerBrain={api.steerBrain} />
             {browsingHistory && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : null}
             {isArchived ? (
               <div
