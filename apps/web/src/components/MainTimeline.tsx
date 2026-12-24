@@ -27,7 +27,8 @@ import { BrainModelQuickChip } from './BrainModelQuickChip.js'
 import { BrainStreamingCard } from './BrainStreamingCard.js'
 import { Composer, type ComposerProps, type ComposerSubmission } from './Composer.js'
 import { ConversationHistoryControls, type ConversationHistory } from './ConversationHistoryControls.js'
-import { DecisionCard } from './DecisionCard.js'
+import { DecisionCard, type DecisionCardProps } from './DecisionCard.js'
+import { latestDecision } from '../tea/decision-execution.js'
 import { MessageItem, type MessageItemProps } from './MessageItem.js'
 import { ActionReceiptBar, IcebreakerRecoveryCard, OnboardingBranches, OnboardingRadar, OnboardingRail, ReadyToWakeCard } from './OnboardingCards.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
@@ -52,6 +53,8 @@ export interface MainTimelineProps {
   readonly brainFailures?: Readonly<Record<string, string>>
   readonly threads?: ReadonlyArray<Thread>
   readonly pendingDecisions: ReadonlyArray<Decision>
+  readonly proposalCards?: readonly Decision[]
+  readonly proposalActions?: DecisionCardProps['proposalActions']
   readonly composerSession?: ComposerSession
   readonly presence?: ComposerProps['presence']
   readonly streamingDrafts: ReadonlyArray<StreamingDraft>
@@ -76,6 +79,7 @@ export interface MainTimelineProps {
     readonly decision: Decision
     readonly status: 'approved' | 'rejected'
     readonly answer?: JsonValue
+    readonly clientRequestId?: Parameters<DecisionCardProps['onAnswer']>[0]['clientRequestId']
   }) => Promise<void>
   readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
 }
@@ -97,6 +101,8 @@ export function MainTimeline({
   brainFailures = {},
   threads = [],
   pendingDecisions,
+  proposalCards = [],
+  proposalActions,
   composerSession,
   presence,
   streamingDrafts,
@@ -206,6 +212,15 @@ export function MainTimeline({
     && latestConversation?.id !== usedBranches && latestConversation?.id === onboardingSummary?.messageId && latestConversation
     ? onboardingWidgets(latestConversation).find((widget) => widget.kind === 'onboarding_branches') : undefined
   const decisionById = new Map(pendingDecisions.map((decision) => [decision.id, decision]))
+  for (const card of proposalCards) {
+    const cached = decisionById.get(card.id)
+    decisionById.set(card.id, cached ? latestDecision(cached, card) : card)
+  }
+  const refineProfile = (decision: Decision) => {
+    const prompt = `我想再微调这份性格与默契草稿（草稿 ${decision.id}，版本 ${decision.version}）：`
+    if (hasInput) setPendingPrefill(prompt)
+    else applyPrefill(prompt, 'replace')
+  }
   const renderedRows = messages.map((message) => {
     const meta = extractMessageMeta(message, decisionById)
     const linkedDecision = meta.linkedDecisionId ? decisionById.get(meta.linkedDecisionId) : undefined
@@ -295,6 +310,11 @@ export function MainTimeline({
               linkedThreadId={linkedThreadId}
               linkedThreadTitle={linkedThreadId ? threads.find((thread) => thread.id === linkedThreadId)?.title ?? undefined : undefined}
               linkedDecision={linkedDecision}
+              proposalActions={{
+                onRetry: proposalActions?.onRetry,
+                ...(history ? {} : { onRefine: refineProfile }),
+                ...(linkedDecision?.status === 'pending' && !history ? { herdr: proposalActions?.herdr } : {}),
+              }}
               assets={assetsByReply.get(message.id)}
               assetApi={assetApi}
               bookmarks={bookmarks}

@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { memoryMetabolismUserPrompt } from '@damiao/prompts'
 import { Schema } from 'effect'
+import type { AgentHomeConfigLock } from '../../platform/agent-home-config-lock.js'
 import { TOKEN_BUDGET_EXHAUSTED_MESSAGE } from './domain.js'
 import { appendArchiveBlocks, readMemoryFile, standingMarkdownLimits, writeMemoryFile } from './memory-files.js'
 
@@ -308,6 +309,7 @@ export async function runMemoryMetabolism(
   propose: (prompt: string) => Promise<string>,
   signal?: AbortSignal,
   _legacyArchiveFocus?: false,
+  configLock?: AgentHomeConfigLock['Service'],
 ): Promise<MemoryMetabolismResult> {
   const root = resolve(directory, 'memory')
   await listDirectory(root)
@@ -315,8 +317,16 @@ export async function runMemoryMetabolism(
   activeRuns.add(root)
   const statePath = join(root, '.metabolism-state.json')
   let state: { lastAttemptAt?: string; journals?: Record<string, string> } = {}
-  let snapshot: string | undefined
-  const written = new Map<string, string>()
+  const withWrite = <A>(work: () => Promise<A>) => configLock ? configLock.withWrite(work) : work()
+  const fail = async (error: unknown, changed = false): Promise<MemoryMetabolismResult> => {
+    const message = error instanceof Error ? error.message : String(error)
+    // Interrupted, or no token budget left today: nothing was judged.
+    if (!changed && (signal?.aborted || message === TOKEN_BUDGET_EXHAUSTED_MESSAGE)) return { status: 'skipped' }
+    await writeMemoryFile(statePath, JSON.stringify({
+      lastAttemptAt: now.toISOString(), status: 'failed', journals: state.journals, error: message,
+    }) + '\n')
+    return { status: 'failed', error: message }
+  }
   try {
     state = JSON.parse(await readMemoryFile(statePath) ?? '{}') ?? {}
     if (now.getTime() - Date.parse(state.lastAttemptAt ?? '') < weekMs) return { status: 'skipped' }
@@ -333,42 +343,42 @@ export async function runMemoryMetabolism(
     signal?.throwIfAborted()
     const raw = await propose(memoryMetabolismUserPrompt.render({ journal, longTerm }))
     signal?.throwIfAborted()
-    snapshot = await createMemorySnapshot(directory, now)
-    if (!isDeepStrictEqual(before, await readManagedFiles(snapshot))) throw new Error('Memory changed while preparing consolidation')
     const { after, moves } = planMemoryEdits(before, raw, now)
     const validate = (files: MemoryFiles) => {
       const errors = validateConsolidationResult({ ...before, ...journal }, files, moves)
       if (errors.length) throw new Error(errors.join('; '))
     }
     validate(after)
-    const changed = Object.keys(after).filter((file) => after[file] !== before[file])
-    for (const file of [...changed.filter(isTransferTarget), ...changed.filter((name) => !isTransferTarget(name))]) {
-      const path = join(root, file)
-      const text = after[file]!
+    return await withWrite(async () => {
       signal?.throwIfAborted()
-      await writeMemoryFile(path, text, () => assertUnchanged(path, before[file]))
-      written.set(file, text)
-    }
-    const actual = await readManagedFiles(root)
-    validate(actual)
-    if (!isDeepStrictEqual(actual, after)) throw new Error('Memory changed during consolidation')
-    await writeMemoryFile(statePath, JSON.stringify({ lastAttemptAt: now.toISOString(), status: 'consolidated', journals }) + '\n')
-    return { status: 'consolidated' }
-  } catch (error) {
-    let message = error instanceof Error ? error.message : String(error)
-    if (snapshot && written.size) {
+      const snapshot = await createMemorySnapshot(directory, now)
+      if (!isDeepStrictEqual(before, await readManagedFiles(snapshot))) throw new Error('Memory changed while preparing consolidation')
+      const written = new Map<string, string>()
       try {
-        await restoreMemorySnapshot(directory, snapshot, written)
-      } catch (rollback) {
-        message += `; ${rollback instanceof AggregateError ? rollback.errors.map(String).join('; ') : String(rollback)}`
+        const changed = Object.keys(after).filter((file) => after[file] !== before[file])
+        for (const file of [...changed.filter(isTransferTarget), ...changed.filter((name) => !isTransferTarget(name))]) {
+          const path = join(root, file)
+          const text = after[file]!
+          signal?.throwIfAborted()
+          await writeMemoryFile(path, text, () => assertUnchanged(path, before[file]))
+          written.set(file, text)
+        }
+        const actual = await readManagedFiles(root)
+        validate(actual)
+        if (!isDeepStrictEqual(actual, after)) throw new Error('Memory changed during consolidation')
+        await writeMemoryFile(statePath, JSON.stringify({ lastAttemptAt: now.toISOString(), status: 'consolidated', journals }) + '\n')
+        return { status: 'consolidated' }
+      } catch (error) {
+        if (written.size) {
+          try { await restoreMemorySnapshot(directory, snapshot, written) } catch (rollback) {
+            return fail(`${String(error)}; ${rollback instanceof AggregateError ? rollback.errors.map(String).join('; ') : String(rollback)}`, true)
+          }
+        }
+        return fail(error, written.size > 0)
       }
-    }
-    // Interrupted, or no token budget left today: nothing was judged, so no failure and no week-long cooldown.
-    if (!written.size && (signal?.aborted || message === TOKEN_BUDGET_EXHAUSTED_MESSAGE)) return { status: 'skipped' }
-    await writeMemoryFile(statePath, JSON.stringify({
-      lastAttemptAt: now.toISOString(), status: 'failed', journals: state.journals, error: message,
-    }) + '\n')
-    return { status: 'failed', error: message }
+    })
+  } catch (error) {
+    return await withWrite(() => fail(error))
   } finally {
     activeRuns.delete(root)
   }

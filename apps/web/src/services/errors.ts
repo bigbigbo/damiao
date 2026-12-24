@@ -1,4 +1,5 @@
 import { Schema } from 'effect'
+import { Decision } from '@damiao/contracts'
 
 export class UnauthorizedError extends Schema.TaggedError<UnauthorizedError>()(
   'UnauthorizedError',
@@ -12,7 +13,10 @@ export class CursorExpiredError extends Schema.TaggedError<CursorExpiredError>()
 
 export class VersionConflictError extends Schema.TaggedError<VersionConflictError>()(
   'VersionConflictError',
-  { message: Schema.String },
+  {
+    message: Schema.String, code: Schema.optionalKey(Schema.String),
+    decision: Schema.optionalKey(Decision),
+  },
 ) {}
 
 export class HttpError extends Schema.TaggedError<HttpError>()(
@@ -57,6 +61,7 @@ export function formatApiError(error: unknown): string {
     return '事件流游标已过期，正在重新拉取最新快照。'
   }
   if (error instanceof VersionConflictError) {
+    if (error.code === 'baseline_changed') return error.message
     return `数据版本已更新，请核对最新状态后重试（${error.message}）。`
   }
   if (error instanceof HttpError) {

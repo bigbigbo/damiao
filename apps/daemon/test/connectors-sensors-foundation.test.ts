@@ -49,12 +49,12 @@ import {
 import { DaemonConfig } from '../src/platform/config.js'
 import { EventPubSub } from '../src/platform/event-pubsub.js'
 import {
-  initialSchema,
   migrateV10ToV11Sql,
   migrateV7ToV8Sql,
   migrateV8ToV9Sql,
   migrateV9ToV10Sql,
 } from '../src/platform/schema.js'
+import { initialSchemaBeforeV29 as initialSchema } from './fixtures/schema-v28.js'
 import { SCHEMA_VERSION, SqliteStore } from '../src/platform/sqlite-store.js'
 
 async function makeTempDir(context: TestContext, prefix = 'damiao-cs-s1-'): Promise<string> {

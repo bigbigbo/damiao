@@ -14,7 +14,7 @@ import { Deferred, Effect, Layer } from 'effect'
 import { acquireAgentHomeLock, AgentHomeLock, withAgentHomeWriterScope } from '../src/platform/agent-home-lock.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { createDaemon } from '../src/edge/server.js'
-import { SqliteStore } from '../src/platform/sqlite-store.js'
+import { SCHEMA_VERSION, SqliteStore } from '../src/platform/sqlite-store.js'
 import { offlineHerdr } from './fixtures/offline-herdr.js'
 
 async function home(context: TestContext) {
@@ -146,7 +146,7 @@ test('a genuinely paused owner cannot commit SQLite or config after another proc
       await cancelled
       const db = new Database(join(directory, 'damiao.db'), { readonly: true })
       try {
-        assert.equal(db.pragma('user_version', { simple: true }), 28)
+        assert.equal(db.pragma('user_version', { simple: true }), SCHEMA_VERSION)
         assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'stale_owner_write'").get(), undefined)
       } finally { db.close() }
       assert.equal((await readdir(directory)).includes('brain-config.json'), false)

@@ -164,14 +164,14 @@ export function skipIcebreaker(tx: WriteTransaction, input?: SkipIcebreakerInput
   return publish(tx)
 }
 
-export function updateOnboardingRail(tx: WriteTransaction, step: 'brain' | 'persona' | 'orchestration' | 'dismiss') {
+export function updateOnboardingRail(tx: WriteTransaction, step: 'brain' | 'persona' | 'orchestration' | 'dismiss', publishUnchanged = false) {
   const column = {
     brain: 'first_model_ready_at', persona: 'persona_configured', orchestration: 'orchestration_configured', dismiss: 'rail_dismissed',
   }[step]
   const { changes } = tx.db.prepare(`UPDATE onboarding_state SET ${column} = ?,
     state_version = state_version + 1, updated_at = ? WHERE id = 1 AND ${column} IS ?`)
     .run(step === 'brain' ? tx.now : 1, tx.now, step === 'brain' ? null : 0)
-  return changes ? completeRail(tx) : onboardingSummary(readOnboardingState(tx.db))
+  return changes ? completeRail(tx) : publishUnchanged ? publish(tx) : onboardingSummary(readOnboardingState(tx.db))
 }
 
 function completeRail(tx: WriteTransaction) {

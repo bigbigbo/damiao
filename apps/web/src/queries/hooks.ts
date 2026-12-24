@@ -4,11 +4,13 @@ import type {
   AssetUpdateInput,
   AssistantSoul,
   ColdIndexSnapshot,
+  ClientRequestId,
   ConnectorsV2ListPayload,
   Decision,
   DecisionId,
   EventSeq,
   JsonValue,
+  Message,
   LiveActivitySnapshot,
   MessageId,
   MessagePage,
@@ -16,6 +18,7 @@ import type {
   PageQuery,
   ProactiveState,
   RunSensorV2Input,
+  RetryDecisionExecutionInput,
   ScheduleAction,
   SensorsListPayload,
   SourceId,
@@ -38,6 +41,7 @@ import {
   useMutation,
   useMutationState,
   useQuery,
+  useQueries,
   useQueryClient,
   type InfiniteData,
   type QueryClient,
@@ -46,7 +50,8 @@ import { Effect } from 'effect'
 import { useMemo } from 'react'
 import type { ApiClient } from '../services/api.js'
 import { VersionConflictError } from '../services/errors.js'
-import { extractReplyReadReceipts } from '../services/payloads.js'
+import { extractReplyReadReceipts, onboardingProposalIds } from '../services/payloads.js'
+import { latestDecision } from '../tea/decision-execution.js'
 import {
   queryKeys,
   type AssetListFilters,
@@ -531,6 +536,19 @@ export function usePendingDecisions(api: ApiClient, enabled: boolean) {
   return { ...query, decisions: query.data ?? EMPTY_DECISIONS }
 }
 
+export function useTimelineProposalCards(api: ApiClient, messages: readonly Message[], enabled: boolean) {
+  const ids = useMemo(() => onboardingProposalIds(messages), [messages])
+  return useQueries({
+    queries: ids.map((id) => ({
+      queryKey: queryKeys.decision(id), enabled, staleTime: 0, refetchOnWindowFocus: false,
+      queryFn: ({ signal }: { signal: AbortSignal }) => Effect.runPromise(api.getDecision(id, signal)),
+      structuralSharing: (previous: unknown, incoming: unknown) => replaceEqualDeep(previous,
+        previous ? latestDecision(previous as Decision, incoming as Decision) : incoming),
+    })),
+    combine: (results) => results.flatMap(({ data }) => data ? [data] : []),
+  })
+}
+
 export function useThreads(api: ApiClient, enabled: boolean) {
   const query = useQuery({
     queryKey: queryKeys.threads,
@@ -706,12 +724,14 @@ export function useAnswerDecision(api: ApiClient) {
   return useMutation({
     mutationFn: (input: {
       decisionId: DecisionId
+      clientRequestId: ClientRequestId
       expectedVersion: number
       status: 'approved' | 'rejected'
       answer?: JsonValue
     }) =>
       Effect.runPromise(
         api.answerDecision(input.decisionId, {
+          clientRequestId: input.clientRequestId,
           expectedVersion: input.expectedVersion,
           status: input.status,
           answer: input.answer,
@@ -735,10 +755,48 @@ export function useAnswerDecision(api: ApiClient) {
     },
     onError: (error) => {
       if (error instanceof VersionConflictError) {
+        if (error.decision) upsertDecision(queryClient, error.decision)
         void queryClient.invalidateQueries({ queryKey: queryKeys.decisions })
       }
     },
   })
+}
+
+export function useRetryDecisionExecution(api: ApiClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ decisionId, ...input }: RetryDecisionExecutionInput & { decisionId: DecisionId }) =>
+      Effect.runPromise(api.retryDecisionExecution(decisionId, input)),
+    onSuccess: (decision) => upsertDecision(queryClient, decision),
+    onError: (error, { decisionId }) => {
+      if (error instanceof VersionConflictError) {
+        if (error.decision) upsertDecision(queryClient, error.decision)
+        else void queryClient.invalidateQueries({ queryKey: queryKeys.decision(decisionId) })
+      }
+    },
+  })
+}
+
+export function useProposalHerdrRuntime(api: ApiClient, enabled: boolean) {
+  const client = useQueryClient()
+  const status = useQuery({
+    queryKey: queryKeys.herdrStatus,
+    queryFn: ({ signal }) => Effect.runPromise(api.getHerdrStatus(false, signal)),
+    enabled,
+  })
+  const action = useMutation({
+    mutationFn: (action: 'refresh' | 'start' | 'install') => Effect.runPromise(action === 'refresh'
+      ? api.getHerdrStatus(true) : api.ensureHerdrRuntime(action === 'install')),
+    onMutate: () => client.cancelQueries({ queryKey: queryKeys.herdrStatus }),
+    onSuccess: (next) => client.setQueryData(queryKeys.herdrStatus, next),
+  })
+  return {
+    status: status.data,
+    busy: action.isPending || status.isFetching,
+    error: action.error ?? status.error,
+    refresh: () => action.mutate('refresh'),
+    ensure: (install: boolean) => action.mutate(install ? 'install' : 'start'),
+  }
 }
 
 export function useBrainModelSettings(api: ApiClient, enabled: boolean) {

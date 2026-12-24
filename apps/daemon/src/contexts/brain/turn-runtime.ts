@@ -10,6 +10,7 @@ import { inferenceError, USER_ABORTED_MESSAGE } from './inference-errors.js'
 import { compactOneLine } from './pi-activity.js'
 import { appendSpokenProactiveToPiSession } from './pi-session.js'
 import { syncPendingOnboardingMessages } from './onboarding-store.js'
+import type { OnboardingProposalGate } from './onboarding-proposal-gate.js'
 import { buildUserPrompt } from './standing-context.js'
 import type { makeTurnAssembler } from './turn-assembly.js'
 import type { makeTurnScheduler } from './turn-scheduler.js'
@@ -23,7 +24,7 @@ interface ActiveRun {
   streamedText: string
 }
 
-export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, scheduler, assembleTurn }: {
+export function makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, scheduler, assembleTurn, proposalGate }: {
   readonly conversation: Conversation['Service']
   readonly engine: BrainInference['Service']
   readonly store: SqliteStore['Service']
@@ -32,6 +33,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
   readonly deltas: PubSub.PubSub<BrainDelta>
   readonly scheduler: Effect.Success<ReturnType<typeof makeTurnScheduler>>
   readonly assembleTurn: ReturnType<typeof makeTurnAssembler>
+  readonly proposalGate: OnboardingProposalGate['Service']
 }) {
   const activeScopeRuns = new Map<string, ActiveRun>()
 
@@ -114,9 +116,13 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
           },
         },
       })
+      const proposalTools = proposalGate.tools(message, refs, isAccepting, finish)
+      const proposalInstructions = proposalTools.length ? yield* proposalGate.instructions : ''
       return yield* Effect.raceFirst(
         engine.infer({
           ...assembled,
+          tools: [...assembled.tools, ...proposalTools],
+          instructions: [assembled.instructions, proposalInstructions].filter(Boolean).join('\n\n'),
           context,
           onSessionReady: bindSessionReady,
           hasCommittedToolOutcome: () => {

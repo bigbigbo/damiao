@@ -13,6 +13,7 @@ import { scheduledQueryPrompt, scheduleTimeContextPrompt } from './schedules.js'
 import { searchRerankSystemPrompt, searchRerankUserPrompt, searchRewriteSystemPrompt, searchRewriteUserPrompt } from './search.js'
 import { modelConnectivityPrompt } from './model-connectivity.js'
 import { onboardingIcebreakerSystemPrompt, onboardingIcebreakerUserPrompt } from './onboarding-icebreaker.js'
+import { onboardingProposalInstructions, onboardingProposalToolPrompt } from './onboarding-proposals.js'
 
 export * from './define.js'
 export * from './brain.js'
@@ -25,6 +26,7 @@ export * from './schedules.js'
 export * from './search.js'
 export * from './model-connectivity.js'
 export * from './onboarding-icebreaker.js'
+export * from './onboarding-proposals.js'
 
 export const PROMPT_REGISTRY = [
   brainSystemPrompt, brainPersonaPrompt, brainUserPrompt, brainPacingNudgePrompt, standingContextPrompt, sideChatSeedPrompt,
@@ -38,4 +40,5 @@ export const PROMPT_REGISTRY = [
   agentPatrolSystemPrompt, agentPatrolUserPrompt,
   modelConnectivityPrompt,
   onboardingIcebreakerSystemPrompt, onboardingIcebreakerUserPrompt,
+  onboardingProposalInstructions, onboardingProposalToolPrompt,
 ] as const

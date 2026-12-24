@@ -29,6 +29,7 @@ export const HerdrStatusSnapshot = Schema.Struct({
   version: Schema.NullOr(Schema.String),
   detail: Schema.String,
   installUrl: Schema.String,
+  managedInstallPath: Schema.optionalKey(NonBlank),
   skillEnabled: Schema.Boolean,
   integrationWarnings: Schema.Array(Schema.String),
   detectedCodingClis: Schema.Array(LocalCliProbeItem),

@@ -5,6 +5,7 @@ import {
   ThinkingLevel, ThreadId, Version,
 } from './ids.js'
 import { ActionReceiptView, OnboardingBootstrapSummary } from './onboarding.js'
+import { DecisionExecutionView, OnboardingDecisionKind } from './decision-execution.js'
 
 export { ThinkingLevel } from './ids.js'
 
@@ -58,16 +59,18 @@ export function quoteExcerpt(content: string): string {
   return text.length > quoteExcerptLimit ? `${text.slice(0, quoteExcerptLimit - 1).replace(/[\uD800-\uDBFF]$/u, '')}…` : text
 }
 
-const isQuoteRef = Schema.is(QuoteRef)
+const decodeStrictQuote = Schema.decodeUnknownOption(QuoteRef, { onExcessProperty: 'error' })
 export function isQuoteCandidate(ref: JsonValue): boolean {
   return ref !== null && typeof ref === 'object' && !Array.isArray(ref) && 'kind' in ref && ref.kind === 'quote'
 }
 
-const MessageWriteRefs = Schema.Array(JsonValue).check(Schema.makeFilter((refs) => {
-  const quotes = refs.filter(isQuoteCandidate)
-  return quotes.length <= 1 && quotes.every(isQuoteRef) ? undefined : 'Expected at most one valid quote reference'
-}))
-export const DecisionKind = Schema.Literals(['external_write', 'app_enable'])
+export const MessageWriteRefs = Schema.Array(JsonValue).check(
+  Schema.isMaxLength(1),
+  Schema.makeFilter((refs) => refs.every((ref) => decodeStrictQuote(ref)._tag === 'Some')
+    ? undefined : 'Expected a strict quote reference without extra fields'),
+)
+export const DecisionKind = Schema.Literals(['external_write', 'app_enable', ...OnboardingDecisionKind.literals])
+export type DecisionKind = typeof DecisionKind.Type
 const DecisionAnswer = Schema.Literals(['approved', 'rejected'])
 const commandFields = { clientRequestId: ClientRequestId, expectedVersion: Version }
 export const Command = Schema.Struct(commandFields)
@@ -166,6 +169,7 @@ export const Decision = Schema.Struct({
   id: DecisionId, threadId: Schema.NullOr(ThreadId), kind: NonBlank, proposal: JsonValue, answer: JsonValue,
   status: Schema.Literals(['pending', 'approved', 'rejected']),
   expiresAt: Schema.NullOr(Timestamp), version: Version, createdAt: Timestamp,
+  execution: Schema.optionalKey(DecisionExecutionView),
 })
 export type Decision = typeof Decision.Type
 

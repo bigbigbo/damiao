@@ -15,6 +15,8 @@ import { ProviderAuthSessions } from '../contexts/brain/provider-auth-sessions.j
 import { LocalRuntimesProbe } from '../contexts/brain/local-runtimes-probe.js'
 import { initializeSoul } from '../contexts/brain/soul.js'
 import { OnboardingService } from '../contexts/brain/onboarding-service.js'
+import { DecisionExecutionService } from '../contexts/brain/decision-execution.js'
+import { OnboardingProposalGate } from '../contexts/brain/onboarding-proposal-gate.js'
 import { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { AmbientContextService } from '../contexts/connectors/domain.js'
 import { makeAmbientContextLayer, type AmbientConnectorsOptions } from '../contexts/connectors/index.js'
@@ -29,6 +31,7 @@ import { makeSchedules, Schedules } from '../contexts/schedules/infra.js'
 import { CommandRunner } from '../platform/command-runner.js'
 import { DaemonConfig, defaultAgentHome } from '../platform/config.js'
 import { AgentHomeLock, withAgentHomeWriterScope } from '../platform/agent-home-lock.js'
+import { AgentHomeConfigLock } from '../platform/agent-home-config-lock.js'
 import { HerdrGateway } from '../platform/herdr-gateway.js'
 import { EventPubSub } from '../platform/event-pubsub.js'
 import { PluginHost } from '../platform/plugin-host.js'
@@ -69,7 +72,9 @@ export async function createDaemon({
     const fence = yield* AgentHomeLock
     yield* Effect.promise(() => fence.initialize(() => scaffoldAgentHomeLayout(directory)))
   })).pipe(Layer.provideMerge(home))
-  const storage = SqliteStore.layer.pipe(Layer.provideMerge(Layer.merge(layout, EventPubSub.layer)))
+  const storage = Layer.merge(SqliteStore.layer, AgentHomeConfigLock.layer).pipe(
+    Layer.provideMerge(Layer.merge(layout, EventPubSub.layer)),
+  )
   const conversationAndPlugins = Layer.merge(ConversationSqlite, PluginHost.layer).pipe(Layer.provideMerge(storage))
   const runner = commandRunner ?? CommandRunner.live
   const cliProbes = CodingCliProbe.layer.pipe(Layer.provide(runner))
@@ -87,7 +92,9 @@ export async function createDaemon({
   const modelRuntime = Layer.merge(PiModelRuntime.layer, Pairing.layer).pipe(Layer.provideMerge(withProactive))
   const modelSettings = Layer.mergeAll(BrainModelUpdates.layer, ModelsJsonStore.layer, LocalRuntimesProbe.layer)
     .pipe(Layer.provideMerge(modelRuntime))
-  const modelServices = Layer.merge(ProviderAuthSessions.layer, OnboardingService.layer).pipe(Layer.provideMerge(modelSettings))
+  const modelServices = Layer.mergeAll(
+    ProviderAuthSessions.layer, OnboardingService.layer, DecisionExecutionService.layer, OnboardingProposalGate.layer,
+  ).pipe(Layer.provideMerge(modelSettings))
   const daemonLayer = inference
     ? brainLayer({ herdrPollIntervalMs, memoryIntervalMs: memoryClock?.intervalMs, now: memoryClock?.now })
       .pipe(Layer.provide(inference), Layer.provideMerge(modelServices))
@@ -97,6 +104,8 @@ export async function createDaemon({
     const app = await runtime.runPromise(withAgentHomeWriterScope(Effect.gen(function* () {
       const { directory, token, home, piAgentDir } = yield* DaemonConfig
       const lock = yield* AgentHomeLock
+      const configLock = yield* AgentHomeConfigLock
+      const decisionExecution = yield* DecisionExecutionService
       const models = yield* PiModelRuntime
       const providers = {
         updates: yield* BrainModelUpdates, files: yield* ModelsJsonStore, sessions: yield* ProviderAuthSessions,
@@ -104,7 +113,7 @@ export async function createDaemon({
       }
       const pairing = yield* Pairing
       const onboarding = yield* OnboardingService
-      yield* Effect.promise(() => initializeSoul(directory))
+      yield* Effect.promise(() => configLock.withWrite(() => initializeSoul(directory)))
       const proactive = yield* ProactiveService
       yield* proactive.initialize()
       const herdr = yield* HerdrGateway
@@ -135,7 +144,7 @@ export async function createDaemon({
       if (worker) yield* worker.start()
       return createGateway(runtime, token, brain, {
         directory, home, piAgentDir, lock, models, providers, pairing, schedules, assets, herdr, codingClis, herdrOrchestration,
-        proactive, presence, proactiveRuns: worker?.runs, onboarding,
+        proactive, presence, proactiveRuns: worker?.runs, onboarding, configLock, decisionExecution,
       })
     })).pipe(Scope.provide(runtime.scope)))
     return { app, runtime, stop: () => runtime.dispose() }

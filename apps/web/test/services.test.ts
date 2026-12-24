@@ -253,6 +253,7 @@ test('createApiClient encodes auto clientRequestId, decodes contracts schemas, a
   await assert.rejects(
     Effect.runPromise(
       api.answerDecision(DecisionId.make('dec-conflict'), {
+        clientRequestId: ClientRequestId.make('frozen-conflict'),
         expectedVersion: 1,
         status: 'approved',
       }),
@@ -263,6 +264,7 @@ test('createApiClient encodes auto clientRequestId, decodes contracts schemas, a
   await assert.rejects(
     Effect.runPromise(
       api.answerDecision(DecisionId.make('dec-unauth'), {
+        clientRequestId: ClientRequestId.make('frozen-unauth'),
         expectedVersion: 1,
         status: 'approved',
       }),

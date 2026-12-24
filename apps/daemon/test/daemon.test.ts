@@ -225,13 +225,13 @@ test('validates and normalizes quotes in both streams and uses the full original
   const { message: first } = await json<MessageResult>('/messages', 201, { ...command(), role: 'assistant', content: original })
   const candidate = { kind: 'quote', messageId: first.id, role: 'user', excerpt: 'Untrusted client excerpt' }
   const { message: reply } = await json<MessageResult>('/messages', 201, {
-    ...command(), content: '继续上面的方案', refs: [candidate, { kind: 'custom_ref' }],
+    ...command(), content: '继续上面的方案', refs: [candidate],
   })
   const savedQuote = reply.refs[0] as { role: string; excerpt: string }
   assert.equal(savedQuote.role, 'assistant')
   assert.match(savedQuote.excerpt, /^完整消息内容/)
   assert.doesNotMatch(savedQuote.excerpt, /结尾细节/)
-  assert.deepEqual(reply.refs[1], { kind: 'custom_ref' })
+  assert.equal(reply.refs.length, 1)
   const brainContext = () => run(Conversation.use((service) => service.brainContext(reply.id)))
   const turn = await brainContext()
   assert.deepEqual(turn.quotedMessage, { role: 'assistant', content: original })
@@ -239,9 +239,12 @@ test('validates and normalizes quotes in both streams and uses the full original
   assert.equal(turn.message.content, '继续上面的方案')
   await json('/messages', 400, { ...command(), content: 'Invalid', refs: [candidate, candidate] })
   await json('/messages', 400, { ...command(), content: 'Invalid', refs: [{ ...candidate, role: 'system' }] })
+  await json('/messages', 400, { ...command(), content: 'Invalid', refs: [{ ...candidate, decisionId: 'fixture-decision' }] })
+  await json('/messages', 400, { ...command(), content: 'Invalid', refs: [{ kind: 'profile_update', decisionId: 'fixture-decision' }] })
   const side = await json<Thread>('/threads', 201, command())
   const route = `/threads/${side.id}/messages`
   await json(route, 400, { ...command(side.version), content: 'Cross-stream', refs: [candidate] })
+  await json(route, 400, { ...command(side.version), content: 'Invalid ref', refs: [{ ...candidate, decisionId: 'fixture-decision' }] })
   const posted = await json<MessageResult>(route, 201, { ...command(side.version), content: '原旁聊消息' })
   const sideReply = await json<MessageResult>(route, 201, {
     ...command(posted.threadVersion!), content: '旁聊引用', refs: [{ ...candidate, messageId: posted.message.id }],
@@ -284,7 +287,8 @@ test('core tables use WAL and foreign keys, and store transactions publish only 
     assert.deepEqual(tables, [
       'ambient_fragments', 'ambient_fragments_fts', 'ambient_fragments_fts_config',
       'ambient_fragments_fts_data', 'ambient_fragments_fts_docsize', 'ambient_fragments_fts_idx',
-      'background_token_usage', 'client_requests', 'client_state', 'decision_runs', 'decisions', 'deliveries', 'events', 'evidence',
+      'background_token_usage', 'client_requests', 'client_state', 'decision_execution_requests', 'decision_executions',
+      'decision_runs', 'decisions', 'deliveries', 'events', 'evidence',
       'focus', 'habits', 'herdr_events', 'herdr_sessions', 'herdr_workers',
       'legacy_focus_reminders', 'loop_continuations', 'loop_objects', 'loops', 'messages', 'messages_fts',
       'messages_fts_config', 'messages_fts_data', 'messages_fts_docsize', 'messages_fts_idx', 'onboarding_state',
@@ -327,7 +331,7 @@ test('bootstrap returns a consistent timeline and brief, and acknowledging it ke
   const { json, plugins, run } = await start()
   const first = await json<MessageResult>('/messages', 201, { ...command(), content: 'First' })
   const note = {
-    ...command(), role: 'assistant', content: 'Status note', refs: [{ kind: 'source', url: 'https://example.test/status' }],
+    ...command(), role: 'assistant', content: 'Status note',
   }
   const [created, retried] = await Promise.all([
     json<MessageResult>('/messages', 201, note),

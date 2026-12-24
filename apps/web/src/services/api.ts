@@ -19,6 +19,7 @@ import {
   ConnectorsV2ListPayload,
   ConnectorStatusSnapshot,
   Decision,
+  RetryDecisionExecutionInput,
   DeleteComposioAccountResult,
   CreateIsolatedRelayProviderResult,
   UpsertCustomProviderResult,
@@ -92,7 +93,7 @@ import {
   type UpdateProactivePreferences,
   type UpdateSensorV2Input,
 } from '@damiao/contracts'
-import { Effect, Schema } from 'effect'
+import { Effect, Option, Schema } from 'effect'
 import {
   DecodeError,
   HttpError,
@@ -235,7 +236,7 @@ export interface AnswerDecisionInput {
   readonly expectedVersion: number
   readonly status: 'approved' | 'rejected'
   readonly answer?: JsonValue
-  readonly clientRequestId?: ClientRequestId
+  readonly clientRequestId: ClientRequestId
 }
 
 export interface AdvanceLastSeenInput {
@@ -295,8 +296,15 @@ export function createApiClient(config: ApiClientConfig) {
         return yield* Effect.fail(new UnauthorizedError({ message }))
       }
       if (response.status === 409) {
-        const message = yield* Effect.promise(() => extractErrorMessage(response))
-        return yield* Effect.fail(new VersionConflictError({ message }))
+        const conflict = yield* Effect.promise(() => response.json().catch(() => null))
+        const parsed = Schema.decodeUnknownOption(Schema.Struct({
+          error: Schema.optionalKey(Schema.String), code: Schema.optionalKey(Schema.String),
+          decision: Schema.optionalKey(Decision),
+        }))(conflict)
+        const { error, code, decision } = Option.getOrUndefined(parsed) ?? {}
+        return yield* Effect.fail(new VersionConflictError({
+          message: error || response.statusText || 'HTTP 409', ...(code && { code }), ...(decision && { decision }),
+        }))
       }
       if (!response.ok) {
         const message = yield* Effect.promise(() => extractErrorMessage(response))
@@ -487,12 +495,16 @@ export function createApiClient(config: ApiClientConfig) {
       return requestJson(`/v1/decisions/${encodeURIComponent(id)}/answer`, Decision, {
         method: 'POST',
         body: {
-          clientRequestId: input.clientRequestId ?? nextRequestId(),
+          clientRequestId: input.clientRequestId,
           expectedVersion: input.expectedVersion,
           status: input.status,
           ...(input.answer !== undefined ? { answer: input.answer } : {}),
         },
       })
+    },
+
+    retryDecisionExecution(id: DecisionId, input: RetryDecisionExecutionInput) {
+      return requestJson(`/v1/decisions/${encodeURIComponent(id)}/execution/retry`, Decision, { method: 'POST', body: input })
     },
 
     advanceLastSeen(input: AdvanceLastSeenInput) {

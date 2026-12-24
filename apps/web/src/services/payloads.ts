@@ -6,6 +6,9 @@ import {
   MessageId,
   MessageReadReceipt,
   NonBlank,
+  OnboardingDecisionKind,
+  OrchestrationSetupProposal,
+  ProfileUpdateProposal,
   QuoteRef,
   ThreadId,
   type AgentEvent,
@@ -61,6 +64,21 @@ export function extractInlineWidgetRefs(message: Message): readonly InlineWidget
 const decodeProposalLink = Schema.decodeUnknownOption(Schema.Struct({
   kind: NonBlank, decisionId: DecisionId,
 }), { onExcessProperty: 'error' })
+
+export function onboardingProposalIds(messages: readonly Message[]): readonly DecisionId[] {
+  const ids = new Set<DecisionId>()
+  for (const message of messages) {
+    if (message.role !== 'assistant' || message.threadId !== null) continue
+    for (const ref of message.refs) {
+      const link = decodeProposalLink(ref)
+      if (Option.isSome(link) && Schema.is(OnboardingDecisionKind)(link.value.kind)) ids.add(link.value.decisionId)
+    }
+  }
+  return [...ids]
+}
+
+export const parseProfileUpdateProposal = Schema.decodeUnknownOption(ProfileUpdateProposal)
+export const parseOrchestrationSetupProposal = Schema.decodeUnknownOption(OrchestrationSetupProposal)
 
 const proposalCardId = (decision: Decision) => asString(asRecord(decision.proposal)?.cardMessageId)
 

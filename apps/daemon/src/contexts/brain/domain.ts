@@ -1,6 +1,7 @@
 import {
   type AIConversationSearchResult, type ConversationSearchInput,
   type AssistantSoul, type BrainDeltaFrame, type GenerateOrchestrationDraftInput, type GenerateOrchestrationDraftResult, type HerdrAvailabilityState, type DecisionId, type DomainError, type JsonValue, type Message, type MessageId, type SourceId, type ThreadId,
+  type DecisionKind, type SupersedeOnboardingProposal,
 } from '@damiao/contracts'
 import { Context, Schema, type Effect, type PubSub } from 'effect'
 import type { ProactiveAgentBridge } from '../proactive/agent.js'
@@ -18,9 +19,10 @@ export interface BrainTurn {
 }
 
 export interface TurnProposal {
-  kind: 'external_write' | 'app_enable'
+  kind: DecisionKind
   details: { readonly [key: string]: JsonValue }
   expiresAt: string
+  supersedes?: SupersedeOnboardingProposal
 }
 
 export type PendingDecision = { status: 'pending_decision'; decisionId: DecisionId }

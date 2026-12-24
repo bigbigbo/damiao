@@ -65,6 +65,8 @@ const fixtures = {
     timeBucket: 'morning', assistantName: 'Fixture Assistant', modelLabel: 'Fixture Model',
     installedClis: ['codex'], enabledSkillsCount: 1,
   },
+  'onboarding.proposals': { pending: [{ kind: 'profile_update', id: 'example-1', version: 1, editable: true }] },
+  'onboarding.proposal-tool': { kind: 'profile', usage: 'description' },
 } satisfies { [P in RegisteredPrompt as P['id']]: Parameters<P['render']>[0] }
 
 function renderFixture(prompt: RegisteredPrompt, input: unknown = fixtures[prompt.id]): string {

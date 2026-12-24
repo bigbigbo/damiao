@@ -34,7 +34,7 @@ import {
 } from '../services/payloads.js'
 import { AssetCapsules } from './AssetCapsule.js'
 import { BrainFailureRecoveryCard } from './BrainFailureRecoveryCard.js'
-import { DecisionCard } from './DecisionCard.js'
+import { DecisionCard, type DecisionCardProps } from './DecisionCard.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
@@ -73,6 +73,7 @@ export interface MessageItemProps {
   /** Live title of `linkedThreadId` from the threads cache, overriding the historical snapshot in `message.refs`. */
   readonly linkedThreadTitle?: string
   readonly linkedDecision?: Decision
+  readonly proposalActions?: DecisionCardProps['proposalActions']
   /** Artifacts written during the turn this reply closed; rendered as clickable capsules. */
   readonly assets?: ReadonlyArray<AssetRecord>
   readonly assetApi?: ApiClient
@@ -86,6 +87,7 @@ export interface MessageItemProps {
     readonly decision: Decision
     readonly status: 'approved' | 'rejected'
     readonly answer?: JsonValue
+    readonly clientRequestId?: Parameters<DecisionCardProps['onAnswer']>[0]['clientRequestId']
   }) => Promise<void>
   readonly onLoadAppPreview?: (appId: string, version?: string) => Promise<string>
 }
@@ -101,6 +103,7 @@ export function MessageItem({
   linkedThreadId,
   linkedThreadTitle,
   linkedDecision,
+  proposalActions,
   assets,
   assetApi,
   bookmarks,
@@ -421,6 +424,7 @@ export function MessageItem({
           <div className="mt-2.5">
             <DecisionCard
               decision={linkedDecision}
+              proposalActions={proposalActions}
               onAnswer={onAnswerDecision}
               onOpenThread={onOpenThreadById}
               onOpenAnchorThread={openThread}

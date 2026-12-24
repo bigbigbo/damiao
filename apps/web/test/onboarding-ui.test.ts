@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { DamiaoLiveDesk } from '../src/components/DamiaoLiveDesk.js'
 import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
-import { useBrainModelSettings } from '../src/queries/hooks.js'
+import { useAnswerDecision, useBrainModelSettings, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { useOnboarding } from '../src/queries/onboarding.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
@@ -22,6 +22,7 @@ import { deriveDamiaoScene } from '../src/services/damiaoScene.js'
 import { emptyOnboarding } from '../src/tea/onboarding.js'
 import { fixtureTime, sessionId, authSnapshot, brain, catalog, credential, models, provider, unconfigured } from './onboarding-fixtures.js'
 import { mountDom } from './workspace-dom.js'
+import { DecisionCard } from '../src/components/DecisionCard.js'
 
 const sessionsPath = '/v1/system/provider-auth/sessions'
 const brainPath = '/v1/system/brain-model'
@@ -38,6 +39,33 @@ const greetingPreview: OnboardingStatus['preview'] = { fetchBindable: true, effe
   provider: 'fixture', modelId: 'fixture-model', targetOriginAndPath: 'http://127.0.0.1:8080/v1', modelConfigRevision: 'fixture-revision',
   disclosedPayload: { timeBucket: 'morning', assistantName: '大喵', modelLabel: '当前已连接模型', installedClis: [], enabledSkillsCount: 0 },
 } }
+
+const profileDecision: Decision = {
+  id: DecisionId.make('fixture-profile'), threadId: null, kind: 'profile_update', version: 1,
+  status: 'pending', answer: null, expiresAt: null, createdAt: fixtureTime,
+  proposal: {
+    cardMessageId: 'fixture-profile-card', sourceMessageId: 'fixture-source',
+    draft: { assistantName: 'Fixture assistant', personality: 'Give concise updates.', userPreferredName: 'Example',
+      userPreferenceBullets: ['先给证据'] },
+    baseline: { soul: 'a'.repeat(64), userMd: 'b'.repeat(64) },
+    preview: { soulBefore: 'Old voice', soulAfter: 'New voice', userManagedBefore: '', userManagedAfter: '先给证据' },
+  },
+}
+const partialProfile: Decision = {
+  ...profileDecision,
+  execution: {
+    executionVersion: 3, phase: 'partially_failed', lastError: '文件已在其他地方修改。', updatedAt: fixtureTime,
+    steps: [
+      { stepKey: 'soul', label: '助手名称与语气 (SOUL.md)', status: 'applied', error: null, appliedAt: fixtureTime },
+      { stepKey: 'user_md', label: '你的称呼与偏好 (USER.md)', status: 'failed_conflict', error: '文件已在其他地方修改。', appliedAt: null },
+    ],
+  },
+}
+const manualProfile: Decision = {
+  ...partialProfile, status: 'approved', version: 2,
+  answer: { outcome: 'partial_manual_close', appliedSteps: ['soul'], skippedSteps: ['user_md'], closedAt: fixtureTime },
+  execution: { ...partialProfile.execution!, phase: 'resolved_manual', executionVersion: 4 },
+}
 
 async function mount(t: TestContext) {
   const dom = mountDom()
@@ -82,6 +110,132 @@ async function mount(t: TestContext) {
     text: () => window.document.body.textContent ?? '',
   }
 }
+
+test('profile card freezes both HTTP request IDs, surfaces baseline conflicts and keeps manual close in the timeline', async (t) => {
+  const ui = await mount(t)
+  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  let current = profileDecision
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = []
+  const api = createApiClient({
+    getToken: () => 'fixture', generateRequestId: () => { throw new Error('API must not generate a new decision request ID') },
+    async fetchImpl(url, init) {
+      if (init?.method === 'GET') return Response.json(current)
+      const path = String(url)
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      requests.push({ path, body })
+      const retry = path.endsWith('/execution/retry')
+      const count = requests.filter((request) => request.path === path).length
+      if (count === 1) throw new Error('The response was lost')
+      if (retry) {
+        current = manualProfile
+      } else if (count === 2) {
+        return Response.json({ error: '配置基线已变化。', code: 'baseline_changed' }, { status: 409 })
+      } else {
+        current = partialProfile
+      }
+      return Response.json(current)
+    },
+  })
+  const message: Message = {
+    role: 'assistant', threadId: null, id: MessageId.make('fixture-profile-card'),
+    seq: EventSeq.make(7), content: '性格草稿', refs: [{ kind: 'profile_update', decisionId: profileDecision.id }],
+    createdAt: fixtureTime, version: 1,
+  }
+  const messages = [message]
+  function Fixture() {
+    const cards = useTimelineProposalCards(api, messages, true)
+    const answer = useAnswerDecision(api)
+    const retry = useRetryDecisionExecution(api)
+    return createElement(MainTimeline, {
+      ...emptyMain, messages, proposalCards: cards,
+      onAnswerDecision: async ({ decision, status, answer: payload, clientRequestId }) => {
+        assert.ok(clientRequestId)
+        await answer.mutateAsync({ decisionId: decision.id, expectedVersion: decision.version, status, answer: payload, clientRequestId })
+      },
+      proposalActions: { onRetry: (decision, input) => retry.mutateAsync({ ...input, decisionId: decision.id }) },
+    })
+  }
+  const click = (label: string) => act(async () => { ui.button(label).click() })
+  await ui.render(createElement(Fixture))
+  await ui.until(() => assert.match(ui.text(), /查看差异/))
+  assert.match(ui.text(), /服务端合并保障：完整保留既有其他段落字节不变/)
+  await click('确认写入并生效')
+  await ui.until(() => assert.match(ui.text(), /The response was lost/))
+  await click('确认写入并生效')
+  await ui.until(() => assert.match(ui.text(), /配置基线已变化/))
+  await click('确认写入并生效')
+  await ui.until(() => assert.match(ui.text(), /部分写入未完成/))
+  assert.deepEqual(requests.slice(0, 3).map(({ body }) => body.clientRequestId), Array(3).fill(requests[0]?.body.clientRequestId))
+  assert.ok(requests[0]?.body.clientRequestId)
+  assert.doesNotMatch(ui.text(), /确认写入并生效|再聊两句微调/)
+  assert.match(ui.text(), /查看冲突/)
+  await click('保留已生效部分并人工结案')
+  await ui.until(() => assert.match(ui.text(), /The response was lost/))
+  await click('保留已生效部分并人工结案')
+  await ui.until(() => assert.match(ui.text(), /部分保留 · 人工结案/))
+  assert.equal(requests[3]?.body.clientRequestId, requests[4]?.body.clientRequestId)
+  assert.notEqual(requests[3]?.body.clientRequestId, requests[0]?.body.clientRequestId)
+  assert.equal(requests[4]?.body.expectedExecutionVersion, 3)
+  assert.doesNotMatch(ui.text(), /已写入并生效|重试剩余写入/)
+  assert.deepEqual(ui.client.getQueryData(queryKeys.decisions), [])
+  assert.doesNotMatch(ui.text(), /\p{Extended_Pictographic}/u)
+  current = partialProfile
+  await act(() => applySseEvent(ui.client, api, {
+    seq: EventSeq.make(8), type: 'decision.execution_updated', entityId: profileDecision.id,
+    version: partialProfile.execution!.executionVersion, summary: { kind: profileDecision.kind }, createdAt: fixtureTime,
+  }))
+  assert.match(ui.text(), /部分保留 · 人工结案/)
+  assert.deepEqual(ui.client.getQueryData(queryKeys.decisions), [])
+})
+
+test('orchestration card separates runtime consent, unverified CLI login and skill approval', async (t) => {
+  const ui = await mount(t)
+  const decision: Decision = {
+    ...profileDecision, id: DecisionId.make('fixture-orchestration'), kind: 'orchestration_setup',
+    proposal: {
+      cardMessageId: 'fixture-profile-card', sourceMessageId: 'fixture-source', content: 'Keep the worktree separate.',
+      enableHerdr: true, baseline: { orchestration: 'missing', skills: 'missing', skillEnabled: false },
+      herdrState: 'absent', codingClis: [{ id: 'codex', name: 'Codex', installed: true, authStatus: 'unknown' }],
+    },
+  }
+  const ensure = t.mock.fn()
+  const refresh = t.mock.fn()
+  const answer = t.mock.fn(async (_input: Parameters<Parameters<typeof DecisionCard>[0]['onAnswer']>[0]) => {})
+  await ui.render(createElement(DecisionCard, {
+    decision, onAnswer: answer, proposalActions: { herdr: { busy: false, error: null, ensure, refresh, status: {
+      state: 'absent', binaryPath: null, version: null, detail: '', installUrl: 'https://example.test',
+      managedInstallPath: '/fixture/bin/herdr', skillEnabled: false, integrationWarnings: [], checkedAt: fixtureTime,
+      detectedCodingClis: [{
+        id: 'codex', name: 'Codex', command: 'codex', authState: 'unknown', status: 'ready', path: '/fixture/bin/codex',
+        version: null, detail: '', installUrl: null,
+      }],
+    } } },
+  }))
+  assert.match(ui.text(), /Herdr 运行时：未安装.*Herdr 派工技能：未开启.*已安装 · 登录未验证/)
+  assert.equal(ui.get<HTMLDetailsElement>('details').open, false)
+  assert.equal(ensure.mock.callCount(), 0)
+  const consent = ui.get<HTMLDetailsElement>('details')
+  await act(() => { consent.open = true })
+  await act(() => ui.button('确认安装并启动托管 Herdr', consent).click())
+  assert.deepEqual(ensure.mock.calls[0]?.arguments, [true])
+  await act(() => ui.button('刷新').click())
+  assert.equal(refresh.mock.callCount(), 1)
+  await act(async () => { ui.button('仅保存编排规则').click() })
+  await act(async () => { ui.button('保存规则并启用技能').click() })
+  assert.deepEqual(answer.mock.calls.map(({ arguments: [input] }) => input.answer), [{ enableHerdr: false }, { enableHerdr: true }])
+  assert.notEqual(answer.mock.calls[0]?.arguments[0].clientRequestId, answer.mock.calls[1]?.arguments[0].clientRequestId)
+  await ui.render(createElement(DecisionCard, {
+    decision: { ...decision, execution: partialProfile.execution }, onAnswer: answer,
+    proposalActions: { onRetry: t.mock.fn(async () => {}) },
+  }))
+  assert.match(ui.text(), /部分写入未完成.*重试剩余写入/)
+  assert.doesNotMatch(ui.text(), /暂不保存|仅保存编排规则保存规则并启用技能/)
+  await ui.render(createElement(DecisionCard, {
+    decision: { ...decision, status: 'approved', answer: manualProfile.answer, execution: manualProfile.execution }, onAnswer: answer,
+  }))
+  assert.match(ui.text(), /部分保留 · 人工结案/)
+  assert.doesNotMatch(ui.text(), /已写入并生效/)
+})
 
 test('ready consent never infers on mount and yields to draft, attachments, a quote, and IME', async (t) => {
   const ui = await mount(t)

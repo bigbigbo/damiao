@@ -17,6 +17,7 @@ import { startMemoryClock } from './background.js'
 import { TOKEN_BUDGET_EXHAUSTED_MESSAGE, type BrainInference, type BrainTool, type InferenceError, type InferenceRequest } from './domain.js'
 import { inferenceError } from './inference-errors.js'
 import { runMemoryMetabolism } from './memory-metabolism.js'
+import type { AgentHomeConfigLock } from '../../platform/agent-home-config-lock.js'
 import { appendSpokenProactiveToPiSession } from './pi-session.js'
 import { defaultSoul, readSoul } from './soul.js'
 import { loadStandingMarkdownFromDir } from './standing-context.js'
@@ -150,6 +151,7 @@ export function startMemoryConsolidation(
   now: () => Date,
   inferWithinBudget: BudgetedInference,
   runInBackground: Effect.Success<ReturnType<typeof makeTurnScheduler>>['runInBackground'],
+  configLock: AgentHomeConfigLock['Service'],
   intervalMs?: number,
 ) {
   const { directory } = config
@@ -162,7 +164,7 @@ export function startMemoryConsolidation(
           instructions: memoryMetabolismSystemPrompt.render({}),
           context: { message: syntheticBackgroundMessage(prompt), history: [] },
           tools: [], sessionMode: 'ephemeral', disableAllTools: true, thinkingOverride: 'off', onDelta() {},
-        }).pipe(Effect.provideService(DaemonConfig, config), Effect.timeout('120 seconds')), { signal }), signal, false)
+        }).pipe(Effect.provideService(DaemonConfig, config), Effect.timeout('120 seconds')), { signal }), signal, false, configLock)
         return task
       },
       catch: inferenceError,

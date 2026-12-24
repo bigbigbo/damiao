@@ -66,3 +66,8 @@ test('icebreaker rejects an orphan message after a failed final CAS', () => {
   checkAuthMutation('onboarding-icebreaker.tla.ts', '      // Both inserts roll back.\n', 'noOrphanMessageOnCasMiss', /<commitOrFail/,
     '      messages += 1\n')
 })
+
+test('decision execution rejects a manual close carrying a stale execution version', () => {
+  checkAuthMutation('decision-execution.tla.ts', ' || expected !== executionVersion', 'retryMustMatchVersion', /<retryOrManualResolve/,
+    " || (resolution !== 'close' && expected !== executionVersion)")
+})

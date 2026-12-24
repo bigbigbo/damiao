@@ -65,6 +65,9 @@ export async function findHerdrExecutable(env = buildHerdrExecEnv()) {
   return (await findBinary(env, process.platform === 'win32' ? 'herdr.exe' : 'herdr'))?.path ?? null
 }
 
+export const managedHerdrPath = (directory: string, platform: string = process.platform) =>
+  join(directory, 'bin', platform === 'win32' ? 'herdr.exe' : 'herdr')
+
 const maxReleaseBytes = 128 * 1024 * 1024
 
 async function download(url: string, fetchRelease: typeof fetch): Promise<Uint8Array> {
@@ -147,7 +150,7 @@ export function makeHerdrRuntime(directory: string, options: RuntimeOptions = {}
   const windows = platform === 'win32'
   const name = windows ? 'herdr.exe' : 'herdr'
   const bin = join(directory, 'bin')
-  const managed = join(bin, name)
+  const managed = managedHerdrPath(directory, platform)
   const context = new AsyncLocalStorage<Binding>()
   const starting = new Map<string, Promise<void>>()
   let installing: Promise<void> | undefined

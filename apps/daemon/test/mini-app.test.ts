@@ -857,10 +857,13 @@ test('a Mini-App request mounts propose_mini_app, which validates the bundle and
 
   await ask('检查一下今天的进度')
   const ledgerTools = ['todo', 'focus', 'world_fact', 'proactive_preferences', 'create_side_chat']
-  assert.deepEqual(toolNames.get('检查一下今天的进度'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools])
+  const proposalTools = ['propose_profile_update', 'propose_orchestration_setup']
+  assert.deepEqual(toolNames.get('检查一下今天的进度'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools, ...proposalTools])
 
   const create = await ask('做一个全局待办小应用')
-  assert.deepEqual(toolNames.get('做一个全局待办小应用'), ['search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools, 'propose_mini_app'])
+  assert.deepEqual(toolNames.get('做一个全局待办小应用'), [
+    'search_conversations', 'schedule', 'asset_path', 'asset', ...ledgerTools, 'propose_mini_app', ...proposalTools,
+  ])
   const [pending] = (await daemon.request<Decision[]>('/decisions', 200)).body
   assert.ok(pending)
   assert.deepEqual([pending.kind, pending.status, pending.threadId], ['app_enable', 'pending', null])

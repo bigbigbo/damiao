@@ -1,6 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import {
   defaultAssistantName,
+  type ClientRequestId,
   type ConversationSearchHit,
   type Decision,
   type JsonValue,
@@ -50,6 +51,9 @@ import {
   useOpenThread,
   useCloseThread,
   usePendingDecisions,
+  useTimelineProposalCards,
+  useRetryDecisionExecution,
+  useProposalHerdrRuntime,
   usePostMainMessage,
   useReadReceipts,
   useRenameThread,
@@ -69,6 +73,7 @@ import { createConversationNotifications, isConversationForeground } from './ser
 import { threadConversation } from './services/conversationStorage.js'
 import { createConversationUnread } from './services/conversationUnread.js'
 import { formatApiError } from './services/errors.js'
+import { createClientRequestId } from './services/api.js'
 import { startDocumentTitleMarquee } from './services/titleMarquee.js'
 import type { ReceiptNavigation } from './tea/onboarding.js'
 import {
@@ -183,6 +188,10 @@ export function App() {
   const mainAroundSeq = queriesEnabled && layoutState === 'mainOnly' ? aroundSeq : undefined
   const mainHistory = useConversationHistory(api, null, mainAroundSeq)
   const viewingMainHistory = mainAroundSeq !== undefined
+  const proposalCards = useTimelineProposalCards(api, viewingMainHistory ? mainHistory.messages : timelineQuery.messages, queriesEnabled)
+  const retryDecisionExecution = useRetryDecisionExecution(api)
+  const proposalHerdr = useProposalHerdrRuntime(api, queriesEnabled && !viewingMainHistory
+    && proposalCards.some((decision) => decision.kind === 'orchestration_setup' && decision.status === 'pending'))
   const decisionsQuery = usePendingDecisions(api, queriesEnabled)
   const threadsQuery = useThreads(api, queriesEnabled)
   const archivedThreadsQuery = useArchivedThreads(api, queriesEnabled)
@@ -378,9 +387,11 @@ export function App() {
     readonly decision: Decision
     readonly status: 'approved' | 'rejected'
     readonly answer?: JsonValue
+    readonly clientRequestId?: ClientRequestId
   }) {
     await answerDecisionMutation.mutateAsync({
       decisionId: params.decision.id,
+      clientRequestId: params.clientRequestId ?? createClientRequestId(),
       expectedVersion: params.decision.version,
       status: params.status,
       answer: params.answer,
@@ -453,6 +464,9 @@ export function App() {
       brainFailures={brainFailures}
       threads={allKnownThreads}
       pendingDecisions={viewingMainHistory ? [] : pendingDecisions}
+      proposalCards={proposalCards}
+      proposalActions={{ herdr: proposalHerdr, onRetry: (decision, input) =>
+        retryDecisionExecution.mutateAsync({ ...input, decisionId: decision.id }) }}
       composerSession={showMainColumn ? composerSessions.get('main') : undefined}
       presence={presence}
       streamingDrafts={viewingMainHistory ? [] : mainStreamingDrafts}

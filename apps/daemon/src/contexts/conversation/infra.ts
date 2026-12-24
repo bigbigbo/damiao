@@ -14,6 +14,8 @@ import {
 } from '../../platform/sqlite-store.js'
 import { checkAnswer, checkLastSeen, checkReply, checkThreadStatusChange, checkVersion, Conversation, required } from './domain.js'
 import { searchConversations } from './search.js'
+import { getDecision, pendingDecisions } from './decision-projection.js'
+import { OnboardingDecisionKind, type SupersedeOnboardingProposal } from '@damiao/contracts'
 
 const messageColumns = `
   id, seq, thread_id AS threadId, role, content, refs_json AS refs, version, created_at AS createdAt,
@@ -22,19 +24,10 @@ const messageColumns = `
 const threadColumns = `
   id, title, summary, status, version, updated_at AS updatedAt
 `
-const decisionColumns = `
-  id, thread_id AS threadId, kind, proposal_json AS proposal, answer_json AS answer,
-  status, expires_at AS expiresAt, version, created_at AS createdAt
-`
 type MessageRow = Omit<Message, 'refs' | 'silent'> & { refs: string; silent: string | null }
-type DecisionRow = Omit<Decision, 'proposal' | 'answer'> & { proposal: string; answer: string }
 
 function decodeMessage({ silent, ...row }: MessageRow): Message {
   return { ...row, refs: JSON.parse(row.refs), ...(silent === 'true' ? { silent: true } : {}) }
-}
-
-function decodeDecision(row: DecisionRow): Decision {
-  return { ...row, proposal: JSON.parse(row.proposal), answer: JSON.parse(row.answer) }
 }
 
 function getMessage(db: Connection, id: MessageId): Message {
@@ -50,17 +43,6 @@ function listThreads(db: Connection, status: ThreadStatus = 'open'): Thread[] {
   return db.prepare<[ThreadStatus], Thread>(`
     SELECT ${threadColumns} FROM threads WHERE status = ? ORDER BY updated_at DESC, id LIMIT ${threadListLimit}
   `).all(status)
-}
-
-function getDecision(db: Connection, id: DecisionId): Decision {
-  const row = db.prepare<[DecisionId], DecisionRow>(`SELECT ${decisionColumns} FROM decisions WHERE id = ?`).get(id)
-  return decodeDecision(required(row, 'Decision'))
-}
-
-function pendingDecisions(db: Connection): Decision[] {
-  return db.prepare<[], DecisionRow>(`
-    SELECT ${decisionColumns} FROM decisions WHERE status = 'pending' ORDER BY created_at, id
-  `).all().map(decodeDecision)
 }
 
 function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, before, after, aroundSeq }: PageQuery): MessagePage {
@@ -127,11 +109,15 @@ function readReceipts(db: Connection, messages: readonly Message[]): MessageRead
           SELECT 1 FROM json_each(reply.refs_json) AS card
           JOIN decisions ON decisions.id = (CASE WHEN card.type = 'object' THEN card.value END ->> '$.decisionId')
           WHERE decisions.proposal_json ->> '$.cardMessageId' = reply.id
+            AND decisions.kind = (CASE WHEN card.type = 'object' THEN card.value END ->> '$.kind')
+            AND decisions.thread_id IS reply.thread_id
+            AND (SELECT count(*) FROM json_each(CASE WHEN card.type = 'object' THEN card.value END)) = 2
         ) THEN 'proposed' ELSE 'replied' END,
         NULL, reply.created_at
       FROM messages AS reply CROSS JOIN json_each(reply.refs_json) AS ref
       JOIN sources AS source ON source.id = (CASE WHEN ref.type = 'object' THEN ref.value END ->> '$.messageId')
-      WHERE reply.role = 'assistant' AND (CASE WHEN ref.type = 'object' THEN ref.value END ->> '$.kind') = 'reply_to'
+      WHERE reply.role = 'assistant' AND reply.thread_id IS source.thread_id
+        AND (CASE WHEN ref.type = 'object' THEN ref.value END ->> '$.kind') = 'reply_to'
     ), ranked AS (
       SELECT *, ROW_NUMBER() OVER (PARTITION BY messageId ORDER BY seq DESC) AS rank FROM receipts
     )
@@ -278,9 +264,15 @@ function deriveAutoThreadTitle(content: string): string | null {
   return firstLine.length > 48 ? `${firstLine.slice(0, 48)}...` : firstLine
 }
 
+interface InternalMessageInput {
+  readonly content: string
+  readonly role?: Message['role']
+  readonly refs?: readonly JsonValue[]
+}
+
 function persistMessage(
   tx: WriteTransaction,
-  input: Pick<CreateMessage, 'content' | 'role' | 'refs'>,
+  input: InternalMessageInput,
   thread: Thread | null,
   { replyTo, silent, quiet, notifyVia }: { replyTo?: MessageId; silent?: true; quiet?: true; notifyVia?: 'web' | 'daemon' } = {},
 ) {
@@ -423,9 +415,10 @@ function createDecision({ db, appendEvent }: WriteTransaction, input: CreateDeci
   return getDecision(db, id)
 }
 
-function answerDecision({ db, appendEvent }: WriteTransaction, id: DecisionId, input: AnswerDecision): Decision {
+function answerDecision({ db, appendEvent, now }: WriteTransaction, id: DecisionId, input: AnswerDecision): Decision {
   const decision = getDecision(db, id)
-  checkAnswer(decision, input, Date.now())
+  if (Schema.is(OnboardingDecisionKind)(decision.kind)) throw new ConflictError({ message: 'Use the onboarding decision executor' })
+  checkAnswer(decision, input, Date.parse(now))
   db.prepare('UPDATE decisions SET status = ?, answer_json = ?, version = version + 1 WHERE id = ?')
     .run(input.status, JSON.stringify(input.answer ?? null), id)
   appendEvent({
@@ -469,9 +462,31 @@ function brainReply(tx: WriteTransaction, source: Message, reply: BrainTurn) {
   }, thread, { replyTo: source.id }).message
 }
 
+function supersedeProposal(tx: WriteTransaction, kind: OnboardingDecisionKind, input: SupersedeOnboardingProposal) {
+  const { supersedesDecisionId: id, expectedDecisionVersion: version } = input
+  const result = tx.db.prepare(`UPDATE decisions SET status = 'rejected', version = version + 1,
+    answer_json = '{"outcome":"superseded"}'
+    WHERE id = ? AND version = ? AND thread_id IS NULL AND kind = ? AND status = 'pending'
+      AND NOT EXISTS (SELECT 1 FROM decision_executions WHERE decision_id = decisions.id)`)
+    .run(id, version, kind)
+  if (result.changes !== 1) throw new ConflictError({ message: '仅可替代主对话中同类、尚未执行的待确认草稿。' })
+  tx.appendEvent({
+    type: 'decision.answered', entityId: id, version: version + 1,
+    summary: { kind, threadId: null, status: 'rejected', outcome: 'superseded' },
+  })
+}
+
 function brainProposal(
   tx: WriteTransaction, source: Message, requestId: ClientRequestId, reply: BrainTurn, proposal: TurnProposal,
 ): PendingDecision {
+  if (Schema.is(OnboardingDecisionKind)(proposal.kind)) {
+    if (source.threadId !== null || source.role !== 'user') throw new ValidationError({ message: '上手草稿只能由主对话生成。' })
+    if (tx.db.prepare(`SELECT 1 FROM decision_executions WHERE kind = ?
+        AND phase IN ('applying', 'partially_failed') LIMIT 1`).get(proposal.kind)) {
+      throw new ConflictError({ message: '请先重试剩余写入或人工结案，再创建同类草稿。' })
+    }
+    if (proposal.supersedes) supersedeProposal(tx, proposal.kind, proposal.supersedes)
+  }
   const id = DecisionId.make(randomUUID())
   const card = brainReply(tx, source, { ...reply, refs: [...reply.refs, { kind: proposal.kind, decisionId: id }] })
   createDecision(tx, {
@@ -516,7 +531,10 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
     reply: (id, input) => store.command(`thread.reply:${id}`, input, (tx) => createMessage(tx, input, id)),
     pendingDecisions: () => store.read(pendingDecisions),
     decision: (id) => store.read((db) => getDecision(db, id)),
-    propose: (input) => store.command('decision.create', input, (tx) => createDecision(tx, input)),
+    propose: (input) => store.command('decision.create', input, (tx) => {
+      if (Schema.is(OnboardingDecisionKind)(input.kind)) throw new ValidationError({ message: '上手草稿只能由主对话生成。' })
+      return createDecision(tx, input)
+    }),
     answer: (id, input) => store.command(`decision.answer:${id}`, input, (tx) => answerDecision(tx, id, input)),
     brainContext: (id) => store.read((db) => brainContext(db, id)),
     coordinationContext: (id) => store.read((db) => {

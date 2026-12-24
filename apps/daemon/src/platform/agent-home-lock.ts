@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -19,6 +20,7 @@ interface WriteFence {
   readonly signal: AbortSignal
   readonly assertOwner: () => void
   readonly commit: <A>(write: () => A) => A
+  readonly withOwnership: <A>(write: () => A) => A
   readonly initialize: <A>(write: () => Promise<A>) => Promise<A>
   readonly release: () => void
 }
@@ -39,13 +41,21 @@ export function withAgentHomeWriterScope<A, E, R>(work: Effect.Effect<A, E, R>) 
 }
 
 const homes = new Map<string, WriteFence>()
+const writer = new AsyncLocalStorage<{ roots: readonly string[]; fence: WriteFence }>()
+
+const within = (home: string, path: string) => {
+  const sub = relative(home, path)
+  return sub !== '..' && !sub.startsWith('../') && !isAbsolute(sub)
+}
 
 export function agentHomeFence(path: string) {
   const absolute = resolve(path)
+  // A suspended write must not adopt a successor's fence, or become unfenced on shutdown.
+  const scoped = writer.getStore()
+  if (scoped?.roots.some((root) => within(root, absolute))) return scoped.fence
   let match: [string, WriteFence] | undefined
   for (const [home, fence] of homes) {
-    const sub = relative(home, absolute)
-    if (sub !== '..' && !sub.startsWith('../') && !isAbsolute(sub) && (!match || home.length > match[0].length)) {
+    if (within(home, absolute) && (!match || home.length > match[0].length)) {
       match = [home, fence]
     }
   }
@@ -129,6 +139,7 @@ export function acquireAgentHomeLock(directory: string, { stale = 15_000, update
     signal: controller.signal,
     assertOwner,
     commit,
+    withOwnership: (write) => writer.run({ roots: [home, resolve(directory)], fence }, write),
     async initialize(write) {
       controller.signal.throwIfAborted()
       try { db.exec('BEGIN IMMEDIATE') } catch (error) {

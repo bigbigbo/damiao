@@ -14,6 +14,7 @@ import {
   type ProactiveRunsPayload,
   AgentHomeUnavailable, BrainModelConnectivityInput, BrainModelSelectionError,
   DismissOnboardingRailInput, OnboardingModelPreviewQuery, SkipIcebreakerInput, StartOrRetryIcebreakerInput,
+  OnboardingDecisionKind, RetryDecisionExecutionInput,
 } from '@damiao/contracts'
 import { Cause, Clock, Effect, Exit, PubSub, Schema, Stream, type ManagedRuntime } from 'effect'
 import { createAssetRoutes, type Assets } from '../contexts/assets/index.js'
@@ -28,6 +29,7 @@ import { OrchestrationPreferences, probeHerdrEnvironment } from '../contexts/bra
 import type { CodingCliProbe } from '../contexts/connectors/cli-probes.js'
 import { readSoul, writeSoul } from '../contexts/brain/soul.js'
 import type { OnboardingService } from '../contexts/brain/onboarding-service.js'
+import type { DecisionExecutionService } from '../contexts/brain/decision-execution.js'
 import {
   AmbientConnectorError, AmbientContextService, AmbientReadOnlyViolationError, SensorReadOnlyViolationError,
 } from '../contexts/connectors/index.js'
@@ -39,12 +41,14 @@ import {
 import type { Schedules } from '../contexts/schedules/infra.js'
 import { sanitizeHerdrExcerpt } from '../platform/herdr-redaction.js'
 import { HERDR_TARGET_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../platform/herdr-gateway.js'
+import { managedHerdrPath } from '../platform/herdr-runtime.js'
 import { readHerdrSettings, writeHerdrSettings } from '../platform/herdr-settings.js'
 import { DaemonConfig } from '../platform/config.js'
 import { saveImageAttachment } from '../platform/image-attachments.js'
 import { SqliteStore } from '../platform/sqlite-store.js'
 import { collectLiveActivitySnapshot } from './live-activity.js'
 import type { AgentHomeLock } from '../platform/agent-home-lock.js'
+import type { AgentHomeConfigLock } from '../platform/agent-home-config-lock.js'
 import { type PiModelRuntime } from '../contexts/brain/pi-model-runtime.js'
 import { testModelConnectivity } from '../contexts/brain/connectivity-test.js'
 import { checkBrainModelSelection, publishBrainModel } from '../contexts/brain/brain-model-updates.js'
@@ -143,6 +147,8 @@ export interface GatewayOptions {
   readonly presence?: ReturnType<typeof createProactivePresence>
   readonly proactiveRuns?: () => Promise<ProactiveRunsPayload>
   readonly onboarding?: OnboardingService['Service']
+  readonly configLock?: AgentHomeConfigLock['Service']
+  readonly decisionExecution?: DecisionExecutionService['Service']
 }
 
 const NONE_EFFECTIVE_MODEL: EffectiveBrainModel = {
@@ -177,6 +183,8 @@ export function createGateway(
     ?? new BrainModelConfigStore(options?.directory, { agentDir: options?.piAgentDir })
   const capabilities = new CapabilitySettings(options?.directory ?? defaultStateDirectory(), options?.home, options?.piAgentDir)
   const orchestration = new OrchestrationPreferences(capabilities.directory)
+  const configWrite = <A>(write: () => A | Promise<A>) => options?.configLock
+    ? options.configLock.withWrite(write) : Promise.resolve().then(write)
   const resolveEffectiveModel = async (currentSnapshot = false) => {
     try {
       return options?.models
@@ -210,7 +218,9 @@ export function createGateway(
     }
     if (error instanceof HerdrCommandFailure) return context.json({ error: sanitizeHerdrExcerpt(error.message), code: error.code }, 503)
     if (error instanceof NotFoundError) return context.json({ error: error.message }, 404)
-    if (error instanceof ConflictError) return context.json({ error: error.message }, 409)
+    if (error instanceof ConflictError) return context.json({
+      error: error.message, ...(error.code && { code: error.code }), ...(error.decision && { decision: error.decision }),
+    }, 409)
     if (error instanceof BrainModelSelectionError) return context.json({ error: error.message, code: error.code }, 422)
     if (error instanceof InferenceError) return context.json({ error: error.message, code: 'inference_error' }, 503)
     if (error instanceof MiniAppError) {
@@ -310,8 +320,11 @@ export function createGateway(
   app.put('/system/soul', async (context) => {
     const input = await runtime.runPromise(jsonBody(context, AssistantSoul))
     const { directory } = await runtime.runPromise(Effect.service(DaemonConfig))
-    const soul = await writeSoul(directory, input)
-    if (options?.onboarding) await runtime.runPromise(options.onboarding.rail('persona'))
+    const soul = await configWrite(async () => {
+      const saved = await writeSoul(directory, input)
+      if (options?.onboarding) await runtime.runPromise(options.onboarding.rail('persona'))
+      return saved
+    })
     return context.json(soul)
   })
 
@@ -443,11 +456,20 @@ export function createGateway(
   app.post('/decisions/:id/answer', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
     const id = yield* decisionId(context.req.param('id'))
     const input = yield* jsonBody(context, AnswerDecision)
-    const answered = yield* Conversation.use((service) => service.answer(id, input))
+    const decision = yield* Conversation.use((service) => service.decision(id))
+    const answered = yield* options?.decisionExecution && Schema.is(OnboardingDecisionKind)(decision.kind)
+      ? options.decisionExecution.answer(id, input)
+      : Conversation.use((service) => service.answer(id, input))
     if (answered.status === 'approved' && answered.kind === 'app_enable') {
       yield* MiniAppHost.use((host) => host.handleApprovedEnableDecision(answered))
     }
     return answered
+  }))))
+  app.post('/decisions/:id/execution/retry', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
+    const id = yield* decisionId(context.req.param('id'))
+    const input = yield* jsonBody(context, RetryDecisionExecutionInput, true)
+    if (!options?.decisionExecution) return yield* new NotFoundError({ message: '决策执行不可用。' })
+    return yield* options.decisionExecution.retry(id, input)
   }))))
 
   app.get('/apps', async (context) => context.json(await runtime.runPromise(Effect.gen(function* () {
@@ -763,7 +785,7 @@ export function createGateway(
       probeHerdrEnvironment(options.herdr, capabilities, refresh),
       options.codingClis.probe(refresh),
     ])
-    return { ...status, detectedCodingClis }
+    return { ...status, detectedCodingClis, managedInstallPath: managedHerdrPath(capabilities.directory) }
   }
   app.get('/v2/herdr/status', async (context) => context.json(await herdrStatus(context.req.query('refresh') === '1')))
   app.post('/v2/herdr/runtime/ensure', async (context) => {
@@ -795,7 +817,7 @@ export function createGateway(
   })
   app.put('/v2/herdr/enabled', async (context) => {
     const { enabled } = await runtime.runPromise(jsonBody(context, Schema.Struct({ enabled: Schema.Boolean })))
-    capabilities.setHerdrEnabled(enabled)
+    await configWrite(() => capabilities.setHerdrEnabled(enabled))
     return context.json({ skillEnabled: enabled })
   })
   const updateHerdrSettings = async (context: Context) => {
@@ -822,8 +844,11 @@ export function createGateway(
   app.get('/v2/herdr/orchestration', (context) => context.json(orchestration.read()))
   app.put('/v2/herdr/orchestration', async (context) => {
     const input = await runtime.runPromise(jsonBody(context, UpdateOrchestrationPreferencesInput))
-    const saved = orchestration.write(input)
-    if (options?.onboarding && saved.content.trim()) await runtime.runPromise(options.onboarding.rail('orchestration'))
+    const saved = await configWrite(async () => {
+      const result = orchestration.write(input)
+      if (options?.onboarding && result.content.trim()) await runtime.runPromise(options.onboarding.rail('orchestration'))
+      return result
+    })
     return context.json(saved)
   })
   app.post('/v2/herdr/orchestration/generate', async (context) => {
@@ -839,7 +864,7 @@ export function createGateway(
     const input = await runtime.runPromise(jsonBody(context, UpdateCapabilities).pipe(
       Effect.mapError(() => new ValidationError({ message: 'MCP 或 Skill 请求格式无效。' })),
     ))
-    const snapshot = capabilities.update(input)
+    const snapshot = await configWrite(() => capabilities.update(input))
     if (input.action !== 'skill') {
       await runtime.runPromise(
         AmbientContextService.use((service) => service.syncMcpJson()).pipe(Effect.ignore),

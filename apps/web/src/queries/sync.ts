@@ -25,6 +25,7 @@ import {
   parseReadReceiptEvent,
 } from '../services/payloads.js'
 import type { BrainDeltaFrame } from '../services/sse.js'
+import { latestDecision } from '../tea/decision-execution.js'
 import {
   applyActionReceiptEvent, applyActionReceipts, applyIcebreakerDelta, applyOnboardingEvent, applyOnboardingSummary,
   promoteIcebreaker, refreshOnboardingPreview, resetOnboarding, workspaceGeneration,
@@ -224,6 +225,7 @@ export function applyBootstrapSnapshot(
   }
   void queryClient.invalidateQueries({ queryKey: queryKeys.archivedThreads })
   void queryClient.invalidateQueries({ queryKey: queryKeys.assistantSoul })
+  void queryClient.invalidateQueries({ queryKey: queryKeys.decisionDetails })
   void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
   void queryClient.invalidateQueries({ queryKey: queryKeys.schedules })
 }
@@ -308,10 +310,14 @@ export function applyLastSeen(queryClient: QueryClient, lastSeen: LastSeen): voi
 }
 
 export function upsertDecision(queryClient: QueryClient, decision: Decision): void {
+  queryClient.setQueryData<Decision>(queryKeys.decision(decision.id), (previous) =>
+    previous ? latestDecision(previous, decision) : decision)
   queryClient.setQueryData<ReadonlyArray<Decision>>(queryKeys.decisions, (prev = []) => {
     const filtered = prev.filter((item) => item.id !== decision.id)
-    if (decision.status !== 'pending') return filtered
-    return [...filtered, decision].sort((a, b) =>
+    const cached = queryClient.getQueryData<Decision>(queryKeys.decision(decision.id)) ?? decision
+    if (cached.status !== 'pending') return filtered
+    const previous = prev.find(({ id }) => id === cached.id)
+    return [...filtered, previous ? latestDecision(previous, cached) : cached].sort((a, b) =>
       a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     )
   })
@@ -408,6 +414,10 @@ export async function applySseEvent(
       if (generation !== workspaceGeneration(queryClient)) return
     }
     await promoteIcebreaker(queryClient, api, (page) => mergeLatestTimelinePage(queryClient, page))
+    return
+  }
+  if (event.type === 'soul.updated') {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.assistantSoul })
     return
   }
   if (event.type === 'action.receipt_created') {
@@ -571,12 +581,20 @@ export async function applySseEvent(
     return
   }
 
-  if (event.type === 'decision.created') {
+  if (event.type === 'decision.created' || event.type === 'decision.execution_updated'
+    || (event.type === 'decision.answered' && (summary.kind === 'profile_update' || summary.kind === 'orchestration_setup'))) {
     try {
       const decision = await Effect.runPromise(api.getDecision(DecisionId.make(event.entityId)))
+      if (generation !== workspaceGeneration(queryClient)) return
       upsertDecision(queryClient, decision)
     } catch {
+      if (generation !== workspaceGeneration(queryClient)) return
       void queryClient.invalidateQueries({ queryKey: queryKeys.decisions })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.decision(event.entityId) })
+    }
+    if (event.type === 'decision.answered' && summary.kind === 'orchestration_setup') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.herdrStatus })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.orchestration })
     }
     return
   }

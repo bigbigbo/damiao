@@ -21,7 +21,8 @@ import { startDaemon } from '../src/edge/server.js'
 import { CommandError, CommandRunner, type CommandRequest } from '../src/platform/command-runner.js'
 import { DaemonConfig } from '../src/platform/config.js'
 import { HerdrGateway, makeHerdrGateway } from '../src/platform/herdr-gateway.js'
-import { initialSchema, migrateV9ToV10Sql } from '../src/platform/schema.js'
+import { migrateV9ToV10Sql } from '../src/platform/schema.js'
+import { initialSchemaBeforeV29 } from './fixtures/schema-v28.js'
 import { SCHEMA_VERSION, SqliteStore } from '../src/platform/sqlite-store.js'
 
 const reply = (stdout: string) => Effect.succeed({ stdout, stderr: '' })
@@ -249,7 +250,7 @@ test('fresh and v11 databases converge on the same ledger and retire completed w
   const rig = await fixture(t)
   const sqlite = new Database(join(rig.home, 'damiao.db'))
   try {
-    sqlite.exec(initialSchema)
+    sqlite.exec(initialSchemaBeforeV29)
     sqlite.exec(migrateV9ToV10Sql)
     sqlite.pragma('user_version = 11')
     sqlite.prepare(`INSERT INTO events (type, entity_id, version, summary_json, created_at)

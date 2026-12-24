@@ -16,6 +16,7 @@ import { normalizeObjectKey } from './object-key.js'
 import { hasOnboardingHistory } from './onboarding-history.js'
 import { safeHttpUrl } from './safe-http-url.js'
 import {
+  decisionExecutionsV29, rebuildDecisionsV29, replaceDecisionsV29,
   initialSchema,
   migrateV10ToV11Sql,
   migrateV11ToV12Sql,
@@ -59,7 +60,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 28
+export const SCHEMA_VERSION = 29
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -284,6 +285,18 @@ async function openDatabase(path: string, directory: string, now: string) {
         if (version < 26) migrateProactiveAgent(db)
         if (version < 27) db.exec(migrateV26ToV27Sql)
         if (version > 0 && version < 28) db.exec(migrateV27ToV28Sql)
+        if (version > 0 && version < 29) {
+          const invalid = db.prepare<[], { id: string }>(
+            'SELECT id FROM decisions WHERE NOT json_valid(proposal_json) OR NOT json_valid(answer_json) LIMIT 5',
+          ).all()
+          if (invalid.length) throw new Error(`Invalid decision JSON: ${invalid.map(({ id }) => id).join(', ')}`)
+          db.exec(rebuildDecisionsV29)
+          if (!db.prepare('SELECT 1 WHERE (SELECT COUNT(*) FROM decisions) = (SELECT COUNT(*) FROM decisions_v29)').get()) {
+            throw new Error('Decision count changed during v29 migration')
+          }
+          db.exec(replaceDecisionsV29)
+          db.exec(decisionExecutionsV29)
+        }
         initializeOnboarding(db, directory, version, now)
         if ((db.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)
