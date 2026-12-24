@@ -64,7 +64,7 @@ export function NotificationToastStack({ notifications }: { readonly notificatio
     <ol
       aria-label="消息通知"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-3 top-[calc(3.75rem+env(safe-area-inset-top,0px))] z-[35] grid gap-2 md:inset-x-auto md:right-5 md:top-[calc(3.5rem+env(safe-area-inset-top,0px))] md:w-80"
+      className="damiao-workspace-toasts pointer-events-none fixed inset-x-3 z-[35] grid gap-2 md:inset-x-auto md:right-5 md:w-80"
     >
       {toasts.map((toast) => <ToastCard key={toast.key} toast={toast} notifications={notifications} />)}
     </ol>

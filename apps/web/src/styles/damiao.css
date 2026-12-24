@@ -1,12 +1,3 @@
-.damiao-sidebar {
-  transition: width 230ms var(--damiao-ease-out);
-  backdrop-filter: blur(18px) saturate(1.18);
-}
-
-.dark .damiao-sidebar {
-  backdrop-filter: none;
-}
-
 /* Minimalist Spotlight + fine micro-grid skin (light & dark), active only while replying/thinking */
 .damiao-ambient-wash {
   position: absolute;
@@ -149,36 +140,6 @@
   background-image: radial-gradient(88% 180px at 50% 0%, rgba(214, 226, 245, 0.045), transparent 72%);
 }
 
-.damiao-composer-shell {
-  position: relative;
-  isolation: isolate;
-  border-radius: 10px;
-  backdrop-filter: blur(16px) saturate(1.15);
-  border: 1px solid var(--damiao-border-default);
-  box-shadow: var(--damiao-shadow-composer);
-  transition: border-color 200ms var(--damiao-ease-out), box-shadow 240ms var(--damiao-ease-out);
-}
-
-.damiao-composer-surface {
-  position: relative;
-  border-radius: inherit;
-  background: var(--damiao-surface-composer);
-}
-
-.damiao-composer-shell:focus-within > .damiao-composer-surface,
-.damiao-composer-shell:is([data-running="true"], [data-burst="true"]) > .damiao-composer-surface {
-  background: var(--damiao-surface-composer-focus);
-}
-
-.damiao-composer-shell:hover:not(:focus-within):not([data-running="true"]):not([data-burst="true"]) {
-  border-color: var(--damiao-border-strong);
-}
-
-.damiao-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"]) {
-  border-color: color-mix(in srgb, var(--damiao-focus-color) 45%, var(--damiao-border-default));
-  box-shadow: var(--damiao-shadow-composer-focus);
-}
-
 @keyframes damiao-halo-spin {
   from { --damiao-halo-angle: 135deg; }
   to { --damiao-halo-angle: 495deg; }
@@ -250,12 +211,6 @@
 
 .damiao-safe-top { padding-top: env(safe-area-inset-top, 0px); }
 .damiao-safe-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
-.damiao-safe-composer { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); }
-.damiao-safe-header {
-  height: calc(3.25rem + env(safe-area-inset-top, 0px));
-  padding-top: env(safe-area-inset-top, 0px);
-}
-
 .damiao-modal {
   --damiao-modal-safe-x: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   --damiao-modal-safe-y: max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px));
@@ -271,11 +226,6 @@
     max-height: min(92vh, calc(100vh - 1rem - 2 * var(--damiao-modal-safe-y)));
     max-height: min(92dvh, calc(100dvh - 1rem - 2 * var(--damiao-modal-safe-y)));
   }
-}
-
-@media (width >= 48rem) {
-  .damiao-safe-composer { padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); }
-  .damiao-safe-header { height: calc(3rem + env(safe-area-inset-top, 0px)); }
 }
 
 /* --- Damiao Live Desk (Comic Speech Bubble) --- */

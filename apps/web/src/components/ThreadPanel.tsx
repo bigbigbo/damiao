@@ -120,6 +120,7 @@ export function ThreadPanel({
     scrollRef,
     contentRef,
     bottomRef,
+    dockRef,
     showJumpButton,
     unreadCount,
     handleScroll,
@@ -166,9 +167,9 @@ export function ThreadPanel({
         ref={scrollRef}
         onScroll={handleScroll}
         data-testid="thread-timeline-scroll"
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5 sm:py-6"
+        className="damiao-timeline-scroll min-h-0 min-w-0 flex-1 overflow-y-auto"
       >
-        <div ref={contentRef} className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
+        <div ref={contentRef} className="damiao-timeline-content mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6">
           {threadQuery.isLoading && !thread ? (
             <div className="py-12 text-center text-xs text-[var(--damiao-text-muted)]">正在加载话题上下文...</div>
           ) : null}
@@ -237,42 +238,42 @@ export function ThreadPanel({
 
           <div ref={bottomRef} />
         </div>
-      </div>
 
-      <div className="damiao-safe-composer relative min-w-0 shrink-0 bg-linear-to-t from-[var(--damiao-bg-canvas)] to-transparent px-3 pt-2 sm:px-5">
-        <ScrollToLatestButton
-          visible={!browsingHistory && showJumpButton}
-          unreadCount={unreadCount}
-          onClick={() => scrollToLatest()}
-        />
-        <div className="mx-auto w-full max-w-3xl">
-          {browsingHistory && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : null}
-          {isArchived ? (
-            <div
-              data-testid="thread-readonly-banner"
-              className="mb-3 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/75 px-4 py-2.5 text-xs text-[var(--damiao-text-muted)]"
-            >
-              <Archive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              <span>该旁聊已归档，仅支持只读查看</span>
-              {onReopenThread ? (
-                <ReopenSideChatButton thread={currentThread} onReopenThread={onReopenThread} onReopened={browsingHistory ? onExitHistory : undefined} />
-              ) : null}
-            </div>
-          ) : !browsingHistory ? (
-            <Composer
-              key={threadId}
-              placeholder="在当前话题中回复..."
-              disabled={!thread}
-              isRunning={isRunning}
-              isStopping={isStoppingBrain}
-              onStop={onStopBrain}
-              testId="thread-composer"
-              assistantName={assistantName}
-              session={session}
-              uploadImage={api.uploadImage}
-              onSubmit={handleReply}
-            />
-          ) : null}
+        <div ref={dockRef} className="damiao-timeline-dock mx-auto w-full max-w-3xl">
+          <ScrollToLatestButton
+            visible={!browsingHistory && showJumpButton}
+            unreadCount={unreadCount}
+            onClick={() => scrollToLatest()}
+          />
+          <div className="pointer-events-auto">
+            {browsingHistory && onExitHistory ? <ConversationHistoryControls history={history} onLatest={onExitHistory} /> : null}
+            {isArchived ? (
+              <div
+                data-testid="thread-readonly-banner"
+                className="mb-3 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)]/75 px-4 py-2.5 text-xs text-[var(--damiao-text-muted)]"
+              >
+                <Archive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>该旁聊已归档，仅支持只读查看</span>
+                {onReopenThread ? (
+                  <ReopenSideChatButton thread={currentThread} onReopenThread={onReopenThread} onReopened={browsingHistory ? onExitHistory : undefined} />
+                ) : null}
+          </div>
+            ) : !browsingHistory ? (
+              <Composer
+                key={threadId}
+                placeholder="在当前话题中回复..."
+                disabled={!thread}
+                isRunning={isRunning}
+                isStopping={isStoppingBrain}
+                onStop={onStopBrain}
+                testId="thread-composer"
+                assistantName={assistantName}
+                session={session}
+                uploadImage={api.uploadImage}
+                onSubmit={handleReply}
+              />
+            ) : null}
+      </div>
         </div>
       </div>
       {share?.message.threadId === threadId ? (

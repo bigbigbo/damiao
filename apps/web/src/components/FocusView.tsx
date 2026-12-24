@@ -234,7 +234,7 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
   }
 
   return (
-    <div data-testid="focus-view" className="damiao-canvas-glow damiao-safe-composer min-h-0 min-w-0 flex-1 overflow-y-auto px-3 pt-4 sm:px-5 sm:pt-6">
+    <div data-testid="focus-view" className="damiao-canvas-glow damiao-page-scroll min-h-0 min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-6xl">
         <section aria-label="正在办" className={cn(
           'mb-5 flex min-w-0 items-center gap-3 rounded-2xl border border-[var(--damiao-border-default)] px-3.5 sm:px-5',
@@ -300,7 +300,7 @@ export function FocusView({ api, queriesEnabled = true, brief, onOpenThread, onO
             ) : null}
           </section>
 
-          <aside aria-label="工作概览" className="min-w-0 space-y-3 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-7rem)] lg:self-start lg:overflow-y-auto">
+          <aside aria-label="工作概览" className="damiao-focus-overview min-w-0 space-y-3 lg:sticky lg:self-start lg:overflow-y-auto">
             {data ? (
               <>
                 <StateSection title="待办" icon={ListTodo} count={openTodos.length}>

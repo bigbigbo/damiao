@@ -448,14 +448,19 @@ export function App() {
   )
 
   return (
-    <div className="damiao-safe-inline relative isolate flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh">
+    <div
+      data-sidebar-collapsed={sidebarCollapsed}
+      data-workspace-notice={Boolean(notice)}
+      data-single-conversation={showThreadCanvas || (showMainColumn && !showMiniApp)}
+      className="damiao-workspace damiao-safe-inline relative isolate flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh"
+    >
       <div aria-hidden="true" data-flowing={isAmbientFlowing ? 'true' : 'false'} className="damiao-ambient-wash">
         <span className="damiao-ambient-grid" />
         <span className="damiao-ambient-sheen" />
       </div>
       <Sidebar
         {...sidebarProps}
-        className="hidden md:flex"
+        className="damiao-sidebar-island hidden md:flex"
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => workspaceSend({ type: 'TOGGLE_SIDEBAR' })}
       />
@@ -490,7 +495,7 @@ export function App() {
           />
           <Dialog.Portal>
             <Dialog.Backdrop className="fixed inset-0 z-40 bg-stone-800/30 transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 motion-reduce:transition-none dark:bg-black/60 md:hidden" />
-            <Dialog.Popup className="fixed inset-y-0 left-0 z-50 w-[min(19rem,88vw)] outline-none transition-transform duration-200 ease-out data-[ending-style]:-translate-x-full data-[starting-style]:-translate-x-full motion-reduce:transition-none md:hidden">
+            <Dialog.Popup className="damiao-sidebar-drawer fixed z-50 w-[min(19rem,88vw)] outline-none transition-transform duration-200 ease-out data-[ending-style]:-translate-x-[calc(100%+var(--damiao-drawer-inset))] data-[starting-style]:-translate-x-[calc(100%+var(--damiao-drawer-inset))] motion-reduce:transition-none md:hidden">
               <Dialog.Title className="sr-only">工作台导航</Dialog.Title>
               <Sidebar
                 {...sidebarProps}
@@ -507,7 +512,7 @@ export function App() {
         <NotificationToastStack notifications={notifications} />
 
         {notice ? (
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-notice)] px-5 py-2 text-xs text-[var(--damiao-text-secondary)] backdrop-blur-md">
+          <div className="damiao-workspace-notice damiao-chrome-glass z-20 flex items-center justify-between gap-3 rounded-xl px-3 text-xs text-[var(--damiao-text-secondary)]">
             <span role="status" className="truncate">{notice}</span>
             <button
               type="button"
@@ -552,7 +557,7 @@ export function App() {
           ) : null}
 
           {showThreadCanvas && !activeThread ? (
-            <div className="flex-1 py-12 text-center text-xs text-[var(--damiao-text-muted)]">
+            <div className="damiao-page-scroll flex-1 overflow-y-auto text-center text-xs text-[var(--damiao-text-muted)]">
               {threadLoadError ? (
                 <>
                   <p role="alert">{formatApiError(threadLoadError)}</p>
@@ -612,11 +617,11 @@ export function App() {
 
           {showMiniApp ? (
             <div
-              className={
+              className={`damiao-miniapp-pane ${
                 isMiniAppSplit
-                  ? 'w-full min-w-0 shrink-0 md:w-[480px] md:max-w-[48vw] md:border-l md:border-[var(--damiao-border-hairline)]'
+                  ? 'damiao-miniapp-split w-full min-w-0 shrink-0'
                   : 'min-w-0 flex-1'
-              }
+              }`}
             >
               {queriesEnabled ? (
                 <MiniAppHost

@@ -1,0 +1,227 @@
+:root {
+  --damiao-chrome-fill: rgb(250 253 255 / 0.70);
+  --damiao-chrome-composer-fill: rgb(250 253 255 / 0.66);
+  --damiao-chrome-composer-focus: rgb(252 254 255 / 0.82);
+  --damiao-chrome-edge: rgb(47 85 141 / 0.11);
+  --damiao-chrome-rim: inset 0 1px 0 rgb(255 255 255 / 0.92);
+  --damiao-chrome-shadow:
+    0 2px 7px rgb(34 65 115 / 0.055),
+    0 15px 40px -13px rgb(53 97 164 / 0.24);
+}
+
+.dark {
+  --damiao-chrome-fill: rgb(32 29 26 / 0.74);
+  --damiao-chrome-composer-fill: rgb(35 31 28 / 0.70);
+  --damiao-chrome-composer-focus: rgb(40 35 31 / 0.85);
+  --damiao-chrome-edge: rgb(255 244 231 / 0.09);
+  --damiao-chrome-rim: inset 0 1px 0 rgb(255 246 234 / 0.10);
+  --damiao-chrome-shadow:
+    0 2px 8px rgb(0 0 0 / 0.24),
+    0 16px 45px -12px rgb(0 0 0 / 0.60);
+}
+
+.damiao-workspace {
+  --damiao-chrome-gap: 0.75rem;
+  --damiao-chrome-row: 2.75rem;
+  --damiao-chrome-top: calc(var(--damiao-chrome-gap) + env(safe-area-inset-top, 0px));
+  --damiao-chrome-notice-space: 0px;
+  --damiao-chrome-top-clearance: calc(var(--damiao-chrome-top) + var(--damiao-chrome-row) + var(--damiao-chrome-gap) + var(--damiao-chrome-notice-space));
+  --damiao-chrome-bottom: calc(var(--damiao-chrome-gap) + env(safe-area-inset-bottom, 0px));
+  --damiao-sidebar-clearance: 0px;
+  --damiao-chrome-start: calc(var(--damiao-sidebar-clearance) + var(--damiao-chrome-gap));
+  --damiao-chrome-motion: 230ms var(--damiao-ease-out);
+}
+
+.damiao-workspace[data-workspace-notice="true"] { --damiao-chrome-notice-space: 2.25rem; }
+
+.damiao-workspace::before,
+.damiao-workspace::after {
+  position: absolute;
+  z-index: 10;
+  inset-inline: 0;
+  height: 0.5rem;
+  pointer-events: none;
+  content: "";
+}
+
+.damiao-workspace::before {
+  inset-block-start: 0;
+  background: linear-gradient(to bottom, var(--damiao-bg-canvas), transparent);
+}
+
+.damiao-workspace::after {
+  inset-block-end: 0;
+  background: linear-gradient(to top, var(--damiao-bg-canvas), transparent);
+}
+
+.damiao-chrome-glass,
+.damiao-composer-shell {
+  border: 1px solid var(--damiao-chrome-edge);
+  background-color: var(--damiao-chrome-fill);
+  box-shadow: var(--damiao-chrome-rim), var(--damiao-chrome-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+}
+
+.damiao-sidebar {
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  backdrop-filter: blur(26px) saturate(165%);
+}
+
+.damiao-sidebar-drawer {
+  --damiao-drawer-inset: calc(0.5rem + env(safe-area-inset-left, 0px));
+  inset: calc(0.5rem + env(safe-area-inset-top, 0px)) auto
+    calc(0.5rem + env(safe-area-inset-bottom, 0px)) var(--damiao-drawer-inset);
+}
+
+.damiao-sidebar-drawer .damiao-sidebar {
+  --damiao-chrome-fill: color-mix(in srgb, var(--damiao-bg-panel) 69%, transparent);
+}
+
+.damiao-topbar,
+.damiao-workspace-notice {
+  position: absolute;
+  inset-inline: calc(var(--damiao-chrome-start, 0.75rem) + env(safe-area-inset-left, 0px))
+    calc(var(--damiao-chrome-gap, 0.75rem) + env(safe-area-inset-right, 0px));
+  transition: inset-inline-start var(--damiao-chrome-motion);
+}
+
+.damiao-workspace-toasts { top: var(--damiao-chrome-top-clearance, 4.25rem); }
+
+.damiao-topbar {
+  inset-block-start: var(--damiao-chrome-top, 0.75rem);
+  height: var(--damiao-chrome-row, 2.75rem);
+}
+
+.damiao-topbar-title {
+  height: 100%;
+  max-width: min(100%, 42rem);
+}
+
+.damiao-workspace[data-single-conversation="true"] .damiao-topbar-title {
+  margin-inline-start: max(0px, calc((100% - 48rem) / 2));
+}
+
+.damiao-workspace-notice {
+  inset-block-start: calc(var(--damiao-chrome-top) + var(--damiao-chrome-row) + 0.375rem);
+  height: 1.875rem;
+}
+
+.damiao-page-scroll,
+.damiao-timeline-scroll,
+.damiao-miniapp-pane {
+  padding-inline: var(--damiao-chrome-start, 0.75rem) var(--damiao-chrome-gap, 0.75rem);
+  transition: padding-inline-start var(--damiao-chrome-motion);
+}
+
+.damiao-page-scroll,
+.damiao-timeline-scroll {
+  scroll-padding-block-start: var(--damiao-chrome-top-clearance, 1rem);
+  scrollbar-gutter: stable;
+}
+
+.damiao-page-scroll,
+.damiao-miniapp-pane {
+  padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
+  scroll-padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
+}
+
+.damiao-page-scroll::before {
+  display: block;
+  block-size: var(--damiao-chrome-top-clearance, 1rem);
+  content: "";
+}
+
+.damiao-miniapp-pane { padding-block-start: var(--damiao-chrome-top-clearance, 1rem); }
+
+.damiao-library-toolbar {
+  position: sticky;
+  z-index: 2;
+  inset-block-start: var(--damiao-chrome-top-clearance, 0px);
+  max-width: 56rem;
+  margin-inline: auto;
+  background-color: var(--damiao-bg-canvas);
+}
+
+.damiao-miniapp-pane > .damiao-miniapp-host {
+  border-radius: 1rem;
+  overflow: hidden;
+}
+
+.damiao-timeline-scroll {
+  --damiao-dock-size: 7rem;
+  display: flex;
+  flex-direction: column;
+  scroll-padding-block-end: calc(var(--damiao-dock-size) + 0.5rem);
+}
+
+.damiao-timeline-content {
+  flex: 1 0 auto;
+  padding-block: var(--damiao-chrome-top-clearance, 1rem) 0.875rem;
+}
+
+/* Normal flow reserves the dock's full height at the end; sticky positioning lets messages pass behind it. */
+.damiao-timeline-dock {
+  position: sticky;
+  z-index: 5;
+  inset-block-end: 0;
+  flex: none;
+  padding-block-end: var(--damiao-chrome-bottom, 0.75rem);
+  pointer-events: none;
+  overflow-anchor: none;
+}
+
+.damiao-composer-shell {
+  --damiao-chrome-fill: var(--damiao-chrome-composer-fill);
+  position: relative;
+  isolation: isolate;
+  border-radius: 26px;
+  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  backdrop-filter: blur(24px) saturate(155%);
+  transition: background-color 200ms var(--damiao-ease-out), border-color 200ms var(--damiao-ease-out), box-shadow 240ms var(--damiao-ease-out);
+}
+
+.damiao-composer-shell:hover {
+  border-color: var(--damiao-border-strong);
+}
+
+.damiao-composer-shell:is(:focus-within, [data-running="true"], [data-burst="true"]) {
+  --damiao-chrome-fill: var(--damiao-chrome-composer-focus);
+  border-color: color-mix(in srgb, var(--damiao-focus-color) 45%, var(--damiao-chrome-edge));
+  box-shadow: var(--damiao-chrome-rim), var(--damiao-chrome-shadow), 0 0 0 2px color-mix(in srgb, var(--damiao-focus-color) 12%, transparent);
+}
+
+@media (width >= 48rem) {
+  .damiao-workspace {
+    --damiao-sidebar-width: 13.25rem;
+    --damiao-sidebar-clearance: calc(var(--damiao-sidebar-width) + 2 * var(--damiao-chrome-gap));
+  }
+
+  .damiao-workspace[data-sidebar-collapsed="true"] { --damiao-sidebar-width: 4rem; }
+
+  .damiao-sidebar-island {
+    position: absolute;
+    z-index: 15;
+    inset-block: var(--damiao-chrome-top) var(--damiao-chrome-bottom);
+    inset-inline-start: calc(var(--damiao-chrome-gap) + env(safe-area-inset-left, 0px));
+    width: var(--damiao-sidebar-width);
+    transition: width var(--damiao-chrome-motion);
+  }
+
+  .damiao-miniapp-split {
+    width: min(30rem, calc((100% - var(--damiao-sidebar-clearance)) * 0.46));
+    padding-inline-start: 0;
+    transition: width var(--damiao-chrome-motion);
+  }
+}
+
+@media (width >= 64rem) {
+  .damiao-focus-overview {
+    inset-block-start: var(--damiao-chrome-top-clearance);
+    max-height: calc(100dvh - var(--damiao-chrome-top-clearance) - var(--damiao-chrome-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .damiao-workspace { --damiao-chrome-motion: 0s; }
+}

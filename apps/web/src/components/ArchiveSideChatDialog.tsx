@@ -49,7 +49,7 @@ export function ArchiveSideChatDialog({
         className="damiao-glass-archive w-[min(420px,calc(100vw-32px))]! rounded-[28px]!"
       >
         <div className="min-h-0 overflow-y-auto p-1">
-          <GlassDialogTitle className="wrap-anywhere pr-7">
+          <GlassDialogTitle className="wrap-anywhere pr-9 md:pr-7">
             归档旁聊「{formatArchiveTitle(thread)}」？
           </GlassDialogTitle>
           <GlassDialogDescription className="damiao-glass-archive-description">
@@ -58,7 +58,7 @@ export function ArchiveSideChatDialog({
           <GlassDialogClose
             aria-label="关闭"
             disabled={submitting}
-            className="absolute top-3 right-3 size-8! p-0!"
+            className="absolute top-3 right-3 size-10! p-0! md:size-8!"
           >
             <X aria-hidden="true" strokeWidth={1.5} />
           </GlassDialogClose>
