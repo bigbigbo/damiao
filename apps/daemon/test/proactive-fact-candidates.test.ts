@@ -133,6 +133,7 @@ test('prepare isolates external text; confirmation preserves the displayed draft
   assert.deepEqual(terminal, { code: 'candidate_not_pending', candidate: confirmed })
   assert.deepEqual(await app.list(), [])
   assert.deepEqual(await app.list(`?ids=${candidate.id}`), [confirmed])
+  assert.deepEqual(await app.list(`?ids=${candidate.id},${candidate.id}`), [confirmed])
   assert.deepEqual((await app.state()).facts, [fact])
   assert.equal(JSON.parse(await app.prompt()).facts[0].summary, fact.summary)
   assert.deepEqual(await app.revisions(), { facts: Number(before.facts) + 1, events: [
@@ -220,6 +221,15 @@ test('dedup compares normalized summary, expiry and deadline for facts and pendi
   const [deadlineOnly] = await app.stage([{ ...draft, deadlineAt: iso(DAY_MS + 120_000), expiresAt: fact.expiresAt }])
   assert.ok(deadlineOnly)
   assert.equal(deadlineOnly.expiresAt, fact.expiresAt)
+  const asUtcPlusEight = (value: string) =>
+    new Date(Date.parse(value) + 8 * 60 * 60_000).toISOString().replace('Z', '+08:00')
+  assert.deepEqual(await app.stage([{ ...draft, deadlineAt: asUtcPlusEight(deadlineOnly.deadlineAt!), expiresAt: asUtcPlusEight(fact.expiresAt) }]), [])
+  const [withoutDeadline] = await app.stage([{ ...notice('leave'), expiresAt: fact.expiresAt }])
+  assert.equal(withoutDeadline?.deadlineAt, null)
+  assert.equal((await app.list(`?ids=${deadlineOnly.id}`))[0]?.status, 'superseded')
+  const [withDeadline] = await app.stage([{ ...draft, deadlineAt: deadlineOnly.deadlineAt!, expiresAt: fact.expiresAt }])
+  assert.equal(withDeadline?.deadlineAt, deadlineOnly.deadlineAt)
+  assert.equal((await app.list(`?ids=${withoutDeadline!.id}`))[0]?.status, 'superseded')
 })
 
 test('round, 04:00 logical-day and pending quotas allow replacement without occupying another slot', async (t) => {

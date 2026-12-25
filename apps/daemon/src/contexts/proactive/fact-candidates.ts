@@ -9,7 +9,7 @@ import { activeFactByKey, FactBoardFullError, normalizeFactDraft, upsertFact } f
 import { logicalDay } from './gate.js'
 import { DAY_MS } from './state.js'
 
-const perRun = 2
+export const maxCandidatesPerRun = 2
 const perDay = 6
 const maxPending = 10
 const lifetime = 3 * DAY_MS
@@ -26,30 +26,28 @@ const decode = ({ scopeTagsJson, evidenceFeedIdsJson, ...row }: CandidateRow): W
   ...row, scopeTags: JSON.parse(scopeTagsJson), evidenceFeedIds: JSON.parse(evidenceFeedIdsJson),
 })
 
-type CandidateSnapshot = { runId: string; feeds: readonly { id: string; occurredAt: string }[] }
+export type CandidateSnapshot = { runId: string; feeds: readonly { id: string; occurredAt: string }[] }
 const decodeInput = Schema.decodeUnknownOption(WorldFactCandidateInput, { onExcessProperty: 'error' })
 
-function prepareDraft(input: WorldFactCandidateInput, snapshot: CandidateSnapshot, now: Date) {
+export function normalizeCandidateDraft(input: WorldFactCandidateInput, snapshot: CandidateSnapshot, now: Date) {
   const evidenceFeedIds = [...new Set(input.evidenceFeedIds)].sort()
   const feeds = new Map(snapshot.feeds.map((feed) => [feed.id, feed.occurredAt]))
   const evidenceTimes = evidenceFeedIds.map((id) => Date.parse(feeds.get(id) ?? ''))
-  if (!evidenceTimes.every(Number.isFinite)) return
+  if (!evidenceTimes.every(Number.isFinite)) {
+    throw new ValidationError({ message: 'evidenceFeedIds 必须引用本轮快照中有效的外部线索。' })
+  }
   const observedAt = evidenceTimes.length ? new Date(Math.max(...evidenceTimes)) : now
   const sourceRef = evidenceFeedIds.length ? `feed:${evidenceFeedIds[0]}` : `review:${snapshot.runId}`
-  try {
-    const draft = normalizeFactDraft(input, now, sourceRef, observedAt)
-    if (draft.expiresAt <= now.toISOString()) return
-    return {
-      ...draft, sourceRef, evidenceFeedIdsJson: JSON.stringify(evidenceFeedIds),
-      sourceLabel: evidenceFeedIds.length ? '外部线索' : '主动审查',
-      candidateExpiresAt: new Date(Math.min(Date.parse(draft.expiresAt), now.getTime() + lifetime)).toISOString(),
-    }
-  } catch (error) {
-    if (!(error instanceof ValidationError)) throw error
+  const draft = normalizeFactDraft(input, now, sourceRef, observedAt)
+  if (draft.expiresAt <= now.toISOString()) throw new ValidationError({ message: '态势有效期必须晚于现在。' })
+  return {
+    ...draft, sourceRef, evidenceFeedIdsJson: JSON.stringify(evidenceFeedIds),
+    sourceLabel: evidenceFeedIds.length ? '外部线索' : '主动审查',
+    candidateExpiresAt: new Date(Math.min(Date.parse(draft.expiresAt), now.getTime() + lifetime)).toISOString(),
   }
 }
 
-type PreparedCandidate = NonNullable<ReturnType<typeof prepareDraft>> & {
+type PreparedCandidate = ReturnType<typeof normalizeCandidateDraft> & {
   id: string
   runId: string
   dayKey: string
@@ -70,7 +68,7 @@ export function prepareCandidates(db: Connection, drafts: readonly unknown[], sn
   const count = (where: string, value: string) => db.prepare<[string], number>(
     `SELECT COUNT(*) FROM world_fact_candidates WHERE ${where}`,
   ).pluck().get(value)!
-  const limit = Math.min(perRun - count('run_id = ?', snapshot.runId), perDay - count('day_key = ?', dayKey))
+  const limit = Math.min(maxCandidatesPerRun - count('run_id = ?', snapshot.runId), perDay - count('day_key = ?', dayKey))
   if (limit <= 0) return []
   let pendingCount = count("status = 'pending' AND candidate_expires_at > ?", at)
   const pendingByKey = db.prepare<[string, string], CandidateRow>(`SELECT ${columns} FROM world_fact_candidates
@@ -79,12 +77,16 @@ export function prepareCandidates(db: Connection, drafts: readonly unknown[], sn
     WHERE fact_key = ? AND status = 'dismissed' AND updated_at > ?
       AND (observed_at >= ? OR evidence_feed_ids_json = ?) LIMIT 1`).pluck()
   const cooldownStart = new Date(now.getTime() - DAY_MS).toISOString()
-  const byKey = new Map<string, NonNullable<ReturnType<typeof prepareDraft>>>()
+  const byKey = new Map<string, ReturnType<typeof normalizeCandidateDraft>>()
   for (const raw of drafts) {
     const input = decodeInput(raw)
     if (Option.isNone(input)) continue
-    const draft = prepareDraft(input.value, snapshot, now)
-    if (draft) byKey.set(draft.factKey, draft)
+    try {
+      const draft = normalizeCandidateDraft(input.value, snapshot, now)
+      byKey.set(draft.factKey, draft)
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error
+    }
   }
 
   const accepted: PreparedCandidate[] = []

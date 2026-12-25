@@ -1,10 +1,12 @@
 import {
   CreateProactiveTodo, NonBlank, SetProactiveFocus, UpdateProactivePreferences, UpdateProactiveTodo,
-  UpdateWorldFactInput, ValidationError, WorldFactInput, type JsonValue, type MessageId,
+  UpdateWorldFactInput, ValidationError, WorldFactCandidateInput, WorldFactInput, type JsonValue, type MessageId,
 } from '@damiao/contracts'
 import { Effect, Schema } from 'effect'
 import type { BrainTool } from '../brain/domain.js'
 import { turnActionContext } from '../conversation/action-receipts.js'
+import type { ProactiveAgentRequest } from './agent.js'
+import { maxCandidatesPerRun, normalizeCandidateDraft } from './fact-candidates.js'
 import type { ProactiveService } from './service.js'
 
 const TodoCommand = Schema.Struct({
@@ -19,6 +21,8 @@ const FactCommand = Schema.Struct({
   action: Schema.Literals(['upsert', 'correct', 'dismiss']), fact: Schema.optionalKey(WorldFactInput),
   id: Schema.optionalKey(NonBlank), changes: Schema.optionalKey(UpdateWorldFactInput),
 })
+const decodeFactCandidate = Schema.decodeUnknownSync(WorldFactCandidateInput, { onExcessProperty: 'error' })
+const factCandidateJsonSchema = { ...Schema.toJsonSchemaDocument(WorldFactCandidateInput).schema, additionalProperties: false }
 const missing = (message: string) => Effect.fail(new ValidationError({ message }))
 
 export function proactiveCheckpointTool(save: (note: string) => void): BrainTool {
@@ -31,6 +35,23 @@ export function proactiveCheckpointTool(save: (note: string) => void): BrainTool
       signal?.throwIfAborted()
       save(decode(input).note.trim())
       return { savedForThisReview: true }
+    },
+  }
+}
+
+export function proactiveFactProposalTool(review: ProactiveAgentRequest, isAccepting: () => boolean): BrainTool {
+  return {
+    name: 'propose_world_fact', parameters: WorldFactCandidateInput, jsonSchema: factCandidateJsonSchema,
+    description: '为本轮主动消息暂存待用户确认的态势候选。复用稳定的 factKey（小写字母、数字及 ._:-）；evidenceFeedIds 只引用本轮外部线索的 id。不能更新正式态势。',
+    async execute(input, signal) {
+      signal?.throwIfAborted()
+      if (!isAccepting()) throw new ValidationError({ message: '当前主动审查已结束，不能再暂存态势候选。' })
+      const draft = decodeFactCandidate(input)
+      const { summary: normalizedSummary } = normalizeCandidateDraft(draft, review, review.startedAt)
+      if (!review.proposeFact(draft)) {
+        throw new ValidationError({ message: `本轮已暂存 ${maxCandidatesPerRun} 条不同主题的候选，未暂存此条；可用已有 factKey 更新。` })
+      }
+      return { staged: true, normalizedSummary, note: '仅在发送主动消息时作为待用户确认候选附带，不会直接写入正式态势。' }
     },
   }
 }

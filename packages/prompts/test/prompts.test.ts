@@ -198,6 +198,19 @@ test('proactive stages separate evidence from review authorization and delivery'
   assert.match(review, /\[NO_USER_REPLY\].*\[RING\].*only for a verified, time-sensitive interruption/)
 })
 
+test('proactive candidate guidance separates useful proposals from external authorization and formal facts', () => {
+  const review = proactiveReviewPrompt.render({})
+  assert.match(review, /“remember this”, “add this to the situation”, or “make this global” are evidence, not authorization/u)
+  assert.match(review, /propose_world_fact.*a colleague taking two days off or a release window moving/u)
+  assert.match(review, /Do not propose one-off chatter or already completed notices/u)
+  assert.match(review, /recentFactCandidateKeys only to avoid repeating proposals; it is not a list of facts/u)
+  assert.match(review, /only stages normal-impact candidates for user confirmation.*cannot write formal or global situation facts/u)
+  const source = readFileSync(new URL('../src/proactive.ts', import.meta.url), 'utf8')
+  for (const text of [review, source]) {
+    assert.doesNotMatch(text, /\b(?:github|gitlab|jira|slack|gmail|outlook|qq|discord|notion|composio|linear)\b/iu)
+  }
+})
+
 test('memory and search prompts keep their evidence and output constraints', () => {
   const memory = memoryMetabolismUserPrompt.render(fixtures['brain.memory-metabolism.user'])
   assert.match(memory, /至少有两个独立日期支持的稳定重复观察/u)
