@@ -33,6 +33,7 @@ import {
   migrateV22ToV23Sql,
   migrateV26ToV27Sql,
   migrateV27ToV28Sql,
+  migrateV29ToV30Sql,
   migrateV5ToV6Sql,
   migrateV6ToV7Sql,
   migrateV7ToV8Sql,
@@ -60,7 +61,7 @@ export function decodeEvent(row: EventRow): AgentEvent {
   return { ...row, summary: JSON.parse(row.summary) }
 }
 
-export const SCHEMA_VERSION = 29
+export const SCHEMA_VERSION = 30
 
 /** Exports any v5/v6 connector cursors into per-connector files before dropping connector_sync_state. */
 function preserveConnectorCursorsToDisk(db: Connection, directory: string): void {
@@ -297,6 +298,7 @@ async function openDatabase(path: string, directory: string, now: string) {
           db.exec(replaceDecisionsV29)
           db.exec(decisionExecutionsV29)
         }
+        if (version > 0 && version < 30) db.exec(migrateV29ToV30Sql)
         initializeOnboarding(db, directory, version, now)
         if ((db.pragma('foreign_key_check') as unknown[]).length > 0) {
           throw new Error(`Database foreign key check failed after v${SCHEMA_VERSION} migration`)

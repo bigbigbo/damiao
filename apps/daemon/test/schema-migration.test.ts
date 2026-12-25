@@ -24,7 +24,9 @@ import {
   migrateV11ToV12Sql, migrateV12ToV13Sql, migrateV13ToV14Sql, migrateV14ToV15Sql, migrateV9ToV10Sql, rollbackV13ToV12Sql, rollbackV14ToV13Sql, rollbackV15ToV14Sql, rollbackV16ToV15Sql, rollbackV17ToV16Sql, migrateV15ToV16Sql,
 } from '../src/platform/schema.js'
 import { schemaV5Sql } from './fixtures/schema-v5.js'
-import { initialSchemaBeforeV29 as initialSchema, restoreV28Decisions, withoutExecutionLedger } from './fixtures/schema-v28.js'
+import {
+  initialSchemaBeforeV29 as initialSchema, restoreV28Decisions, withoutExecutionLedger, withoutWorldFactCandidates,
+} from './fixtures/schema-v28.js'
 
 const at = (minute: number) => `2026-11-20T08:${String(minute).padStart(2, '0')}:00.000Z`
 
@@ -313,7 +315,7 @@ test('a version 5 database migrates to the current schema, exporting connector c
   assert.equal((await reopened.api<Bootstrap>('/bootstrap', 200)).cursorSeq, 6)
 })
 
-test('v27 system-only history remains eligible after direct migration to v29 and reopening is idempotent', async (context) => {
+test('v27 system-only history remains eligible after direct migration and reopening is idempotent', async (context) => {
   const { root, start } = await fixture(context)
   const path = join(root, 'damiao.db')
   await (await start(root)).stop()
@@ -331,12 +333,12 @@ test('v27 system-only history remains eligible after direct migration to v29 and
   const app = await start(root)
   const state = await app.read((db) => db.prepare('SELECT * FROM onboarding_state').get())
   assert.equal((state as { status: string }).status, 'pending')
-  assert.equal(await app.read((db) => db.pragma('user_version', { simple: true })), 29)
+  assert.equal(await app.read((db) => db.pragma('user_version', { simple: true })), SCHEMA_VERSION)
   await app.stop()
   const directory = join(root, 'migration-backups')
   const backups = await readdir(directory)
   assert.equal(backups.length, 1)
-  assert.match(backups[0]!, /^damiao-v27-before-v29-.*\.db$/)
+  assert.match(backups[0]!, new RegExp(`^damiao-v27-before-v${SCHEMA_VERSION}-.*\\.db$`))
   const backup = new Database(join(directory, backups[0]!), { readonly: true })
   try { assert.equal(backup.pragma('user_version', { simple: true }), 27) } finally { backup.close() }
   const reopened = await start(root)
@@ -344,7 +346,7 @@ test('v27 system-only history remains eligible after direct migration to v29 and
   assert.deepEqual(await readdir(directory), backups)
 })
 
-test('v28 to v29 preserves every decision column and adds the checked ledger only once', async (t) => {
+test('upgrading from v28 preserves every decision column and adds the checked ledger only once', async (t) => {
   const { root, start } = await fixture(t)
   await (await start(root)).stop()
   const db = new Database(join(root, 'damiao.db'))
@@ -357,7 +359,7 @@ test('v28 to v29 preserves every decision column and adds the checked ledger onl
   db.close()
   const upgraded = await start(root)
   const schema = await upgraded.read((conn) => {
-    assert.equal(conn.pragma('user_version', { simple: true }), 29)
+    assert.equal(conn.pragma('user_version', { simple: true }), SCHEMA_VERSION)
     assert.deepEqual(conn.pragma('foreign_key_check'), [])
     assert.deepEqual(rows(conn, 'decisions', 'id'), before)
     assert.throws(() => conn.exec("UPDATE decisions SET answer_json = '['"), /CHECK constraint/)
@@ -370,7 +372,7 @@ test('v28 to v29 preserves every decision column and adds the checked ledger onl
   assert.equal((await readdir(join(root, 'migration-backups'))).length, 1)
 })
 
-test('invalid decision JSON rolls back v27 to v29 as one transaction', async (t) => {
+test('invalid decision JSON rolls back the upgrade from v27 as one transaction', async (t) => {
   const { root, start } = await fixture(t)
   await (await start(root)).stop()
   const path = join(root, 'damiao.db')
@@ -391,6 +393,72 @@ test('invalid decision JSON rolls back v27 to v29 as one transaction', async (t)
     assert.equal(after.pragma('user_version', { simple: true }), 27)
     assert.deepEqual(schemaOf(after), old)
     assert.deepEqual(rows(after, 'decisions', 'id'), data)
+  } finally { after.close() }
+})
+
+test('v29 upgrades add an empty candidate table matching a fresh v30 database and preserve historical rows', async (t) => {
+  const { root, start } = await fixture(t)
+  const fresh = await start(root)
+  const freshSchema = await fresh.read(schemaOf)
+  await fresh.stop()
+  const path = join(root, 'damiao.db')
+  const legacy = new Database(path)
+  const historical = (db: Connection) => ['world_facts', 'messages', 'decisions'].map((table) => rows(db, table, 'id'))
+  legacy.exec(withoutWorldFactCandidates + `
+    PRAGMA user_version = 29;
+    INSERT INTO events(type, entity_id, version, summary_json, created_at)
+      VALUES ('message.created', 'fixture-message', 1, '{}', '${at(1)}');
+    INSERT INTO messages(id, seq, role, content, refs_json, created_at)
+      VALUES ('fixture-message', last_insert_rowid(), 'assistant', '外部通知', '[]', '${at(1)}');
+    INSERT INTO decisions(id, kind, proposal_json, created_at)
+      VALUES ('fixture-decision', 'app_enable', '{}', '${at(2)}');
+    INSERT INTO world_facts(id, fact_key, summary, impact, expires_at, source_ref, status, observed_at, created_at, updated_at)
+      VALUES ('fixture-fact', 'notice', '已有安排', 'normal', '${at(9)}', 'desk:fact', 'active', '${at(3)}', '${at(3)}', '${at(3)}');
+  `)
+  const before = historical(legacy)
+  legacy.close()
+  const upgraded = await start(root)
+  await upgraded.read((db) => {
+    assert.equal(db.pragma('user_version', { simple: true }), 30)
+    assert.deepEqual(db.pragma('foreign_key_check'), [])
+    assert.deepEqual(schemaOf(db), freshSchema)
+    assert.deepEqual(historical(db), before)
+    assert.deepEqual(rows(db, 'world_fact_candidates', 'id'), [])
+  })
+  await upgraded.stop()
+  const reopened = await start(root)
+  assert.deepEqual(await reopened.read(schemaOf), freshSchema)
+  await reopened.stop()
+  const directory = join(root, 'migration-backups')
+  const backups = await readdir(directory)
+  assert.equal(backups.length, 1)
+  assert.match(backups[0]!, /^damiao-v29-before-v30-.*\.db$/)
+  const backup = new Database(join(directory, backups[0]!), { readonly: true })
+  try {
+    assert.equal(backup.pragma('user_version', { simple: true }), 29)
+    assert.deepEqual(historical(backup), before)
+    assert.equal(backup.prepare("SELECT name FROM sqlite_master WHERE name = 'world_fact_candidates'").get(), undefined)
+  } finally { backup.close() }
+})
+
+test('a foreign-key check failure rolls back the v30 table and version together', async (t) => {
+  const { root, start } = await fixture(t)
+  await (await start(root)).stop()
+  const path = join(root, 'damiao.db')
+  const legacy = new Database(path)
+  legacy.exec(withoutWorldFactCandidates + `
+    PRAGMA foreign_keys = OFF;
+    PRAGMA user_version = 29;
+    INSERT INTO messages (id, seq, role, content, refs_json, created_at)
+      VALUES ('broken-message', 9999, 'assistant', '外部通知', '[]', '${at(1)}');
+  `)
+  const before = schemaOf(legacy)
+  legacy.close()
+  await assert.rejects(start(root), /Database foreign key check failed after v30 migration/)
+  const after = new Database(path, { readonly: true })
+  try {
+    assert.equal(after.pragma('user_version', { simple: true }), 29)
+    assert.deepEqual(schemaOf(after), before)
   } finally { after.close() }
 })
 
@@ -1149,7 +1217,7 @@ test('v26 budget migration preserves raw usage and backfills the previous token 
   await (await start(root)).stop()
   const old = new Database(join(root, 'damiao.db'))
   try {
-    old.exec(withoutExecutionLedger + `
+    old.exec(withoutWorldFactCandidates + withoutExecutionLedger + `
       ALTER TABLE decision_runs DROP COLUMN effective_tokens;
       PRAGMA user_version = 26;
       INSERT INTO decision_runs (id,snapshot_key,day_key,engine,rubric,status,input_tokens,output_tokens,cost_micro_usd,started_at)

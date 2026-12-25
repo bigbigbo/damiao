@@ -525,6 +525,50 @@ export const decisionExecutionsV29 = `
   CREATE INDEX decision_execution_requests_decision ON decision_execution_requests(decision_id);
 `
 
+export const migrateV29ToV30Sql = `
+  CREATE TABLE IF NOT EXISTS world_fact_candidates (
+    id TEXT PRIMARY KEY,
+    run_id TEXT REFERENCES decision_runs(id) ON DELETE SET NULL,
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    fact_key TEXT NOT NULL CHECK (length(fact_key) BETWEEN 1 AND 80 AND length(CAST(fact_key AS BLOB)) = length(fact_key)
+      AND fact_key GLOB '[a-z0-9]*' AND fact_key NOT GLOB '*[^a-z0-9._:-]*'),
+    summary TEXT NOT NULL CHECK (length(trim(summary)) > 0),
+    impact TEXT NOT NULL DEFAULT 'normal' CHECK (impact = 'normal'),
+    scope_tags_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(scope_tags_json)),
+    deadline_at TEXT,
+    fact_expires_at TEXT NOT NULL,
+    candidate_expires_at TEXT NOT NULL,
+    source_ref TEXT NOT NULL CHECK (source_ref LIKE 'feed:%' OR source_ref LIKE 'review:%'),
+    source_label TEXT NOT NULL CHECK (length(trim(source_label)) > 0),
+    evidence_feed_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(evidence_feed_ids_json)),
+    observed_at TEXT NOT NULL,
+    existing_fact_id TEXT REFERENCES world_facts(id) ON DELETE SET NULL,
+    existing_summary TEXT,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'confirmed', 'dismissed', 'expired', 'superseded')),
+    promoted_fact_id TEXT REFERENCES world_facts(id) ON DELETE RESTRICT,
+    day_key TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT,
+    CHECK ((status = 'pending') = (resolved_at IS NULL)),
+    CHECK (status <> 'confirmed' OR promoted_fact_id IS NOT NULL)
+  );
+  CREATE INDEX IF NOT EXISTS world_fact_candidates_message
+    ON world_fact_candidates(message_id, created_at, id);
+  CREATE INDEX IF NOT EXISTS world_fact_candidates_pending
+    ON world_fact_candidates(status, candidate_expires_at, created_at);
+  CREATE INDEX IF NOT EXISTS world_fact_candidates_key_status
+    ON world_fact_candidates(fact_key, status, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS world_fact_candidates_day
+    ON world_fact_candidates(day_key, created_at);
+  CREATE INDEX IF NOT EXISTS world_fact_candidates_run
+    ON world_fact_candidates(run_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS world_fact_candidates_pending_key
+    ON world_fact_candidates(fact_key) WHERE status = 'pending';
+`
+
 export const initialSchema = `
   CREATE TABLE events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -579,6 +623,7 @@ export const initialSchema = `
   ${migrateV7ToV8Sql}
   ${migrateV8ToV9Sql}
   ${migrateV27ToV28Sql}
+  ${migrateV29ToV30Sql}
 `
 
 /** v5 -> v6: drops the delegation-era tables and columns, keeping conversation, decision, proactive and connector data. */

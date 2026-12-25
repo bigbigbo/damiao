@@ -13,7 +13,7 @@ import { BrainInference, BrainService, type InferenceRequest } from '../src/cont
 import { toValidPiSessionId } from '../src/contexts/brain/pi-session.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
 import { DaemonConfig } from '../src/platform/config.js'
-import { SqliteStore } from '../src/platform/sqlite-store.js'
+import { SCHEMA_VERSION, SqliteStore } from '../src/platform/sqlite-store.js'
 import { startTestDaemon } from './fixtures/start-daemon.js'
 
 const token = 'a'.repeat(64)
@@ -122,7 +122,7 @@ test('strict decline is monotone, broadcasts once per category and survives a re
     await restarted.run(source.id)
     assert.deepEqual(suggestions(await restarted.api<MessagePage>('/messages', 200)), [])
     assert.equal(await restarted.runtime.runPromise(SqliteStore.use((store) =>
-      store.read((db) => db.pragma('user_version', { simple: true })))), 29)
+      store.read((db) => db.pragma('user_version', { simple: true })))), SCHEMA_VERSION)
   })
 
 test('foreground tools enforce readiness, scope, target and a single slot; late opt-outs and stops never write a ref',
