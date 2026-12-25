@@ -312,23 +312,57 @@ span.focus-tone[data-tone="danger"] {
 }
 
 @layer components {
-  .damiao-field {
-    border-color: var(--damiao-border-field);
-    background-color: var(--damiao-surface-card);
+  .damiao-field,
+  .damiao-onboarding-field {
+    border: 1px solid var(--damiao-border-field);
+    border-radius: var(--radius-xl);
+    background-color: var(--damiao-field-bg, var(--damiao-surface-card));
     color: var(--damiao-text-primary);
+    transition: border-color 150ms ease, background-color 150ms ease;
   }
 
-  .dark .damiao-field {
-    background-color: var(--damiao-surface-recessed);
+  .dark {
+    --damiao-field-bg: var(--damiao-surface-recessed);
   }
 
-  .damiao-field::placeholder {
+  .damiao-field::placeholder,
+  .damiao-onboarding-field::placeholder {
     color: var(--damiao-text-muted);
   }
 
-  .damiao-field:focus-visible {
-    border-color: var(--damiao-focus-color);
-    outline: 1px solid var(--damiao-focus-color);
+  :is(.damiao-field, .damiao-onboarding-field):hover:not(:disabled, :focus-visible) {
+    border-color: color-mix(in srgb, var(--damiao-border-field), var(--damiao-focus-color) 35%);
+  }
+
+  :is(.damiao-field, .damiao-onboarding-field):focus-visible {
+    border-color: transparent;
+    outline: 2px solid var(--damiao-focus-color);
+    outline-offset: -1px;
+  }
+
+  :is(.damiao-field, .damiao-onboarding-field):disabled {
+    background-color: var(--damiao-surface-disabled);
+    opacity: 0.65;
+  }
+
+  .damiao-onboarding-field {
+    width: 100%;
+    min-width: 0;
+    min-height: 2rem;
+    padding: 0.25rem 0.625rem;
+  }
+
+  :where(.damiao-button > svg[width="24"][height="24"]) {
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .damiao-field,
+    .damiao-onboarding-field {
+      transition: none;
+    }
   }
 }
 

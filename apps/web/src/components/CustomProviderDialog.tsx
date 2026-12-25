@@ -9,6 +9,7 @@ import { probeCost, relayIdPreview, sharedCredentialFile, type EndpointDraft } f
 import { ModelActionFeedback } from './ModelActionFeedback.js'
 import { IcebreakerDisclosure } from './OnboardingCards.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 import { ModalDialog } from './ui/dialog.js'
 
 const APIs: readonly CustomProviderApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']
@@ -61,10 +62,9 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
   </label>
   const protocolSelection = <label className="block space-y-1">
     <span className="block">API 协议</span>
-    <select className="damiao-onboarding-field" value={draft.api}
-      disabled={Boolean(draft.baseModelRef)} onChange={(e) => change({ api: e.target.value as CustomProviderApi })}>
-      {APIs.map((api) => <option key={api} value={api}>{api}</option>)}
-    </select>
+    <Select value={draft.api} disabled={Boolean(draft.baseModelRef)}
+      onValueChange={(api) => change({ api })}
+      options={APIs.map((api) => ({ value: api, label: api }))} />
   </label>
 
   return <form className="space-y-3 text-xs" onSubmit={(event) => {
@@ -121,22 +121,22 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
         </label>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="space-y-1"><span className="block">能力基准提供方</span>
-            <select className="damiao-onboarding-field" value={referenceProvider} onChange={(e) => {
-              setReferenceProvider(e.target.value)
+            <Select value={referenceProvider} onValueChange={(id) => {
+              setReferenceProvider(id)
               change({ baseModelRef: null })
-            }}>
-              <option value="">不使用基准</option>
-              {runtime.providers.filter(({ modelCount }) => modelCount > 0).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
+            }} options={[
+              { value: '', label: '不使用基准' },
+              ...runtime.providers.filter(({ modelCount }) => modelCount > 0).map(({ id, name }) => ({ value: id, label: name })),
+            ]} />
           </label>
           {referenceProvider ? <label className="space-y-1"><span className="block">能力基准模型</span>
-            <select className="damiao-onboarding-field" value={draft.baseModelRef?.modelId ?? ''} onChange={(e) => {
-              const model = referenceModels.find(({ id }) => id === e.target.value)
+            <Select value={draft.baseModelRef?.modelId ?? ''} onValueChange={(next) => {
+              const model = referenceModels.find(({ id }) => id === next)
               change({ baseModelRef: model ? { provider: referenceProvider, modelId: model.id } : null })
-            }}>
-              <option value="">{reference.isPending ? '正在加载…' : '选择模型'}</option>
-              {referenceModels.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
+            }} options={[
+              { value: '', label: reference.isPending ? '正在加载…' : '选择模型' },
+              ...referenceModels.map(({ id, name }) => ({ value: id, label: name })),
+            ]} />
           </label> : null}
         </div>
         {reference.isError ? <p role="alert">{formatApiError(reference.error)}</p> : null}

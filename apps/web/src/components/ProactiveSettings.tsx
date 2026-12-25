@@ -4,6 +4,7 @@ import { useProactiveRuns, useProactiveState, useUpdateProactivePreferences } fr
 import type { ApiClient } from '../services/api.js'
 import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
 
 const engineLabels = {
@@ -20,7 +21,7 @@ const engineOptions = [
   { value: 'main', label: '主模型（跳过粗筛）' },
 ] as const satisfies readonly { value: ProactivePreferences['engine']; label: string }[]
 
-const fieldClass = 'damiao-field w-full rounded-md border px-2 py-1.5 text-sm'
+const fieldClass = 'damiao-field w-full px-2.5 py-1.5 text-sm'
 const limits = [
   { key: 'windowHours', label: '来源保留时间（小时）', min: 24, max: 72, step: 1 },
   { key: 'dailyUsdCap', label: '每日预算（美元）', min: 0, max: 100, step: 'any' },
@@ -68,18 +69,13 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-sm">
             <span>粗筛引擎</span>
-            <select
-              className={fieldClass}
+            <Select
+              size="md"
+              className="text-sm"
               value={engine ?? preferences.engine}
-              onChange={(event) => {
-                const next = event.target.value as ProactivePreferences['engine']
-                setEngine(next === preferences.engine ? undefined : next)
-              }}
-            >
-              {engineOptions.map(({ value, label }) => (
-                <option key={value} value={value}>{label}</option>
-              ))}
-            </select>
+              options={engineOptions}
+              onValueChange={(next) => setEngine(next === preferences.engine ? undefined : next)}
+            />
           </label>
           {limits.map(({ key, label, min, max, step }) => (
             <label key={key} className="space-y-1 text-sm">

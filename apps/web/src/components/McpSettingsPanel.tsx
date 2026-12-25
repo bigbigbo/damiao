@@ -5,9 +5,15 @@ import { useCapabilities, useUpdateCapabilities } from '../queries/hooks.js'
 import type { ApiClient } from '../services/api.js'
 import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
 
-const field = 'damiao-field w-full rounded-md border px-2.5 py-1.5 text-xs'
+const field = 'damiao-field w-full px-2.5 py-1.5 text-xs'
+const transportOptions = [
+  { value: 'stdio', label: 'stdio' },
+  { value: 'streamable-http', label: 'Remote HTTP / SSE（自动协商）' },
+] as const
+const exposureOptions = (['deferred', 'direct', 'hidden'] as const).map((value) => ({ value, label: value }))
 type SaveCapability = (input: UpdateCapabilities) => Promise<void>
 
 function McpDetails({ server }: { server: McpSummary }) {
@@ -100,9 +106,7 @@ function McpEditor({ server, pending, save, close }: { server?: McpSummary; pend
   return <form className="space-y-2 rounded-md border border-[var(--damiao-border-default)] p-3" onSubmit={(event) => void submit(event)}>
     {!server ? <>
       <label className="block">服务名称<input className={field} name="name" required /></label>
-      <label className="block">传输类型<select className={field} value={transport} onChange={(event) => setTransport(event.target.value === 'stdio' ? 'stdio' : 'streamable-http')}>
-        <option value="stdio">stdio</option><option value="streamable-http">Remote HTTP / SSE（自动协商）</option>
-      </select></label>
+      <label className="block">传输类型<Select value={transport} onValueChange={setTransport} options={transportOptions} /></label>
     </> : <p className="text-[var(--damiao-text-secondary)]">编辑 {server.name}。留空保留原值，新增内容会替换该字段。</p>}
     {transport === 'stdio' ? <>
       <label className="block">启动命令<input className={field} name="command" required={!server} /></label>
@@ -162,10 +166,8 @@ export function McpSettingsPanel({ api, assistantName = defaultAssistantName }: 
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex items-center gap-1.5"><input type="checkbox" checked={server.enabled} disabled={pending}
                   aria-label={`启用 ${server.name}`} onChange={(event) => mutation.mutate({ action: 'edit', name: server.name, enabled: event.target.checked })} />启用</label>
-                <select className="damiao-field rounded border p-1" aria-label={`${server.name} 的工具可见性`} value={server.exposure} disabled={pending}
-                  onChange={(event) => mutation.mutate({ action: 'edit', name: server.name, exposure: event.target.value as McpSummary['exposure'] })}>
-                  <option value="deferred">deferred</option><option value="direct">direct</option><option value="hidden">hidden</option>
-                </select>
+                <Select className="w-auto" aria-label={`${server.name} 的工具可见性`} value={server.exposure} disabled={pending}
+                  options={exposureOptions} onValueChange={(exposure) => mutation.mutate({ action: 'edit', name: server.name, exposure })} />
                 <Button size="xs" variant="outline" disabled={pending} onClick={() => { mutation.reset(); setEditor(server) }}>编辑</Button>
                 <Button size="xs" variant="ghost" disabled={pending} aria-label={`删除 ${server.name}`} onClick={() => setRemoveName(server.name)}><Trash2 className="size-3.5" /></Button>
               </div>

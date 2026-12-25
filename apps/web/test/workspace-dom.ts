@@ -1,4 +1,31 @@
+import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
+import { act } from 'react'
+
+export async function openSelect(trigger: HTMLElement) {
+  const { ownerDocument } = trigger
+  await act(() => {
+    trigger.focus()
+    trigger.dispatchEvent(new ownerDocument.defaultView!.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+  const list = ownerDocument.getElementById(trigger.getAttribute('aria-controls')!)
+  assert.equal(list?.getAttribute('role'), 'listbox')
+  return list!
+}
+
+export async function chooseSelectOption(trigger: HTMLElement, label: string) {
+  const list = trigger.getAttribute('aria-expanded') === 'true'
+    ? trigger.ownerDocument.getElementById(trigger.getAttribute('aria-controls')!)!
+    : await openSelect(trigger)
+  const option = [...list.querySelectorAll<HTMLElement>('[role=option]')].find((item) => item.textContent === label)
+  assert.ok(option, `Missing option: ${label}`)
+  await act(() => {
+    option.dispatchEvent(new trigger.ownerDocument.defaultView!.PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }))
+    option.click()
+  })
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+}
 
 export function mountDom(url = 'https://workspace.test') {
   const dom = new JSDOM('<div id="root"></div>', {

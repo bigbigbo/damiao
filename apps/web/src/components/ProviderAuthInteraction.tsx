@@ -6,6 +6,7 @@ import {
 } from '../services/onboardingBrowser.js'
 import { deviceSecondsLeft, initialDeviceFeedback, isActiveSession, promptValueError, updateDeviceFeedback, validPromptValue } from '../tea/providerAuth.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 
 function AuthorizationLink({ url, copyCode }: { readonly url: string; readonly copyCode?: string }) {
   const [state, dispatch] = useReducer(updateDeviceFeedback, initialDeviceFeedback)
@@ -59,10 +60,11 @@ function AuthPrompt({ prompt, busy, onRespond }: {
   }}>
     <label className="block space-y-1">
       <span className="block">{prompt.message}</span>
-      {prompt.type === 'select' ? <select className="damiao-onboarding-field" value={value} onChange={(event) => setValue(event.target.value)}>
-        <option value="">请选择</option>
-        {prompt.options.map((option) => <option key={option.id} value={option.id}>{option.label}{option.description ? ` · ${option.description}` : ''}</option>)}
-      </select> : <input
+      {prompt.type === 'select' ? <Select value={value} onValueChange={setValue}
+        aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
+        options={[{ value: '', label: '请选择' }, ...prompt.options.map(({ id, label, description }) => ({
+          value: id, label: description ? `${label} · ${description}` : label,
+        }))]} /> : <input
         className="damiao-onboarding-field" type={prompt.type === 'secret' ? 'password' : 'text'}
         aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined}
         autoComplete="off" spellCheck={false} value={value} maxLength={4096} placeholder={prompt.placeholder}

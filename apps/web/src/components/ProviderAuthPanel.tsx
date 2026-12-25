@@ -12,6 +12,7 @@ import { ProviderAuthInteraction } from './ProviderAuthInteraction.js'
 import { ProviderModelPicker } from './ProviderModelPicker.js'
 import { CredentialBadges } from './ProviderSourceBadges.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 
 const featured = [
   { id: 'anthropic', name: 'Claude', icon: Cloud },
@@ -79,9 +80,8 @@ function LocalCandidate({ candidate, onConnect }: {
     </div>
     {model ? <div className="flex min-w-0 flex-wrap items-end gap-2">
       <label className="min-w-0 flex-1"><span className="sr-only">{candidate.baseUrl} 的模型</span>
-        <select className="damiao-onboarding-field" value={model.id} onChange={(event) => setSelected(event.target.value)}>
-          {candidate.models.map(({ id }) => <option key={id} value={id}>{id}</option>)}
-        </select>
+        <Select value={model.id} onValueChange={setSelected}
+          options={candidate.models.map(({ id }) => ({ value: id, label: id }))} />
       </label>
       <Button onClick={() => onConnect(localDraft(candidate, model.id))}>使用本机模型</Button>
     </div> : <p>未发现可选模型，请先在本机服务中加载模型。</p>}
@@ -189,17 +189,15 @@ export function ProviderAuthPanel({ runtime, wakeup = false, addMode = false, ef
       <div className="flex flex-wrap items-end gap-2">
         <label className="min-w-32 flex-1">
           <span className="sr-only">搜索提供方</span>
-          <span className="relative block">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5" size={14} strokeWidth={1.5} />
-            <input type="search" className="damiao-onboarding-field pl-8!" value={state.search}
+          <span className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 size-3.5 text-[var(--damiao-text-muted)]" strokeWidth={1.5} aria-hidden="true" />
+            <input type="search" className="damiao-onboarding-field pl-8" value={state.search}
               placeholder="搜索内置提供方或自定义端点" onChange={(event) => dispatch({ type: 'search', value: event.target.value })} />
           </span>
         </label>
         <label><span className="sr-only">筛选提供方</span>
-          <select className="damiao-onboarding-field" value={state.filter}
-            onChange={(event) => dispatch({ type: 'filter', value: event.target.value as ProviderAuthState['filter'] })}>
-            {filters.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-          </select>
+          <Select value={state.filter} options={filters}
+            onValueChange={(value) => dispatch({ type: 'filter', value })} />
         </label>
         <Button disabled={state.busy} onClick={panel.refresh}><RefreshCw size={14} strokeWidth={1.5} />刷新</Button>
       </div>

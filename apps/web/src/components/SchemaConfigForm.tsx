@@ -3,8 +3,9 @@ import { Eye, EyeOff } from 'lucide-react'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { formatApiError } from '../services/errors.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 
-const fieldClass = 'damiao-field w-full rounded-md border px-2.5 py-1.5 text-xs'
+const fieldClass = 'damiao-field w-full px-2.5 py-1.5 text-xs'
 const redacted = '********'
 type Draft = Record<string, string | boolean | null>
 
@@ -101,9 +102,9 @@ export function SchemaConfigForm({ fields, config, hasSecrets = {}, pending = fa
         return <div key={field.key} className="space-y-1">
           <label htmlFor={id} className="block font-medium text-[var(--damiao-text-secondary)]">{field.label}{field.required ? '（必填）' : ''}</label>
           {field.type === 'boolean' ? <input {...props} type="checkbox" checked={value === true} onChange={(event) => change(field.key, event.target.checked)} />
-            : field.type === 'select' ? <select {...props} className={fieldClass} value={String(value ?? '')} onChange={(event) => change(field.key, event.target.value)}>
-              <option value="">请选择</option>{field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
+            : field.type === 'select' ? <Select {...props} disabled={pending}
+              value={String(value ?? '')} onValueChange={(next) => change(field.key, next)}
+              options={[{ value: '', label: '请选择' }, ...(field.options ?? [])]} />
             : field.type === 'string_list' ? (
               <textarea
                 {...props}

@@ -8,7 +8,7 @@ import { queryKeys } from '../src/queries/keys.js'
 import { applySseEvent } from '../src/queries/sync.js'
 import { createApiClient } from '../src/services/api.js'
 import { createConversationNotifications } from '../src/services/conversationNotifications.js'
-import { mountDom } from './workspace-dom.js'
+import { chooseSelectOption, mountDom } from './workspace-dom.js'
 import { capabilities, cliProbes, composio, connector, makeComposioAccount, makeComposioConnection, plugins, pushSensor, sensor, stamp } from './connectors-sensors-fixtures.js'
 
 function backend() {
@@ -233,10 +233,10 @@ async function harness(context: test.TestContext) {
     assert.ok(found, `button: ${text}`)
     return found
   }
-  const type = async (element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) => {
+  const type = async (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
     await act(() => {
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!.call(element, value)
-      element.dispatchEvent(new dom.window.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+      element.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
   }
   const render = async (component: any, props: any) => { await act(() => root.render(createElement(QueryClientProvider, { client }, createElement(component, props)))); await settle() }
@@ -263,7 +263,8 @@ test('SchemaConfigForm handles all six types and omits unchanged secrets, replac
   assert.ok(!h.window.document.querySelector('[aria-label="显示密钥"]'))
   await h.type(h.find('[name=title]'), 'new')
   await h.type(h.find('[name=number]'), '2.5')
-  await h.type(h.find('[name=choice]'), 'b')
+  await chooseSelectOption(h.find(`button[id="${h.find<HTMLLabelElement>('label[for$="-choice"]').htmlFor}"]`), '选项 B')
+  assert.equal(new h.window.FormData(h.find('form')).get('choice'), 'b')
   await h.type(h.find('[name=list]'), '/example/Notes, 2026\n关键词，测试\n/example/Notes, 2026')
   await h.click(h.find('[name=enabled]'))
   await h.click(h.button('保存配置'))
@@ -430,7 +431,7 @@ test('MCP supports add stdio and remote HTTP/SSE, edit, clear, import, exposure,
   assert.equal(h.client.getQueryState(queryKeys.v2Sensors)?.isInvalidated, true)
   await h.click(h.button('新增 MCP'))
   await h.type(h.find('[name=name]'), 'remote-new')
-  await h.type(h.find('form select'), 'streamable-http')
+  await chooseSelectOption(h.find('form [role=combobox]'), 'Remote HTTP / SSE（自动协商）')
   await h.type(h.find('[name=url]'), 'https://remote.test/sse')
   await h.click(h.button('保存服务'))
   assert.deepEqual(b.calls.filter((call) => call.body?.action === 'add').at(-1)!.body.definition, { type: 'http', url: 'https://remote.test/sse' })
@@ -443,7 +444,8 @@ test('MCP supports add stdio and remote HTTP/SSE, edit, clear, import, exposure,
   await h.click(h.button('保存服务'))
   assert.deepEqual(b.calls.filter((call) => call.body?.action === 'edit').at(-1)!.body, { action: 'edit', name: 'fixture-mcp', url: 'https://new.test/mcp', headers: {} })
   await h.click(h.find('[aria-label="启用 fixture-mcp"]'))
-  await h.type(h.find('[aria-label="fixture-mcp 的工具可见性"]'), 'hidden')
+  await chooseSelectOption(h.find('[aria-label="fixture-mcp 的工具可见性"]'), 'hidden')
+  await h.settle()
   assert.equal(b.calls.filter((call) => call.body?.action === 'edit').at(-1)!.body.exposure, 'hidden')
   await h.click(h.button('导入到 Damiao'))
   assert.ok(b.calls.some((call) => call.body?.action === 'import' && call.body.source === '/pi/mcp.json'))
@@ -780,15 +782,15 @@ test('proactive settings save only edited preferences and normalize excluded sou
   const input = (label: RegExp) => {
     const element = [...h.window.document.querySelectorAll('label')].find((item) => label.test(item.textContent ?? ''))
     assert.ok(element, String(label))
-    return h.find<HTMLInputElement | HTMLSelectElement>('input,select', element)
+    return h.find<HTMLInputElement>('input', element)
   }
-  const muted = input(/全局静音/) as HTMLInputElement
-  const engine = input(/粗筛引擎/) as HTMLSelectElement
+  const muted = input(/全局静音/)
+  const engine = h.find('[role=combobox]')
   assert.equal(muted.checked, false)
-  assert.equal(engine.value, 'auto')
+  assert.match(engine.textContent!, /自动/)
   assert.equal(h.button('保存主动偏好').disabled, true)
   await h.click(muted)
-  await h.type(engine, 'gemini')
+  await chooseSelectOption(engine, 'Gemini Decision')
   await h.type(input(/排除来源/), 'source-a, source-b，source-a, ')
   await h.click(h.button('保存主动偏好'))
   await h.settle()
@@ -796,7 +798,7 @@ test('proactive settings save only edited preferences and normalize excluded sou
     { path: '/v1/proactive/preferences', method: 'PUT', body: { muted: true, engine: 'gemini', excludedSources: ['source-a', 'source-b'] } },
   ])
   assert.equal(muted.checked, true)
-  assert.equal(engine.value, 'gemini')
+  assert.equal(engine.textContent, 'Gemini Decision')
   assert.equal(input(/排除来源/).value, 'source-a, source-b')
   assert.equal(h.button('保存主动偏好').disabled, true)
 })

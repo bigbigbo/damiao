@@ -11,6 +11,7 @@ import { ModelActionFeedback } from './ModelActionFeedback.js'
 import { ProviderAuthPanel } from './ProviderAuthPanel.js'
 import { Button } from './ui/button.js'
 import { ModalDialog } from './ui/dialog.js'
+import { Select } from './ui/select.js'
 
 export function BrainModelQuickChip({ model, models, runtime, onSettings, onAdd }: {
   readonly model: EffectiveBrainModel | null
@@ -33,14 +34,14 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings, onAdd 
       <span className="truncate">{label}</span><ChevronDown size={12} strokeWidth={1.5} className="shrink-0" />
     </Popover.Trigger>
     <Popover.Portal>
-      <Popover.Positioner side="top" align="start" sideOffset={8} className="z-30">
+      <Popover.Positioner side="top" align="end" sideOffset={8} className="z-30">
         <Popover.Popup className="w-[min(340px,calc(100vw-2rem))] space-y-2 rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-bg-panel)] p-3 text-xs shadow-[var(--damiao-shadow-modal)]">
           <Popover.Title className="text-sm font-semibold">当前大脑</Popover.Title>
           {options.length ? <label className="block space-y-1">
             <span className="block">快速切换模型</span>
-            <select className="damiao-onboarding-field" value={targetKey(target)} disabled={select.isPending}
-              onChange={(event) => {
-                const option = options.find(({ provider, id }) => targetKey({ provider, modelId: id }) === event.target.value)
+            <Select value={targetKey(target)} disabled={select.isPending}
+              onValueChange={(key) => {
+                const option = options.find(({ provider, id }) => targetKey({ provider, modelId: id }) === key)
                 if (option) {
                   const choice = { provider: option.provider, modelId: option.id }
                   void action.run({ test: false, target: choice, save: async () => {
@@ -48,14 +49,15 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings, onAdd 
                     return choice
                   } })
                 }
-              }}>
-              {!options.some(({ provider, id }) => provider === target?.provider && id === target.modelId)
-                ? <option value={targetKey(target)} disabled>{label}</option> : null}
-              {options.map(({ provider, id, name }) => {
-                const key = targetKey({ provider, modelId: id })
-                return <option key={key} value={key}>{name} · {provider}</option>
-              })}
-            </select>
+              }}
+              options={[
+                ...(!options.some(({ provider, id }) => provider === target?.provider && id === target.modelId)
+                  ? [{ value: targetKey(target), label, disabled: true }] : []),
+                ...options.map(({ provider, id, name }) => ({
+                  value: targetKey({ provider, modelId: id }), label: `${name} · ${provider}`,
+                })),
+              ]}
+            />
           </label> : <p className="text-[var(--damiao-text-muted)]">尚无可切换的模型。请先连接提供方。</p>}
           {target ? <p className="text-[var(--damiao-text-muted)]">{probeCost}</p> : null}
           <ModelActionFeedback state={action.state} />

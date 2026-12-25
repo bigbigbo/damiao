@@ -261,13 +261,13 @@ export function Composer({
                 </Button>
               </>
             ) : null}
-            {modelChip}
             <span className="hidden pl-1 text-[11px] text-[var(--damiao-text-muted)] sm:inline">
               {isRunning ? 'Enter 发送并排队 / Shift+Enter 换行' : 'Enter 发送 / Shift+Enter 换行'}
             </span>
           </div>
 
-          <div className="flex items-center">
+          <div className="ml-auto flex min-w-0 items-center gap-1.5">
+            {modelChip}
             {showStopButton ? (
               <Button
                 variant="default"

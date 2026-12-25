@@ -35,7 +35,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-lg font-medium transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100',
+        'damiao-button inline-flex shrink-0 items-center justify-center rounded-lg font-medium transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--damiao-focus-color)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--damiao-bg-panel)]',
         'disabled:pointer-events-none disabled:opacity-45 cursor-pointer',
         variantClasses[variant],

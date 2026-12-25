@@ -51,6 +51,7 @@ import { MarkdownContent } from './MarkdownContent.js'
 import { GlassTabs, type GlassTabOption } from './liquid-glass/glass-tabs.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 import { cn } from './ui/cn.js'
 
 const scopeLabels: readonly { value: AssetScope; label: string }[] = [
@@ -494,7 +495,7 @@ export function LibraryView({
                 value={searchInput}
                 onChange={(event) => dispatch({ type: 'searchEdited', value: event.target.value })}
                 placeholder="按标题或正文搜索产出与资料…"
-                className="damiao-field h-9 w-full min-w-0 rounded-xl border pl-8 pr-2.5 text-[13px]"
+                className="damiao-field h-9 w-full min-w-0 pl-8 pr-2.5 text-[13px]"
               />
             </label>
             <input
@@ -541,20 +542,14 @@ export function LibraryView({
               surface="frosted"
               className="damiao-glass-scopes"
             />
-            <label className="flex items-center gap-1.5 text-[11px] text-[var(--damiao-text-muted)]">
-              <span className="sr-only">按类型筛选</span>
-              <select
-                data-testid="library-kind-filter"
-                aria-label="按类型筛选"
-                value={kind}
-                onChange={(event) => dispatch({ type: 'kindSelected', kind: event.target.value as AssetKind | 'all' })}
-                className="damiao-field h-8 rounded-lg border px-2 text-[12px]"
-              >
-                {kindOptions.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </label>
+            <Select
+              data-testid="library-kind-filter"
+              aria-label="按类型筛选"
+              className="w-auto"
+              value={kind}
+              options={kindOptions}
+              onValueChange={(next) => dispatch({ type: 'kindSelected', kind: next })}
+            />
           </div>
         </div>
       </div>

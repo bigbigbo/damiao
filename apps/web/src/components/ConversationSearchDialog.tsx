@@ -115,8 +115,8 @@ function SearchContent({ api, currentThreadId, onSelect, inputRef }: SearchProps
 
   return (
     <div className="space-y-3 px-3 py-3 sm:px-5">
-      <div className="damiao-field flex items-center gap-2 rounded-lg border px-3">
-        <Search className="size-4 shrink-0 text-[var(--damiao-text-muted)]" aria-hidden="true" />
+      <div className="relative flex items-center">
+        <Search className="pointer-events-none absolute left-3 size-4 text-[var(--damiao-text-muted)]" strokeWidth={1.5} aria-hidden="true" />
         <input
           ref={inputRef}
           type="text"
@@ -131,7 +131,7 @@ function SearchContent({ api, currentThreadId, onSelect, inputRef }: SearchProps
           value={raw}
           onChange={(event) => setRaw(event.target.value)}
           onKeyDown={onInputKeyDown}
-          className="min-w-0 flex-1 py-2 text-sm outline-none"
+          className="damiao-field min-w-0 flex-1 py-2 pr-3 pl-9 text-sm"
         />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -145,7 +145,7 @@ function SearchContent({ api, currentThreadId, onSelect, inputRef }: SearchProps
         <Button size="xs" variant="outline" disabled={!term || loadingAI}
           title="使用已配置的 AI 模型分析关键词和召回的历史片段"
           onClick={() => void findWithAI()}>
-          <Sparkles aria-hidden="true" />
+          <Sparkles className="size-3.5 shrink-0" strokeWidth={1.6} aria-hidden="true" />
           {loadingAI ? 'AI 查找中…' : 'AI 帮找'}
         </Button>
       </div>

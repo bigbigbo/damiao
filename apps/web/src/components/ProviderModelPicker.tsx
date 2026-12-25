@@ -8,6 +8,7 @@ import { probeCost, providerCanSelect } from '../tea/providerAuth.js'
 import { CredentialBadges } from './ProviderSourceBadges.js'
 import { ModelActionFeedback } from './ModelActionFeedback.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 
 import { useIcebreakerCandidate, useWakeAfterConnection, type WakeAfterConnection } from '../queries/onboarding.js'
 import { IcebreakerDisclosure } from './OnboardingCards.js'
@@ -56,17 +57,15 @@ export function ProviderModelPicker({ runtime, preferred, initialModel, wakeup, 
     <fieldset disabled={action.busy} className="grid min-w-0 gap-2 sm:grid-cols-2">
       {!preferred ? <label className="space-y-1">
         <span className="block">已发现凭据的提供方</span>
-        <select className="damiao-onboarding-field" value={provider.id}
-          onChange={(event) => setSelection({ provider: event.target.value, modelId: '' })}>
-          {ready.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
+        <Select value={provider.id} disabled={action.busy}
+          onValueChange={(id) => setSelection({ provider: id, modelId: '' })}
+          options={ready.map(({ id, name }) => ({ value: id, label: name }))} />
       </label> : null}
       <label className="space-y-1"><span className="block">选择生效模型</span>
-        <select className="damiao-onboarding-field" disabled={!modelList.length} value={selected?.id ?? ''}
-          onChange={(event) => setSelection({ provider: provider.id, modelId: event.target.value })}>
-          {!modelList.length ? <option value="">{models.isPending ? '正在读取模型…' : '没有可选模型'}</option> : null}
-          {modelList.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
+        <Select disabled={action.busy || !modelList.length} value={selected?.id ?? null}
+          placeholder={models.isPending ? '正在读取模型…' : '没有可选模型'}
+          onValueChange={(modelId) => setSelection({ provider: provider.id, modelId })}
+          options={modelList.map(({ id, name }) => ({ value: id, label: name }))} />
       </label>
     </fieldset>
     {models.isError ? <p role="alert">{formatApiError(models.error)}</p> : null}

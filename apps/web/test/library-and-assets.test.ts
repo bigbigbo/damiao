@@ -22,7 +22,7 @@ import { mapAssetsToReplies } from '../src/services/assets.js'
 import { createApiClient } from '../src/services/api.js'
 import { HttpError } from '../src/services/errors.js'
 import { createWorkspaceRouter } from '../src/router.js'
-import { mountDom } from './workspace-dom.js'
+import { chooseSelectOption, mountDom } from './workspace-dom.js'
 
 const decodeAsset = Schema.decodeUnknownSync(AssetRecord)
 const tokenKey = 'damiao.host-token'
@@ -495,18 +495,12 @@ test('search, scope tabs and the kind filter drive the list query', async (conte
   await click('[data-testid="library-scope-all"]')
   await until(() => query(`[data-testid="library-card-${shotId}"]`))
 
-  const kindFilter = query<HTMLSelectElement>('[data-testid="library-kind-filter"]')!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!.call(kindFilter, 'image')
-    kindFilter.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  const kindFilter = query('[data-testid="library-kind-filter"]')!
+  await chooseSelectOption(kindFilter, '图片')
   await until(() => query(`[data-testid="library-card-${shotId}"]`) && !query(`[data-testid="library-card-${auditId}"]`))
   assert.ok(server.listRequests.some((search) => search.includes('kind=image')))
 
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!.call(kindFilter, 'all')
-    kindFilter.dispatchEvent(new window.Event('change', { bubbles: true }))
-  })
+  await chooseSelectOption(kindFilter, '全部类型')
   const search = query<HTMLInputElement>('[data-testid="library-search-input"]')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(search, '搬家')

@@ -21,7 +21,7 @@ import { createConversationNotifications } from '../src/services/conversationNot
 import { deriveDamiaoScene } from '../src/services/damiaoScene.js'
 import { emptyOnboarding } from '../src/tea/onboarding.js'
 import { fixtureTime, sessionId, authSnapshot, brain, catalog, credential, models, provider, unconfigured } from './onboarding-fixtures.js'
-import { mountDom } from './workspace-dom.js'
+import { chooseSelectOption, mountDom, openSelect } from './workspace-dom.js'
 import { DecisionCard } from '../src/components/DecisionCard.js'
 
 const sessionsPath = '/v1/system/provider-auth/sessions'
@@ -96,14 +96,9 @@ async function mount(t: TestContext) {
     }
     assertion()
   }
-  function input(element: HTMLInputElement | HTMLSelectElement, value: string) {
-    if (element instanceof window.HTMLSelectElement) {
-      element.value = value
-      element.dispatchEvent(new window.Event('change', { bubbles: true }))
-    } else {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(element, value)
-      element.dispatchEvent(new window.Event('input', { bubbles: true }))
-    }
+  function input(element: HTMLInputElement, value: string) {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(element, value)
+    element.dispatchEvent(new window.Event('input', { bubbles: true }))
   }
   return { window, client, get, button, until, input,
     render: (element: ReactNode) => act(() => root.render(createElement(QueryClientProvider, { client }, element))),
@@ -617,11 +612,13 @@ test('wakeup with discovered credentials selects a model and reports the real te
   }
   await ui.render(createElement(Stage))
   await ui.until(() => assert.equal(ui.get('[data-testid=wakeup-stage-card]').dataset.mode, 'choose_model'))
-  const selector = () => [...ui.get('[data-testid=provider-model-picker]').querySelectorAll('select')].at(-1)!
-  await ui.until(() => assert.equal(selector().options.length, 2))
+  const selector = () => [...ui.get('[data-testid=provider-model-picker]').querySelectorAll<HTMLButtonElement>('[role=combobox]')].at(-1)!
+  await ui.until(() => assert.equal(selector().disabled, false))
+  const modelList = await openSelect(selector())
+  assert.equal(modelList.querySelectorAll('[role=option]').length, 2)
   assert.match(ui.text(), /环境变量.*仅保存模型.*保存并测试连通性/)
   assert.deepEqual(writes, [])
-  await act(() => ui.input(selector(), 'fixture-two'))
+  await chooseSelectOption(selector(), 'fixture-two')
   await act(() => ui.button('保存并测试连通性').click())
   await ui.until(() => assert.match(ui.text(), /连通性测试失败 · rate_limited：测试配额不足 · 17 ms/))
   assert.deepEqual(writes, [brainPath, `${brainPath}/test`].map((path) => ({ path, body: { provider: 'openai', modelId: 'fixture-two' } })))
@@ -777,8 +774,8 @@ test('model settings has no manual fallback, protects read-only entries, and con
   }
   await ui.render(createElement(Settings))
   await ui.until(() => assert.match(ui.text(), /fixture-readonly/))
-  assert.equal(ui.get('[data-testid=brain-provider-select]').tagName, 'SELECT')
-  assert.equal(ui.get('[data-testid=brain-model-select]').tagName, 'SELECT')
+  assert.equal(ui.get('[data-testid=brain-provider-select]').getAttribute('role'), 'combobox')
+  assert.equal(ui.get('[data-testid=brain-model-select]').getAttribute('role'), 'combobox')
   assert.equal(ui.get<HTMLButtonElement>('[data-testid=save-brain-model-button]').disabled, true)
   const readonlyRow = [...ui.window.document.querySelectorAll('li')].find((el) => el.textContent?.includes('fixture-readonly'))!
   assert.match(readonlyRow.textContent!, /只读配置/)
@@ -1042,7 +1039,7 @@ test('quick chip releases in-flight tests on target changes, quick switches, and
   await ui.render(createElement(Quick))
   await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
   await act(() => ui.get('.damiao-model-chip').click())
-  await ui.until(() => assert.equal(ui.get<HTMLSelectElement>('select').options.length, 2))
+  assert.equal(ui.get('[role=combobox]').textContent, 'fixture-one · openai')
   await act(() => ui.button('测试连通性').click())
   assert.equal(probes[0]?.modelId, 'fixture-one')
   assert.equal(probes[0]?.signal.aborted, false)
@@ -1073,10 +1070,11 @@ test('quick chip releases in-flight tests on target changes, quick switches, and
   await act(() => ui.get('.damiao-model-chip').click())
   await act(() => ui.button('测试连通性').click())
   assert.equal(probes[2]?.signal.aborted, false)
-  const choices = ui.get<HTMLSelectElement>('select')
+  const choices = ui.get<HTMLButtonElement>('[role=combobox]')
   assert.equal(choices.disabled, false)
-  await act(() => ui.input(choices, choices.options[0]!.value))
+  await chooseSelectOption(choices, 'fixture-one · openai')
   await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
+  assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'true')
   assert.equal(probes[2]?.signal.aborted, true)
   probes[2]!.response.resolve(result('fixture-two', 10))
   await act(() => ui.button('测试连通性').click())

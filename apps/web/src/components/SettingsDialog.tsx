@@ -60,6 +60,7 @@ import { CredentialBadges } from './ProviderSourceBadges.js'
 export { ConnectorsSettingsPanel } from './ConnectorsSettingsPanel.js'
 import { Badge } from './ui/badge.js'
 import { Button } from './ui/button.js'
+import { Select } from './ui/select.js'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card.js'
 import { ModalDialog } from './ui/dialog.js'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.js'
@@ -232,43 +233,38 @@ export function ModelSettingsPanel({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">模型提供方 (Provider)</span>
-                <select
+                <Select
                   aria-label="模型提供方"
                   data-testid="brain-provider-select"
-                  value={selectedProvider}
-                  onChange={(event) => dispatch({ type: 'providerSelected', provider: event.target.value, groups: groupedModels })}
+                  value={selectedProvider || null}
+                  onValueChange={(provider) => dispatch({ type: 'providerSelected', provider, groups: groupedModels })}
                   disabled={!hasToken || updateBrainModelMutation.isPending || !providerOptions.length}
-                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
-                >
-                  {!providerOptions.length ? <option value="">没有可用提供方</option> : null}
-                  {providerOptions.map((provider) => (
-                    <option key={provider} value={provider}>
-                      {provider}
-                    </option>
-                  ))}
-                </select>
+                  size="md"
+                  className="font-mono"
+                  placeholder="没有可用提供方"
+                  options={providerOptions.map((provider) => ({ value: provider, label: provider }))}
+                />
             </label>
 
             <label className="space-y-1">
               <span className="text-[11px] font-medium text-[var(--damiao-text-secondary)]">秘书模型 (Model)</span>
-                <select
+                <Select
                   aria-label="秘书模型"
                   data-testid="brain-model-select"
-                  value={selectedModelId}
-                  onChange={(event) => dispatch({ type: 'modelChanged', id: event.target.value, selected: true })}
+                  value={modelsForSelectedProvider.length ? selectedModelId || null : null}
+                  onValueChange={(id) => dispatch({ type: 'modelChanged', id, selected: true })}
                   disabled={!hasToken || updateBrainModelMutation.isPending || !modelsForSelectedProvider.length}
-                  className="damiao-field h-9 w-full rounded-md border px-2.5 font-mono text-xs"
-                >
-                  {!modelsForSelectedProvider.length ? <option value={selectedModelId}>没有可选模型</option> : null}
-                  {modelsForSelectedProvider.length && selectedModelId && !activeDiscoveredModel ? (
-                    <option value={selectedModelId} disabled>{selectedModelId}（不可用）</option>
-                  ) : null}
-                  {modelsForSelectedProvider.map((model) => (
-                    <option key={`${model.provider}/${model.id}`} value={model.id}>
-                      {model.name} ({model.id}){model.reasoning ? ' · 推理' : ''}
-                    </option>
-                  ))}
-                </select>
+                  size="md"
+                  className="font-mono"
+                  placeholder={modelsForSelectedProvider.length ? '请选择' : '没有可选模型'}
+                  options={[
+                    ...(modelsForSelectedProvider.length && selectedModelId && !activeDiscoveredModel
+                      ? [{ value: selectedModelId, label: `${selectedModelId}（不可用）`, disabled: true }] : []),
+                    ...modelsForSelectedProvider.map((model) => ({
+                      value: model.id, label: `${model.name} (${model.id})${model.reasoning ? ' · 推理' : ''}`,
+                    })),
+                  ]}
+                />
             </label>
           </div>
 
@@ -417,7 +413,7 @@ export function ModelSettingsPanel({
               value={tokenInput}
               onChange={(event) => dispatch({ type: 'tokenChanged', value: event.target.value })}
               placeholder="粘贴新的 ~/.damiao/token"
-              className="damiao-field h-8 min-w-0 basis-full rounded-md border px-2.5 font-mono text-xs sm:min-w-[200px] sm:flex-1"
+              className="damiao-field h-8 min-w-0 basis-full px-2.5 font-mono text-xs sm:min-w-[200px] sm:flex-1"
             />
             <Button type="submit" variant="default" size="sm" disabled={!token}>
               应用并重连
