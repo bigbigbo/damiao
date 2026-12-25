@@ -50,11 +50,16 @@ import {
 } from '@tanstack/react-query'
 import { Effect } from 'effect'
 import { useMemo, useRef } from 'react'
-import type { ApiClient } from '../services/api.js'
-import { VersionConflictError } from '../services/errors.js'
-import { extractReplyReadReceipts, onboardingProposalIds } from '../services/payloads.js'
+import { createClientRequestId, type ApiClient } from '../services/api.js'
+import { DecodeError, NetworkError, VersionConflictError, WorldFactCandidateError, formatApiError } from '../services/errors.js'
+import { extractFactCandidateRefs, extractReplyReadReceipts, onboardingProposalIds } from '../services/payloads.js'
 import { latestDecision } from '../tea/decision-execution.js'
 import {
+  batchFactCandidateIds, canUseFactCandidateSnapshot, factCandidateRejection, mergeFactCandidateSnapshots, settleFactCandidateCommand,
+  startFactCandidateCommand, type FactCandidateAction, type FactCandidateEntries, type FactCandidateLoad,
+} from '../tea/factCandidates.js'
+import {
+  factCandidateBatchKey,
   queryKeys,
   threadReplyMutationKey,
   type AssetListFilters,
@@ -149,6 +154,96 @@ export function useProactiveState(api: ApiClient, enabled: boolean) {
     enabled,
     staleTime: 5_000,
   })
+}
+
+const EMPTY_FACT_CANDIDATES: FactCandidateEntries = new Map()
+const NO_HISTORY_MESSAGES: readonly Message[] = []
+
+export function useProactiveFactCandidates(
+  api: ApiClient, enabled: boolean, messages: readonly Message[], history = NO_HISTORY_MESSAGES,
+) {
+  const queryClient = useQueryClient()
+  const key = queryKeys.proactiveFactCandidates
+  // Different batch keys (live messages, history, SSE) all feed one versioned snapshot per candidate.
+  const { data: entries } = useQuery({
+    queryKey: key, queryFn: () => EMPTY_FACT_CANDIDATES, initialData: EMPTY_FACT_CANDIDATES, enabled: false,
+  })
+  const { refsByMessage, batches } = useMemo(() => {
+    const refsByMessage = new Map([...messages, ...history].map((message) => [message.id, extractFactCandidateRefs(message)]))
+    return { refsByMessage, batches: batchFactCandidateIds([...refsByMessage.values()].flatMap((refs) => refs.map((ref) => ref.candidateId))) }
+  }, [messages, history])
+  const queries = useQueries({
+    queries: batches.map((ids) => ({
+      queryKey: factCandidateBatchKey(ids),
+      enabled,
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const { candidates } = await Effect.runPromise(api.listFactCandidates({ ids }, signal))
+        signal.throwIfAborted()
+        const expected = new Set(ids)
+        const snapshots = candidates.filter(({ id }) => expected.has(id))
+        queryClient.setQueryData<FactCandidateEntries>(key, (cached = EMPTY_FACT_CANDIDATES) =>
+          mergeFactCandidateSnapshots(cached, snapshots))
+        return new Set(snapshots.map(({ id }) => id))
+      },
+    })),
+  })
+  const loads = new Map<string, FactCandidateLoad>()
+  batches.forEach((ids, index) => {
+    const query = queries[index]
+    for (const id of ids) loads.set(id, !enabled ? 'loading' : query.isError ? 'failed' : !query.data ? 'loading'
+      : query.data.has(id) ? 'ready' : 'missing')
+  })
+
+  type Mutation = { id: string; messageId: MessageId; command: NonNullable<ReturnType<typeof startFactCandidateCommand>['command']> }
+  function settle({ id, command }: Mutation, outcome: Parameters<typeof settleFactCandidateCommand>[2]) {
+    queryClient.setQueryData<FactCandidateEntries>(key, (cached) => {
+      const entry = cached?.get(id)
+      if (!entry) return cached
+      const next = settleFactCandidateCommand(entry, command, outcome)
+      return next === entry ? cached : new Map(cached).set(id, next)
+    })
+  }
+  const { mutate } = useMutation({
+    retry: false,
+    mutationFn: async ({ id, messageId, command: { action, input } }: Mutation) => {
+      const { candidate } = await (action === 'confirm'
+        ? Effect.runPromise(api.confirmFactCandidate(id, input))
+        : Effect.runPromise(api.dismissFactCandidate(id, input)))
+      if (candidate.id !== id || candidate.messageId !== messageId
+        || candidate.status !== (action === 'confirm' ? 'confirmed' : 'dismissed')) {
+        throw new DecodeError({ message: '候选操作响应与请求不符。' })
+      }
+      return candidate
+    },
+    onSuccess: (candidate, request) => {
+      settle(request, { candidate })
+      if (request.command.action === 'confirm') void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveState })
+    },
+    onError: (error, request) => {
+      if (error instanceof WorldFactCandidateError && error.body.candidate.id === request.id
+        && error.body.candidate.messageId === request.messageId) {
+        settle(request, { candidate: error.body.candidate, feedback: factCandidateRejection(error.body) })
+      } else {
+        const message = error instanceof NetworkError ? '未收到操作结果，请检查连接后重试。' : formatApiError(error)
+        settle(request, { feedback: { message } })
+        void queryClient.invalidateQueries({ queryKey: key })
+      }
+    },
+  })
+
+  function dispatch(messageId: MessageId, id: string, version: number, action: FactCandidateAction) {
+    const cached = queryClient.getQueryData<FactCandidateEntries>(key)
+    const entry = cached?.get(id)
+    if (!entry || entry.candidate.messageId !== messageId || entry.candidate.version !== version
+      || !canUseFactCandidateSnapshot(loads.get(id))) return
+    const next = startFactCandidateCommand(entry, action, entry.requestIds?.[action] ?? createClientRequestId())
+    if (next === entry || !next.command) return
+    // Reserve synchronously: the same card can receive another click before React paints disabled buttons.
+    queryClient.setQueryData(key, new Map(cached).set(id, next))
+    mutate({ id, messageId, command: next.command })
+  }
+
+  return { refsByMessage, entries, loads, dispatch }
 }
 
 export function useReopenProactiveTodo(api: ApiClient) {

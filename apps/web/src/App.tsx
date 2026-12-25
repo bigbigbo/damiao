@@ -57,6 +57,7 @@ import {
   useTimelineProposalCards,
   useRetryDecisionExecution,
   useProposalHerdrRuntime,
+  useProactiveFactCandidates,
   usePostMainMessage,
   useReadReceipts,
   useRenameThread,
@@ -222,6 +223,8 @@ export function App() {
   const mainAroundSeq = queriesEnabled && layoutState === 'mainOnly' ? aroundSeq : undefined
   const mainHistory = useConversationHistory(api, null, mainAroundSeq)
   const viewingMainHistory = mainAroundSeq !== undefined
+  const factCandidates = useProactiveFactCandidates(api, queriesEnabled, timelineQuery.messages,
+    viewingMainHistory ? mainHistory.messages : undefined)
   const proposalCards = useTimelineProposalCards(api, viewingMainHistory ? mainHistory.messages : timelineQuery.messages, queriesEnabled)
   const retryDecisionExecution = useRetryDecisionExecution(api)
   const proposalHerdr = useProposalHerdrRuntime(api, queriesEnabled && !viewingMainHistory
@@ -547,6 +550,7 @@ export function App() {
       onOnboardingStep={(step) => workspaceSend({ type: 'OPEN_SETTINGS',
         tab: step === 'persona' ? 'soul' : step === 'orchestration' ? 'herdr' : 'model' })}
       messages={viewingMainHistory ? mainHistory.messages : timelineQuery.messages}
+      factCandidates={factCandidates}
       unreadDividerAfterSeq={viewingMainHistory ? undefined : unreadDividers.main}
       readReceipts={viewingMainHistory ? mergeReadReceiptRecords(readReceipts, Object.values(mainHistory.readReceipts)) : readReceipts}
       brainFailures={brainFailures}

@@ -20,7 +20,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "verify": "node --import ./test/ts-loader.mjs --test test/*.test.ts"
+    "verify": "node --import ./test/ts-loader.mjs --test 'test/*.test.ts' 'test/*.test.tsx'"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

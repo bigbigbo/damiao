@@ -52,6 +52,7 @@ export interface AssetListFilters {
 }
 
 export const threadReplyMutationKey = (threadId: ThreadId | null) => ['threadReply', threadId] as const
+export const factCandidateBatchKey = (ids: readonly string[]) => [...queryKeys.proactiveFactCandidates, 'batch', ids] as const
 
 export const queryKeys = {
   meta: ['meta'] as const,
@@ -80,6 +81,7 @@ export const queryKeys = {
   liveActivity: ['liveActivity'] as const,
   proactive: ['proactive'] as const,
   proactiveState: ['proactive', 'state'] as const,
+  proactiveFactCandidates: ['proactive', 'factCandidates'] as const,
   proactiveFeeds: ['proactive', 'feeds'] as const,
   proactiveRuns: ['proactive', 'runs'] as const,
   coldIndex: ['coldIndex'] as const,
