@@ -72,6 +72,7 @@ function PreferencesForm({ api, preferences }: { api: ApiClient; preferences: Pr
             <Select
               size="md"
               className="text-sm"
+              disabled={update.isPending}
               value={engine ?? preferences.engine}
               options={engineOptions}
               onValueChange={(next) => setEngine(next === preferences.engine ? undefined : next)}

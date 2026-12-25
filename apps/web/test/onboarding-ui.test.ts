@@ -807,6 +807,7 @@ test('custom endpoints can be saved from a direct local probe and removed only a
   const { ProviderAuthPanel } = await import('../src/components/ProviderAuthPanel.js')
   const localPath = '/v1/system/custom-providers/local-ollama-ipv6'
   const writes: string[] = []
+  const save = Promise.withResolvers<void>()
   let entry: ReturnType<typeof provider> | null = null
   const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
     if (url === providerPath) return Response.json(catalog(entry ? [entry] : []))
@@ -823,6 +824,7 @@ test('custom endpoints can be saved from a direct local probe and removed only a
       entry = provider('local-ollama-ipv6', { origin: 'models_json', editableCustom: true,
         customAuthMode: 'none', supportsApiKeyLogin: false, authStatus: credential('models_json_key') })
       writes.push('upsert')
+      await save.promise
       return Response.json(entry)
     }
     if (url === brainPath && init?.method === 'PUT') {
@@ -847,7 +849,11 @@ test('custom endpoints can be saved from a direct local probe and removed only a
   await act(() => ui.button('使用本机模型').click())
   assert.equal(ui.get<HTMLInputElement>('input[placeholder^=https]').value, 'http://[::1]:11434/v1')
   assert.match(ui.text(), /本地无鉴权/)
+  const protocol = ui.get<HTMLButtonElement>('form [role=combobox]')
+  assert.equal(protocol.hasAttribute('data-disabled'), false)
   await act(() => ui.button('仅保存配置').click())
+  assert.equal(protocol.hasAttribute('data-disabled'), true)
+  await act(() => save.resolve())
   await ui.until(() => assert.match(ui.text(), /配置已保存/))
   await act(() => ui.button('完成').click())
   await ui.until(() => assert.match(ui.text(), /删除/))

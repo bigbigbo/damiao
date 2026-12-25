@@ -49,7 +49,7 @@ export function TokenGate({ error, isConnecting, onSubmitToken }: TokenGateProps
                 value={value}
                 onChange={(event) => setValue(event.target.value)}
                 placeholder="粘贴 ~/.damiao/token 内容"
-                className="damiao-field h-9 w-full rounded-md border px-3 font-mono text-xs"
+                className="damiao-field h-9 w-full px-3 font-mono text-xs"
               />
             </div>
 

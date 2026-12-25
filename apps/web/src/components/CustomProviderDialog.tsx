@@ -62,7 +62,7 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
   </label>
   const protocolSelection = <label className="block space-y-1">
     <span className="block">API 协议</span>
-    <Select value={draft.api} disabled={Boolean(draft.baseModelRef)}
+    <Select value={draft.api} disabled={busy || Boolean(draft.baseModelRef)}
       onValueChange={(api) => change({ api })}
       options={APIs.map((api) => ({ value: api, label: api }))} />
   </label>
@@ -121,7 +121,7 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
         </label>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="space-y-1"><span className="block">能力基准提供方</span>
-            <Select value={referenceProvider} onValueChange={(id) => {
+            <Select value={referenceProvider} disabled={busy} onValueChange={(id) => {
               setReferenceProvider(id)
               change({ baseModelRef: null })
             }} options={[
@@ -130,7 +130,7 @@ export function ProviderEndpointForm({ runtime, kind, editing, initial, wakeup, 
             ]} />
           </label>
           {referenceProvider ? <label className="space-y-1"><span className="block">能力基准模型</span>
-            <Select value={draft.baseModelRef?.modelId ?? ''} onValueChange={(next) => {
+            <Select value={draft.baseModelRef?.modelId ?? ''} disabled={busy} onValueChange={(next) => {
               const model = referenceModels.find(({ id }) => id === next)
               change({ baseModelRef: model ? { provider: referenceProvider, modelId: model.id } : null })
             }} options={[

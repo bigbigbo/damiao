@@ -11,7 +11,7 @@ import { createConversationNotifications } from '../src/services/conversationNot
 import { chooseSelectOption, mountDom } from './workspace-dom.js'
 import { capabilities, cliProbes, composio, connector, makeComposioAccount, makeComposioConnection, plugins, pushSensor, sensor, stamp } from './connectors-sensors-fixtures.js'
 
-function backend() {
+function backend(preferencesSave?: Promise<void>) {
   const calls: { path: string; method: string; body: any }[] = []
   let connectors = structuredClone([connector])
   let sensors = structuredClone([sensor, pushSensor])
@@ -160,6 +160,7 @@ function backend() {
     if (path === '/v1/proactive/preferences') {
       assert.equal(method, 'PUT')
       assert.equal(new Headers(init?.headers).get('Authorization'), `Bearer ${'f'.repeat(64)}`)
+      if (preferencesSave) await preferencesSave
       proactivePreferences = { ...proactivePreferences, ...body }
       return json(proactivePreferences)
     }
@@ -776,7 +777,8 @@ test('real connector SSE events invalidate V2 caches without issuing inactive re
 
 test('proactive settings save only edited preferences and normalize excluded sources', async (context) => {
   const h = await harness(context)
-  const b = backend()
+  const save = Promise.withResolvers<void>()
+  const b = backend(save.promise)
   const { ProactiveSettings } = await import('../src/components/ProactiveSettings.js')
   await h.render(ProactiveSettings, { api: b.api })
   const input = (label: RegExp) => {
@@ -793,12 +795,15 @@ test('proactive settings save only edited preferences and normalize excluded sou
   await chooseSelectOption(engine, 'Gemini Decision')
   await h.type(input(/排除来源/), 'source-a, source-b，source-a, ')
   await h.click(h.button('保存主动偏好'))
+  assert.equal(engine.hasAttribute('data-disabled'), true)
+  await h.act(() => save.resolve())
   await h.settle()
   assert.deepEqual(b.calls.filter(({ method }) => method === 'PUT'), [
     { path: '/v1/proactive/preferences', method: 'PUT', body: { muted: true, engine: 'gemini', excludedSources: ['source-a', 'source-b'] } },
   ])
   assert.equal(muted.checked, true)
   assert.equal(engine.textContent, 'Gemini Decision')
+  assert.equal(engine.hasAttribute('data-disabled'), false)
   assert.equal(input(/排除来源/).value, 'source-a, source-b')
   assert.equal(h.button('保存主动偏好').disabled, true)
 })

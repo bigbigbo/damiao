@@ -151,7 +151,7 @@ function ExistingDecisionCard({
             onChange={(event) => setDraftText(event.target.value)}
             rows={4}
             placeholder="编辑将要发送的内容草稿..."
-            className="damiao-field w-full resize-y rounded-md border p-2.5 text-xs leading-5 bg-[var(--damiao-surface-recessed)]/40 focus:bg-[var(--damiao-surface-elevated)]"
+            className="damiao-field w-full resize-y p-2.5 text-xs leading-5 bg-[var(--damiao-surface-recessed)]/40 focus:bg-[var(--damiao-surface-elevated)]"
           />
           {localError ? (
             <p className="rounded-md border border-[var(--damiao-danger-border)] bg-[var(--damiao-danger-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--damiao-danger-text)]">

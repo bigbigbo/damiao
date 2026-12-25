@@ -52,7 +52,7 @@ function TopBarTitle({ title, editableTitle, onRenameTitle }: TopBarTitleProps) 
           data-testid="topbar-title-input"
           aria-label="重命名旁聊"
           maxLength={maxThreadTitleLength}
-          className="damiao-field h-7 w-[min(18rem,46vw)] min-w-0 rounded-md border px-2 text-sm font-semibold tracking-tight read-only:opacity-60"
+          className="damiao-field h-7 w-[min(18rem,46vw)] min-w-0 px-2 text-sm font-semibold tracking-tight read-only:opacity-60"
         />
         {rename.error ? (
           <span

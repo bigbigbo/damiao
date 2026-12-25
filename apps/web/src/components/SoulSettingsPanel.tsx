@@ -65,7 +65,7 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
                   setDraft({ ...form, name: event.target.value })
                   setFeedback(null)
                 }}
-                className="damiao-field block h-9 w-full rounded-md border px-3 text-sm sm:max-w-xs"
+                className="damiao-field block h-9 w-full px-3 text-sm sm:max-w-xs"
               />
             </label>
             <label className="block space-y-1 text-xs font-medium text-[var(--damiao-text-secondary)]">
@@ -81,7 +81,7 @@ export function SoulSettingsPanel({ api }: { api: ApiClient }) {
                   setDraft({ ...form, personality: event.target.value })
                   setFeedback(null)
                 }}
-                className="damiao-field block w-full rounded-md border px-3 py-2 text-sm leading-6"
+                className="damiao-field block w-full px-3 py-2 text-sm leading-6"
               />
             </label>
             <div className="flex flex-wrap items-center gap-3">

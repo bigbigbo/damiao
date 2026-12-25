@@ -19,7 +19,7 @@ import { formatApiError, HttpError, NetworkError } from '../services/errors.js'
 import { externalHttpUrl } from './ConnectionStatus.js'
 import { Button } from './ui/button.js'
 
-const field = 'damiao-field w-full rounded-lg border px-3 py-2 text-sm'
+const field = 'damiao-field w-full px-3 py-2 text-sm'
 const alertClass = 'text-xs text-[var(--damiao-danger-text)]'
 const pollEveryMs = 2_000
 const pollTimeoutMs = 120_000

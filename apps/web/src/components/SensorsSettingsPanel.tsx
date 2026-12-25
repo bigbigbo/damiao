@@ -171,7 +171,7 @@ function ColdIndexCapacityCard({ api, hasToken }: {
               value={displayedValue}
               disabled={!hasToken || updateConfig.isPending}
               onChange={(event) => dispatch({ type: 'edit', value: event.target.value })}
-              className="damiao-field h-7 w-24 rounded-md border px-2 font-mono text-xs tabular-nums"
+              className="damiao-field h-7 w-24 px-2 font-mono text-xs tabular-nums"
             />
             <span className="text-[var(--damiao-text-muted)]">条</span>
           </label>
@@ -409,7 +409,7 @@ function SensorCard({
               </span>
               <input
                 aria-label={`${item.descriptor.name} 轮询间隔`}
-                className="damiao-field block w-full rounded-md border px-2.5 py-1.5 font-mono tabular-nums"
+                className="damiao-field block w-full px-2.5 py-1.5 font-mono tabular-nums"
                 type="number"
                 min={minIntervalSec}
                 max={MAX_INTERVAL_SEC}

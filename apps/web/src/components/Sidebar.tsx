@@ -63,7 +63,7 @@ function SideChatEntry({
           data-testid={`sidebar-thread-rename-input-${thread.id}`}
           aria-label="重命名旁聊"
           maxLength={maxThreadTitleLength}
-          className="damiao-field w-full rounded-xl border px-2 py-1 text-[12px] read-only:opacity-60"
+          className="damiao-field w-full px-2 py-1 text-[12px] read-only:opacity-60"
         />
         {rename.error ? (
           <p role="alert" className="px-1 pt-0.5 text-[10px] text-[var(--damiao-text-secondary)]">{rename.error}</p>
@@ -376,7 +376,7 @@ export function Sidebar({
                 placeholder="旁聊主题（留空则随首句自动命名）"
                 disabled={submittingSideChat}
                 autoFocus
-                className="damiao-field w-full rounded border px-2 py-1 text-xs bg-[var(--damiao-surface-recessed)]/50 focus:bg-[var(--damiao-surface-elevated)]"
+                className="damiao-field w-full px-2 py-1 text-xs bg-[var(--damiao-surface-recessed)]/50 focus:bg-[var(--damiao-surface-elevated)]"
               />
               <div className="flex items-center justify-end gap-1">
                 <button

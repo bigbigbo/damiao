@@ -43,7 +43,7 @@ const hookStates = { current: '已就绪', outdated: '有更新', not_installed:
 
 const secondaryText = 'text-xs leading-5 text-[var(--damiao-text-secondary)]'
 const mutedText = 'text-[11px] leading-4 text-[var(--damiao-text-muted)]'
-const fieldClass = 'damiao-field w-full rounded-lg border border-[var(--damiao-border-field)] px-3 py-2 text-xs'
+const fieldClass = 'damiao-field w-full px-3 py-2 text-xs'
 const errorClass = 'wrap-anywhere text-xs leading-5 text-[var(--damiao-danger-text,var(--destructive))]'
 const pathChip = 'wrap-anywhere rounded-md border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-chip)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--damiao-text-secondary)]'
 

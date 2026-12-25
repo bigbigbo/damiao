@@ -23,12 +23,12 @@ export function ConversationHistoryControls({ history, onLatest }: {
       ) : null}
       {history.hasNextPage ? (
         <Button variant="outline" size="xs" disabled={history.isFetching} onClick={history.fetchNewer}>
-          <ChevronDown aria-hidden="true" />
+          <ChevronDown className="size-3.5" aria-hidden="true" />
           {history.isFetchingNextPage ? '加载中…' : '加载更新消息'}
         </Button>
       ) : null}
       <Button variant="outline" size="xs" onClick={onLatest}>
-        <ArrowDown aria-hidden="true" />
+        <ArrowDown className="size-3.5" aria-hidden="true" />
         回到最新
       </Button>
     </div>
