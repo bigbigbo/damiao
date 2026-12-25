@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
-import { ProactiveRunsPayload, SourceId } from '@damiao/contracts'
+import { ConfirmWorldFactCandidateResult, MessagePage, ProactiveRunsPayload, SourceId, WorldFactCandidateRef, type WorldFactCandidateInput } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import { BrainInference, InferenceError, type InferenceRequest } from '../src/contexts/brain/domain.js'
 import { AmbientContextService } from '../src/contexts/connectors/domain.js'
@@ -14,7 +14,8 @@ import { buildWakeBriefing, noUserReply } from '../src/contexts/proactive/decisi
 import type { NativeProvider } from '../src/contexts/proactive/decision-credentials.js'
 import { NativeDecision, ROUTINE_BUDGET } from '../src/contexts/proactive/decision-native.js'
 import { buildStage1State } from '../src/contexts/proactive/decision-state.js'
-import { commitDelivery } from '../src/contexts/proactive/delivery.js'
+import { commitDelivery, syncPendingDeliveries, type PiDelivery } from '../src/contexts/proactive/delivery.js'
+import { insertPreparedCandidates, prepareCandidates } from '../src/contexts/proactive/fact-candidates.js'
 import { dailyUsage, gate, logicalDay } from '../src/contexts/proactive/gate.js'
 import { beginRun, finishRun, recordUsage } from '../src/contexts/proactive/ledger.js'
 import { proactivePreferencesFile } from '../src/contexts/proactive/preference-file.js'
@@ -119,7 +120,7 @@ async function fixture(t: TestContext, opts: {
     assert.fail('Timed out waiting for proactive state')
   }
   return {
-    directory, now, ambient, proactive, operate, read, write, insertFeed, until, api, reviews, requests, nativeRequests, credentialProbes, sleeps,
+    directory, now, ambient, proactive, store, operate, read, write, insertFeed, until, api, reviews, requests, nativeRequests, credentialProbes, sleeps,
     advance: (duration: number) => { ms += duration },
     addFeed: (id: string, content: string) => write((tx) => insertFeed(tx, id, content)),
     setRun: (fn: typeof run) => { run = fn },
@@ -127,11 +128,225 @@ async function fixture(t: TestContext, opts: {
     progress: () => read(readProgress),
     runs: () => read((db) => db.prepare<[], { status: string; reason: string }>(
       'SELECT status, reason FROM decision_runs ORDER BY rowid').all()),
-    sent: () => read((db) => db.prepare(`SELECT m.content, d.mode, d.pi_synced_at AS synced
+    sent: () => read((db) => db.prepare<[], { content: string; mode: string; synced: string | null }>(`SELECT m.content, d.mode, d.pi_synced_at AS synced
       FROM deliveries d JOIN messages m ON m.id = d.message_id ORDER BY m.seq`).all()),
     setMarkdown: (text: string) => writeFile(join(directory, 'memory', proactivePreferencesFile), text),
   }
 }
+
+type WorkerFixture = Awaited<ReturnType<typeof fixture>>
+const leaveDraft = { factKey: 'leave.notice', summary: '某同事未来两天请假' }
+const deliveredNotice = '有一条会影响未来两天安排的外部通知。'
+const propose = (request: InferenceRequest, draft: object) =>
+  request.tools.find(({ name }) => name === 'propose_world_fact')!.execute(draft)
+
+function seedCandidate(f: WorkerFixture, draft: WorldFactCandidateInput = leaveDraft) {
+  return f.write((tx) => {
+    const at = new Date(f.now().getTime() - 31 * 60_000)
+    const run = beginRun(tx.db, at, buildWakeBriefing(tx.db, at, [], true))
+    const prepared = prepareCandidates(tx.db, [draft], { runId: run.id, feeds: [] }, at, () => 'prior-candidate')
+    assert.equal(prepared.length, 1)
+    const { id, factKey, summary, expiresAt, deadlineAt, sourceLabel } = prepared[0]!
+    const delivery = commitDelivery(tx, at, run.id, deliveredNotice, 'quiet', () => false, [{
+      kind: 'world_fact_candidate', candidateId: id, factKey, summary, expiresAt, deadlineAt, sourceLabel,
+    }])!
+    tx.db.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(at.toISOString(), delivery.message.id)
+    const [candidate] = insertPreparedCandidates(tx.db, delivery.message.id, prepared)
+    finishRun(tx.db, run, at, 'sent', null)
+    return { candidate: candidate!, message: { ...delivery.message, createdAt: at.toISOString() } }
+  })
+}
+
+test('主动审查从外部通知发现同事请假两天并附带态势候选，用户一键确认后进入正式态势并出现在后续上下文', async (t) => {
+  const f = await fixture(t)
+  f.setRun(async (request) => {
+    if (!review(request)) return 'Foreground reply.'
+    assert.match(request.context.message.content, /某同事未来两天请假/u)
+    const result = await propose(request, { ...leaveDraft, evidenceFeedIds: ['leave-feed'] })
+    assert.deepEqual(result, {
+      staged: true, normalizedSummary: leaveDraft.summary,
+      note: '仅在发送主动消息时作为待用户确认候选附带，不会直接写入正式态势。',
+    })
+    assert.equal(await f.read((db) => db.prepare('SELECT COUNT(*) FROM world_fact_candidates').pluck().get()), 0)
+    return deliveredNotice
+  })
+  await f.addFeed('leave-feed', `外部通知：${leaveDraft.summary}。`)
+  await f.until(async () => (await f.runs()).at(-1)?.status === 'sent')
+  const { candidates: [pending] } = await f.operate(f.proactive.factCandidates.list({ status: 'pending' }))
+  assert.ok(pending)
+  const page = await f.api('/messages')
+  assert.equal(page.status, 200)
+  const [message] = Schema.decodeUnknownSync(MessagePage)(page.data).messages
+  assert.equal(message?.id, pending.messageId)
+  const ref = Schema.decodeUnknownSync(WorldFactCandidateRef)(message?.refs[0])
+  assert.deepEqual(ref, {
+    kind: 'world_fact_candidate', candidateId: pending.id, ...leaveDraft,
+    expiresAt: pending.expiresAt, deadlineAt: null, sourceLabel: '外部线索',
+  })
+  assert.deepEqual((await f.operate(f.proactive.state())).facts, [])
+  assert.equal((await f.progress()).vector.factsRev, 0)
+  assert.deepEqual(await f.read((db) => db.prepare(`SELECT entity_id FROM events WHERE type = 'proactive.changed'`).pluck().all()),
+    ['fact_candidates'])
+
+  const sendForeground = async (id: string, count: number) => {
+    assert.equal((await f.api('/messages', { content: '接下来有哪些安排？', clientRequestId: id, expectedVersion: 0 })).status, 201)
+    await f.until(() => f.read((db) => db.prepare(`SELECT COUNT(*) FROM messages WHERE content = 'Foreground reply.'`).pluck().get() === count))
+    return f.requests.at(-1)!
+  }
+  const before = await sendForeground('before-confirm', 1)
+  const fromHistory = before.context.history.find(({ id }) => id === pending.messageId)
+  assert.equal(fromHistory?.content, deliveredNotice)
+  assert.deepEqual(fromHistory?.refs, [])
+  assert.ok(!before.instructions.includes(leaveDraft.summary))
+
+  const confirmed = await f.api(`/proactive/fact-candidates/${pending.id}/confirm`, { clientRequestId: 'confirm-leave', expectedVersion: pending.version })
+  assert.equal(confirmed.status, 200)
+  const { fact, candidate } = Schema.decodeUnknownSync(ConfirmWorldFactCandidateResult)(confirmed.data)
+  assert.equal(candidate.status, 'confirmed')
+  assert.equal(fact.impact, 'normal')
+  assert.equal(fact.sourceRef, `desk:fact-candidate:${pending.id}`)
+  assert.deepEqual((await f.operate(f.proactive.state())).facts, [fact])
+  assert.equal((await f.progress()).vector.factsRev, 1)
+  assert.ok((await sendForeground('after-confirm', 2)).instructions.includes(leaveDraft.summary))
+  assert.ok((await f.read((db) => buildWakeBriefing(db, f.now(), [], true))).prompt.includes(leaveDraft.summary))
+})
+
+test('主动审查调用 world_fact 仍被硬拒；伪造 message:/desk: 来源或夹带 impact: global 被拒绝并保留 feed: 溯源', async (t) => {
+  const f = await fixture(t)
+  f.setRun(async (request) => {
+    const fact = request.tools.find(({ name }) => name === 'world_fact')!
+    await assert.rejects(fact.execute({ action: 'upsert', fact: { ...leaveDraft, impact: 'normal' } }), /更新态势需要用户指示/u)
+    for (const sourceRef of ['message:fake', 'desk:fake']) {
+      await assert.rejects(propose(request, { ...leaveDraft, sourceRef }), /sourceRef/u)
+    }
+    await assert.rejects(propose(request, { ...leaveDraft, impact: 'global' }), /impact/u)
+    await assert.rejects(propose(request, { ...leaveDraft, evidenceFeedIds: ['unknown-feed'] }), /本轮快照/u)
+    await assert.rejects(propose(request, { ...leaveDraft, factKey: 'bad key' }), /factKey/u)
+    await assert.rejects(propose(request, { ...leaveDraft, summary: 'https://example.test/details' }), /有效的主题/u)
+    await propose(request, { ...leaveDraft, evidenceFeedIds: ['known-feed'] })
+    return deliveredNotice
+  })
+  const occurredAt = f.now().toISOString()
+  await f.addFeed('known-feed', 'Synthetic external notice')
+  await f.until(async () => (await f.runs()).at(-1)?.status === 'sent')
+  assert.deepEqual(await f.read((db) => db.prepare(`SELECT source_ref, observed_at, evidence_feed_ids_json, impact FROM world_fact_candidates`).all()), [{
+    source_ref: 'feed:known-feed', observed_at: occurredAt, evidence_feed_ids_json: '["known-feed"]', impact: 'normal',
+  }])
+  assert.deepEqual((await f.operate(f.proactive.state())).facts, [])
+})
+
+test('前台对话不装配 propose_world_fact', async (t) => {
+  const f = await fixture(t, { worker: false })
+  assert.equal((await f.api('/messages', { content: '当前态势如何？', clientRequestId: 'foreground', expectedVersion: 0 })).status, 201)
+  await f.until(() => f.requests.length === 1)
+  const names = f.requests[0]!.tools.map(({ name }) => name)
+  assert.ok(names.includes('world_fact'))
+  assert.ok(!names.includes('propose_world_fact'))
+})
+
+test('单轮超过 2 条明确拒绝且保留前两条；同 factKey 重复暂存替换已有草稿', async (t) => {
+  const f = await fixture(t)
+  const revised = '同事两天后回来'
+  f.setRun(async (request) => {
+    await propose(request, leaveDraft)
+    await propose(request, { factKey: 'release.window', summary: '发布窗口推迟' })
+    await assert.rejects(propose(request, { factKey: 'over.limit', summary: '第三条候选' }), /未暂存此条/u)
+    assert.deepEqual(await propose(request, { factKey: ' LEAVE.Notice ', summary: ` ${revised} https://example.test/details ` }), {
+      staged: true, normalizedSummary: revised,
+      note: '仅在发送主动消息时作为待用户确认候选附带，不会直接写入正式态势。',
+    })
+    return deliveredNotice
+  })
+  await f.addFeed('lead', 'Two material changes')
+  await f.until(async () => (await f.runs()).at(-1)?.status === 'sent')
+  assert.deepEqual(await f.read((db) => db.prepare('SELECT fact_key, summary FROM world_fact_candidates ORDER BY rowid').all()), [
+    { fact_key: leaveDraft.factKey, summary: revised }, { fact_key: 'release.window', summary: '发布窗口推迟' },
+  ])
+  await assert.rejects(propose(f.reviews()[0]!, leaveDraft), /主动审查已结束/u)
+})
+
+test('NO_USER_REPLY / preferences_changed / stale_main / gate hold / duplicate delivery / 抛错时暂存候选零落库且不 supersede 旧 pending 候选', async (t) => {
+  for (const [scenario, status, reason] of [
+    ['NO_USER_REPLY', 'quiet', null],
+    ['preferences_changed', 'obsolete', 'preferences_changed'],
+    ['stale_main', 'obsolete', 'stale_main'],
+    ['gate hold', 'obsolete', 'cooldown'],
+    ['duplicate delivery', 'quiet', 'duplicate'],
+    ['inference throws', 'failed', 'provider_failed'],
+    ['candidate insert throws', 'failed', 'provider_failed'],
+  ] as const) await t.test(scenario, async (t) => {
+    const f = await fixture(t)
+    await seedCandidate(f)
+    const durable = () => f.read((db) => ({
+      candidates: db.prepare('SELECT * FROM world_fact_candidates').all(),
+      deliveries: db.prepare('SELECT message_id FROM deliveries').all(),
+      messages: db.prepare(`SELECT id, refs_json FROM messages WHERE content IN (?, 'Materially changed notice.')`).all(deliveredNotice),
+      events: db.prepare(`SELECT type, entity_id FROM events WHERE entity_id = 'fact_candidates'
+        OR entity_id IN (SELECT id FROM messages WHERE content IN (?, 'Materially changed notice.')) ORDER BY seq`).all(deliveredNotice),
+    }))
+    const before = await durable()
+    if (scenario === 'candidate insert throws') {
+      await f.write(({ db }) => db.exec(`CREATE TRIGGER fixture_candidate_failure BEFORE INSERT ON world_fact_candidates
+        BEGIN SELECT RAISE(ABORT, 'fixture candidate insert failure'); END;`))
+    }
+    f.setRun(async (request) => {
+      if (!review(request)) return 'Foreground reply.'
+      await propose(request, { ...leaveDraft, summary: '同事延长假期' })
+      if (scenario === 'NO_USER_REPLY') return noUserReply
+      if (scenario === 'preferences_changed') await f.setMarkdown('Check evidence before reporting.')
+      if (scenario === 'stale_main') {
+        assert.equal((await f.api('/messages', { content: 'New foreground request', clientRequestId: 'stale-turn', expectedVersion: 0 })).status, 201)
+      }
+      if (scenario === 'gate hold') {
+        await f.write(({ db }) => db.prepare('UPDATE deliveries SET sent_at = ?').run(f.now().toISOString()))
+      }
+      if (scenario === 'inference throws') throw new Error('Fixture inference failure')
+      return scenario === 'duplicate delivery' ? deliveredNotice : 'Materially changed notice.'
+    })
+    await f.addFeed('revision', 'A follow-up external notice')
+    await f.until(async () => {
+      const runs = await f.runs()
+      return runs.length === 2 && runs[1]!.status !== 'running'
+    })
+    assert.deepEqual((await f.runs()).at(-1), { status, reason })
+    assert.deepEqual(await durable(), before)
+    assert.deepEqual((await f.operate(f.proactive.state())).facts, [])
+  })
+})
+
+test('renderWakeBriefing 含 recentFactCandidateKeys 但不含候选 summary 正文', async (t) => {
+  const f = await fixture(t, { worker: false })
+  const { candidate } = await seedCandidate(f)
+  const { prompt } = await f.read((db) => buildWakeBriefing(db, f.now(), [], true))
+  const data = JSON.parse(prompt.match(/\[BEGIN EXTERNAL CONTENT\]\n([\s\S]*?)\n\[END EXTERNAL CONTENT\]/u)![1]!)
+  assert.deepEqual(data.recentFactCandidateKeys, [{ factKey: candidate.factKey, status: 'pending', expiresAt: candidate.candidateExpiresAt }])
+  assert.deepEqual(data.facts, [])
+  assert.ok(!prompt.includes(candidate.summary))
+})
+
+test('maintain() 清理过期候选并触发 proactive.changed，不修改态势版本或开启新审查', async (t) => {
+  const f = await fixture(t, { patrolMs: 120_000 })
+  const expiresAt = new Date(f.now().getTime() + 120_000).toISOString()
+  const { candidate } = await seedCandidate(f, { ...leaveDraft, expiresAt })
+  await f.operate(f.proactive.updatePreferences({ muted: true }))
+  f.advance(120_000)
+  await f.until(() => f.read((db) => db.prepare(`SELECT seq FROM events WHERE type = 'proactive.changed'
+    AND entity_id = 'fact_candidates'`).pluck().get()), 0)
+  assert.deepEqual(await f.read((db) => db.prepare(`SELECT status, version, resolved_at
+    FROM world_fact_candidates WHERE id = ?`).get(candidate.id)), { status: 'expired', version: 2, resolved_at: expiresAt })
+  assert.equal((await f.progress()).vector.factsRev, 0)
+  assert.equal(f.reviews().length, 0)
+})
+
+test('syncPendingDeliveries 只同步消息正文，不传候选 refs', async (t) => {
+  const f = await fixture(t, { worker: false })
+  const { message } = await seedCandidate(f)
+  const synced: PiDelivery[] = []
+  await syncPendingDeliveries(f.store, async (value) => { synced.push(value); return true })
+  assert.deepEqual(synced, [{ id: message.id, content: deliveredNotice, createdAt: message.createdAt }])
+  assert.ok(message.refs.length)
+  assert.ok((await f.sent())[0]?.synced)
+})
 
 test('Wake briefing fences all source fields, scans ordered feed batches and carries all open todos and the last note', async (t) => {
   const f = await fixture(t, { worker: false })

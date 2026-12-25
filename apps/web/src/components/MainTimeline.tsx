@@ -13,6 +13,7 @@ import {
   type MessageReadReceipt,
   type Thread,
   type ThreadId,
+  type WorldFactCandidateRef,
 } from '@damiao/contracts'
 import { ChevronUp } from 'lucide-react'
 import { useSelector } from '@xstate/react'
@@ -44,6 +45,7 @@ import { OnboardingModal } from './OnboardingModal.js'
 import { QueuedMessagesTray } from './QueuedMessagesTray.js'
 import { ScrollToLatestButton } from './ScrollToLatestButton.js'
 import { ShareCardDialog, type ShareCardSelection } from './ShareCardDialog.js'
+import { WorldFactCandidateList, type WorldFactCandidateListProps } from './WorldFactCandidateList.js'
 import {
   findUnreadDividerMessageId,
   shouldShowTimeDivider,
@@ -67,6 +69,9 @@ export interface MainTimelineProps {
     readonly onSettings: (id: MessageId, suggestion: CapabilitySuggestionRef) => void
     readonly onDecline: (category: CapabilitySuggestionRef['category']) => Promise<void>
   } | undefined
+  readonly factCandidates?: WorldFactCandidateListProps & {
+    readonly refsByMessage: ReadonlyMap<MessageId, readonly WorldFactCandidateRef[]>
+  }
   readonly actionReceipts?: readonly ActionReceiptView[]
   readonly onViewActionReceipt?: (destination: ReceiptNavigation) => void
   readonly onOnboardingAction?: (action: 'start' | 'retry' | 'skip' | 'dismiss', rendered?: OnboardingState) => void
@@ -120,6 +125,7 @@ export function MainTimeline({
   settingsOpen = false,
   onboarding,
   capabilitySuggestions,
+  factCandidates,
   actionReceipts = [],
   onViewActionReceipt,
   onOnboardingAction,
@@ -322,13 +328,17 @@ export function MainTimeline({
                   {onboardingWidgets(message).map((widget, i) => widget.kind === 'onboarding_radar' ? <OnboardingRadar key={i} radar={widget} /> : null)}
                 </>} messageItem={{
                   message, assistantName,
-                  afterAssistantBubble: suggestion && capabilitySuggestions?.available ? <CapabilitySuggestionCard
-                    key={onboarding?.workspaceGeneration}
-                    suggestion={suggestion}
-                    onSettings={() => capabilitySuggestions.onSettings(message.id, suggestion)}
-                    onSkip={() => capabilitySuggestions.onSkip(message.id)}
-                    onDecline={() => capabilitySuggestions.onDecline(suggestion.category)}
-                  /> : null,
+                  afterAssistantBubble: <>
+                    {factCandidates ? <WorldFactCandidateList {...factCandidates} messageId={message.id}
+                      refs={factCandidates.refsByMessage.get(message.id) ?? []} /> : null}
+                    {suggestion && capabilitySuggestions?.available ? <CapabilitySuggestionCard
+                      key={onboarding?.workspaceGeneration}
+                      suggestion={suggestion}
+                      onSettings={() => capabilitySuggestions.onSettings(message.id, suggestion)}
+                      onSkip={() => capabilitySuggestions.onSkip(message.id)}
+                      onDecline={() => capabilitySuggestions.onDecline(suggestion.category)}
+                    /> : null}
+                  </>,
                   readReceipt: readReceipts[message.id],
                   brainFailure: brainFailures[message.id],
                   onConfigureModel: history ? onOpenModelSettings : configureModel,

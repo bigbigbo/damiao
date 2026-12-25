@@ -12,6 +12,7 @@ import {
   ProfileUpdateProposal,
   QuoteRef,
   ThreadId,
+  WorldFactCandidateRef,
   type AgentEvent,
   type BriefingItem,
   type Decision,
@@ -55,6 +56,18 @@ export interface ExtractedMessageMeta {
 
 export const decodeInlineWidgetRef = Schema.decodeUnknownOption(InlineWidgetRef, { onExcessProperty: 'error' })
 const decodeCapabilitySuggestion = Schema.decodeUnknownOption(CapabilitySuggestionRef, { onExcessProperty: 'error' })
+const decodeFactCandidateRef = Schema.decodeUnknownOption(WorldFactCandidateRef, { onExcessProperty: 'error' })
+
+export function extractFactCandidateRefs(message: Message): readonly WorldFactCandidateRef[] {
+  if (message.role !== 'assistant' || message.threadId !== null || message.silent) return []
+  const refs = new Map<string, WorldFactCandidateRef>()
+  for (const ref of message.refs) {
+    if (asRecord(ref)?.kind !== 'world_fact_candidate') continue
+    const decoded = decodeFactCandidateRef(ref)
+    if (Option.isSome(decoded) && !refs.has(decoded.value.candidateId)) refs.set(decoded.value.candidateId, decoded.value)
+  }
+  return [...refs.values()]
+}
 
 export function extractInlineWidgetRefs(message: Message): readonly InlineWidgetRef[] {
   if (message.role !== 'assistant') return []

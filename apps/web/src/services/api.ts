@@ -17,8 +17,12 @@ import {
   CapabilitiesSnapshot,
   type UpdateCapabilities,
   ConnectorsV2ListPayload,
+  ConfirmWorldFactCandidateInput,
+  ConfirmWorldFactCandidateResult,
   ConnectorStatusSnapshot,
   Decision,
+  DismissWorldFactCandidateInput,
+  DismissWorldFactCandidateResult,
   RetryDecisionExecutionInput,
   DeleteComposioAccountResult,
   CreateIsolatedRelayProviderResult,
@@ -69,6 +73,10 @@ import {
   ThreadPage,
   UserPluginsReloadResult,
   UserPluginsSnapshot,
+  WorldFactCandidateConflict,
+  WorldFactCandidateList,
+  WorldFactCandidateQuery,
+  WorldFactCandidateUnprocessable,
   type AddLibraryFileInput,
   type AgentEvent,
   type AssetListQuery,
@@ -103,6 +111,7 @@ import {
   NetworkError,
   UnauthorizedError,
   VersionConflictError,
+  WorldFactCandidateError,
   type ApiError,
 } from './errors.js'
 import { browserFetch, FetchTransport, streamEvents, type BrainDeltaFrame, type StreamEventsError } from './sse.js'
@@ -189,14 +198,28 @@ function buildPageQuery(query?: MessagePageQuery): string {
 
 async function extractErrorMessage(response: Response): Promise<string> {
   try {
-    const body = (await response.json()) as { error?: unknown }
-    if (typeof body?.error === 'string' && body.error.trim().length > 0) {
-      return body.error
-    }
+    return errorMessage(response, await response.json())
   } catch {
     // Response is not JSON; fall back to HTTP status text.
   }
-  return response.statusText || `HTTP ${response.status}`
+  return errorMessage(response, null)
+}
+
+function errorMessage(response: Response, body: unknown): string {
+  const error = (body as { error?: unknown } | null)?.error
+  return typeof error === 'string' && error.trim() ? error : response.statusText || `HTTP ${response.status}`
+}
+
+function decodeFactCandidateFailure(status: number, raw: unknown): WorldFactCandidateError | undefined {
+  if (status !== 409 && status !== 422) return undefined
+  const body = status === 409
+    ? Option.getOrUndefined(Schema.decodeUnknownOption(WorldFactCandidateConflict)(raw))
+    : Option.getOrUndefined(Schema.decodeUnknownOption(WorldFactCandidateUnprocessable)(raw))
+  return body && new WorldFactCandidateError({ status, body, message: body.message ?? `HTTP ${status}` })
+}
+
+function encodeRequest<Value, Encoded>(schema: Schema.Codec<Value, Encoded>, input: Value) {
+  return Schema.encodeEffect(schema)(input).pipe(Effect.mapError((error) => new DecodeError({ message: error.message })))
 }
 
 export interface ApiClientConfig {
@@ -268,7 +291,10 @@ export function createApiClient(config: ApiClientConfig) {
   function requestJson<Value>(
     path: string,
     schema: Schema.Decoder<Value>,
-    options?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; unauthenticated?: boolean },
+    options?: {
+      method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal; unauthenticated?: boolean
+      decodeFailure?: (status: number, raw: unknown) => ApiError | undefined
+    },
   ): Effect.Effect<Value, ApiError> {
     return Effect.gen(function* () {
       const headers: Record<string, string> = {
@@ -297,6 +323,11 @@ export function createApiClient(config: ApiClientConfig) {
       if (response.status === 401) {
         const message = yield* Effect.promise(() => extractErrorMessage(response))
         return yield* Effect.fail(new UnauthorizedError({ message }))
+      }
+      if (!response.ok && options?.decodeFailure) {
+        const raw = yield* Effect.promise(() => response.json().catch(() => null))
+        return yield* Effect.fail(options.decodeFailure(response.status, raw)
+          ?? new HttpError({ status: response.status, message: errorMessage(response, raw) }))
       }
       if (response.status === 409) {
         const conflict = yield* Effect.promise(() => response.json().catch(() => null))
@@ -658,6 +689,25 @@ export function createApiClient(config: ApiClientConfig) {
 
     getProactiveState(signal?: AbortSignal) {
       return requestJson('/v1/proactive/state', ProactiveState, { signal })
+    },
+
+    listFactCandidates(query: { readonly ids: readonly string[] }, signal?: AbortSignal) {
+      return encodeRequest(WorldFactCandidateQuery, query).pipe(Effect.flatMap((params) =>
+        requestJson(`/v1/proactive/fact-candidates?${new URLSearchParams(Object.entries(params))}`, WorldFactCandidateList, { signal })))
+    },
+
+    confirmFactCandidate(id: string, input: ConfirmWorldFactCandidateInput) {
+      return encodeRequest(ConfirmWorldFactCandidateInput, input).pipe(Effect.flatMap((body) =>
+        requestJson(`/v1/proactive/fact-candidates/${encodeURIComponent(id)}/confirm`, ConfirmWorldFactCandidateResult, {
+          method: 'POST', body, decodeFailure: decodeFactCandidateFailure,
+        })))
+    },
+
+    dismissFactCandidate(id: string, input: DismissWorldFactCandidateInput) {
+      return encodeRequest(DismissWorldFactCandidateInput, input).pipe(Effect.flatMap((body) =>
+        requestJson(`/v1/proactive/fact-candidates/${encodeURIComponent(id)}/dismiss`, DismissWorldFactCandidateResult, {
+          method: 'POST', body, decodeFailure: decodeFactCandidateFailure,
+        })))
     },
 
     undoProactiveCompletion(id: string, version: number) {

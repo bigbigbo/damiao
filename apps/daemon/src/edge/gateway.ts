@@ -4,13 +4,14 @@ import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
 import {
   AdvanceLastSeen, AmbientConnectorSource, AnswerDecision, AssistantSoul, Command, ComposioManagedAccount, ConflictError,
+  ConfirmWorldFactCandidateInput, DismissWorldFactCandidateInput,
   CreateMessage, CreateProactiveTodo, CreateSchedule, CreateThread, DecisionId, EventQuery, JsonValue,
   ConversationSearchInput,
   GenerateOrchestrationDraftInput, HerdrIntegrationInstallInput, HerdrRuntimeEnsureInput, MessageId, MiniAppEndpointMethod, MiniAppId, MiniAppManifest, NonBlank, NotFoundError, PageQuery,
   ProactiveFeedQuery, ProactivePresenceInput, RenameThread, RunSensorV2Input, ScheduleCommand, SetProactiveFocus, SourceId, StartComposioAuthInput, SteerBrainInput, UpdateComposioConfigInput, UpdateSchedule,
   ThreadId, ThreadListQuery, UpdateBrainModelConfig, UpdateCapabilities, UpdateColdIndexCapacity, UpdateConnectorV2Input,
   UpdateOrchestrationPreferencesInput, UpdateHerdrSettingsInput, UpdateProactivePreferences, UpdateProactiveTodo, UpdateSensorV2Input,
-  UpdateWorldFactInput, ValidationError, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
+  UpdateWorldFactInput, ValidationError, WorldFactCandidateQuery, WorldFactInput, maxImageAttachmentBytes, type BrainModelSettings, type EffectiveBrainModel,
   type ProactiveRunsPayload,
   AgentHomeUnavailable, BrainModelConnectivityInput, BrainModelSelectionError,
   DeclineCapabilityInput, DismissOnboardingRailInput, OnboardingModelPreviewQuery, SkipIcebreakerInput, StartOrRetryIcebreakerInput,
@@ -695,6 +696,26 @@ export function createGateway(
     app.post('/proactive/facts/:id/dismiss', async (context) => context.json(await runtime.runPromise(
       proactive.dismissFact(context.req.param('id')),
     )))
+    app.get('/proactive/fact-candidates', async (context) => {
+      context.header('Cache-Control', 'no-store')
+      return context.json(await runtime.runPromise(
+        Schema.decodeUnknownEffect(WorldFactCandidateQuery, { onExcessProperty: 'error' })(context.req.query())
+          .pipe(Effect.flatMap(proactive.factCandidates.list)),
+      ))
+    })
+    app.post('/proactive/fact-candidates/:id/confirm', async (context) => {
+      const result = await runtime.runPromise(jsonBody(context, ConfirmWorldFactCandidateInput, true)
+        .pipe(Effect.flatMap((input) => proactive.factCandidates.confirm(context.req.param('id'), input))))
+      if ('code' in result) {
+        return context.json(result, result.code === 'fact_board_full' || result.code === 'fact_expired' ? 422 : 409)
+      }
+      return context.json(result)
+    })
+    app.post('/proactive/fact-candidates/:id/dismiss', async (context) => {
+      const result = await runtime.runPromise(jsonBody(context, DismissWorldFactCandidateInput, true)
+        .pipe(Effect.flatMap((input) => proactive.factCandidates.dismiss(context.req.param('id'), input))))
+      return 'code' in result ? context.json(result, 409) : context.json(result)
+    })
     app.put('/proactive/preferences', async (context) => context.json(await runtime.runPromise(
       jsonBody(context, UpdateProactivePreferences, true).pipe(Effect.flatMap(proactive.updatePreferences)),
     )))

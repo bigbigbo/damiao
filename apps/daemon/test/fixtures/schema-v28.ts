@@ -1,13 +1,15 @@
-import { decisionExecutionsV29, initialSchema } from '../../src/platform/schema.js'
+import { decisionExecutionsV29, initialSchema, migrateV29ToV30Sql } from '../../src/platform/schema.js'
+
+export const withoutWorldFactCandidates = 'DROP TABLE IF EXISTS world_fact_candidates;'
 
 export const withoutExecutionLedger = `
   DROP TABLE IF EXISTS decision_execution_requests;
   DROP TABLE IF EXISTS decision_executions;
 `
 
-export const initialSchemaBeforeV29 = initialSchema.replace(decisionExecutionsV29, '')
+export const initialSchemaBeforeV29 = initialSchema.replace(decisionExecutionsV29, '').replace(migrateV29ToV30Sql, '')
 
-export const restoreV28Decisions = withoutExecutionLedger + `
+export const restoreV28Decisions = withoutWorldFactCandidates + withoutExecutionLedger + `
   CREATE TABLE decisions_v28 (
     id TEXT PRIMARY KEY,
     thread_id TEXT REFERENCES threads(id),

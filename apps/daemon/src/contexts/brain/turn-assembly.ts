@@ -13,7 +13,7 @@ import type { MiniAppHost } from '../mini-app/domain.js'
 import { proposeMiniAppTool } from '../mini-app/infra.js'
 import type { ProactiveAgentRequest } from '../proactive/agent.js'
 import type { ProactiveService } from '../proactive/service.js'
-import { proactiveCheckpointTool, proactiveTools } from '../proactive/tools.js'
+import { proactiveCheckpointTool, proactiveFactProposalTool, proactiveTools } from '../proactive/tools.js'
 import type { Schedules } from '../schedules/infra.js'
 import { scheduleTool } from '../schedules/tool.js'
 import type { CapabilitySettings } from './capabilities.js'
@@ -180,7 +180,7 @@ export function makeTurnAssembler({
       if (miniAppHost && miniAppGate && /小应用|mini[- ]?app|看板|面板|space/i.test(message.content)) {
         tools.push(proposeMiniAppTool(miniAppHost, miniAppGate))
       }
-      if (review) tools.push(proactiveCheckpointTool(review.checkpoint))
+      if (review) tools.push(proactiveCheckpointTool(review.checkpoint), proactiveFactProposalTool(review, isAccepting))
 
       const scheduleContext = schedules
         ? scheduleTimeContextPrompt.render({ utc: schedules.currentTime(), timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone })

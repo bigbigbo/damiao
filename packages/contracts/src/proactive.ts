@@ -1,5 +1,6 @@
-import { Schema } from 'effect'
-import { NonBlank, Timestamp } from './ids.js'
+import { Schema, SchemaGetter } from 'effect'
+import { MessageId, NonBlank, Timestamp } from './ids.js'
+import { Command } from './protocol.js'
 
 const text = (max: number) => NonBlank.check(Schema.isMaxLength(max))
 const optional = Schema.optionalKey
@@ -56,6 +57,63 @@ export const WorldFact = Schema.Struct({
   observedAt: Timestamp, status: WorldFactStatus, createdAt: Timestamp, updatedAt: Timestamp, version,
 })
 export type WorldFact = typeof WorldFact.Type
+
+const candidateFactKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._:-]{0,79}$/, {
+  message: 'factKey 仅允许小写字母、数字及 ._:-，须以字母或数字开头，长度为 1–80。',
+}))
+const candidateId = text(80).check(Schema.isPattern(/^[^\s,]+$/))
+const evidenceFeedIds = Schema.Array(NonBlank).check(Schema.isMaxLength(4))
+export const WorldFactCandidateStatus = Schema.Literals(['pending', 'confirmed', 'dismissed', 'expired', 'superseded'])
+export const WorldFactCandidateInput = Schema.Struct({
+  factKey: Schema.String.pipe(Schema.decodeTo(candidateFactKey, {
+    decode: SchemaGetter.transform((key) => key.trim().toLowerCase()),
+    encode: SchemaGetter.passthrough(),
+  })),
+  summary: text(500), scopeTags: optional(scopeTags), deadlineAt: optional(Timestamp),
+  expiresAt: optional(Timestamp), ttlDays: optional(between(3, 7)), evidenceFeedIds: optional(evidenceFeedIds),
+}).check(Schema.makeFilter(({ deadlineAt, expiresAt }) => !deadlineAt || !expiresAt || Date.parse(deadlineAt) <= Date.parse(expiresAt)))
+export type WorldFactCandidateInput = typeof WorldFactCandidateInput.Type
+
+export const WorldFactCandidate = Schema.Struct({
+  id: candidateId, messageId: MessageId, factKey: candidateFactKey, summary: NonBlank, impact: Schema.Literal('normal'), scopeTags,
+  deadlineAt: timeOrNull, expiresAt: Timestamp, candidateExpiresAt: Timestamp, sourceLabel: NonBlank, evidenceFeedIds,
+  observedAt: Timestamp, existingSummary: Schema.NullOr(NonBlank), status: WorldFactCandidateStatus,
+  promotedFactId: Schema.NullOr(NonBlank), version, createdAt: Timestamp, updatedAt: Timestamp, resolvedAt: timeOrNull,
+})
+export type WorldFactCandidate = typeof WorldFactCandidate.Type
+export const WorldFactCandidateRef = Schema.Struct({
+  kind: Schema.Literal('world_fact_candidate'), candidateId, factKey: candidateFactKey, summary: NonBlank,
+  expiresAt: Timestamp, deadlineAt: timeOrNull, sourceLabel: NonBlank,
+})
+export type WorldFactCandidateRef = typeof WorldFactCandidateRef.Type
+
+export const ConfirmWorldFactCandidateInput = Schema.Struct({ ...Command.fields, expectedVersion: version })
+export type ConfirmWorldFactCandidateInput = typeof ConfirmWorldFactCandidateInput.Type
+export const DismissWorldFactCandidateInput = ConfirmWorldFactCandidateInput
+export type DismissWorldFactCandidateInput = typeof DismissWorldFactCandidateInput.Type
+export const WorldFactCandidateQuery = Schema.Struct({
+  status: optional(Schema.Literal('pending')),
+  ids: optional(Schema.String.pipe(Schema.decodeTo(Schema.Array(candidateId).check(Schema.isMinLength(1), Schema.isMaxLength(50)), {
+    decode: SchemaGetter.transform((value) => value.split(',')),
+    encode: SchemaGetter.transform((ids) => ids.join(',')),
+  }))),
+}).check(Schema.makeFilter(({ status, ids }) => !status || !ids, { message: '请只指定 status 或 ids。' }))
+export type WorldFactCandidateQuery = typeof WorldFactCandidateQuery.Type
+export const WorldFactCandidateList = Schema.Struct({ candidates: Schema.Array(WorldFactCandidate) })
+export const ConfirmWorldFactCandidateResult = Schema.Struct({ candidate: WorldFactCandidate, fact: WorldFact })
+export type ConfirmWorldFactCandidateResult = typeof ConfirmWorldFactCandidateResult.Type
+export const DismissWorldFactCandidateResult = Schema.Struct({ candidate: WorldFactCandidate })
+export type DismissWorldFactCandidateResult = typeof DismissWorldFactCandidateResult.Type
+export const WorldFactCandidateConflict = Schema.Struct({
+  code: Schema.Literals(['candidate_expired', 'candidate_not_pending', 'version_conflict', 'global_fact_protected']),
+  candidate: WorldFactCandidate, message: optional(NonBlank),
+})
+export type WorldFactCandidateConflict = typeof WorldFactCandidateConflict.Type
+export const WorldFactCandidateUnprocessable = Schema.Struct({
+  code: Schema.Literals(['fact_board_full', 'fact_expired']),
+  candidate: WorldFactCandidate, message: NonBlank,
+})
+export type WorldFactCandidateUnprocessable = typeof WorldFactCandidateUnprocessable.Type
 
 export const ProactiveEngine = Schema.Literals(['auto', 'gemini', 'jev', 'main'])
 export const ProactivePreferences = Schema.Struct({

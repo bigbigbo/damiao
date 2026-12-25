@@ -81,3 +81,13 @@ test('capability suggestions reject a candidate declined before the reply commit
   checkAuthMutation('capability-suggestions.tla.ts', ' && !declined(candidate)', 'hintsAndWritesRespectDeclines',
     /<beginOffer\b[\s\S]*<acceptOffer\b[\s\S]*<decline\b[\s\S]*<saveReply\b[\s\S]*invalidRef = TRUE/)
 })
+
+test('world fact candidates detect an orphan when duplicate delivery does not skip insertion', () => {
+  checkAuthMutation('world-fact-candidates.tla.ts', "if (outcome !== 'sent') return", 'NoOrphanCandidateWithoutMessage',
+    /<WorkerCommitOrAbort\("duplicate"\)/, "if (outcome === 'abort') return")
+})
+
+test('world fact candidates detect replaying live state instead of the stored response', () => {
+  checkAuthMutation('world-fact-candidates.tla.ts', 'matching ? saved.status', 'IdempotentReplayConsistent',
+    /<Client(?:Confirm|Dismiss)\b[\s\S]*badReplay = TRUE/, 'matching ? candidate.status')
+})

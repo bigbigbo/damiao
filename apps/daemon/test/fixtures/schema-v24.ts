@@ -1,7 +1,7 @@
-import { withoutExecutionLedger } from './schema-v28.js'
+import { withoutExecutionLedger, withoutWorldFactCandidates } from './schema-v28.js'
 
 // Synthetic fixture only: real v25 rollback restores the pre-upgrade backup.
-export const legacySchemaFixtureSql = withoutExecutionLedger + `
+export const legacySchemaFixtureSql = withoutWorldFactCandidates + withoutExecutionLedger + `
   DROP TABLE deliveries;
   DROP TABLE decision_runs;
   DROP TABLE focus;

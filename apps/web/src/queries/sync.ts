@@ -233,6 +233,14 @@ export function applyBootstrapSnapshot(
   void queryClient.invalidateQueries({ queryKey: queryKeys.decisionDetails })
   void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
   void queryClient.invalidateQueries({ queryKey: queryKeys.schedules })
+  invalidateFactCandidates(queryClient)
+}
+
+export function invalidateFactCandidates(queryClient: QueryClient): void {
+  const filters = { queryKey: queryKeys.proactiveFactCandidates }
+  // Invalidation alone can reuse a request that started before the event if it has no cached data yet.
+  void queryClient.cancelQueries(filters)
+  void queryClient.invalidateQueries(filters)
 }
 
 export function applyBrainQueue(queryClient: QueryClient, brainQueue: BrainQueueSnapshot): void {
@@ -430,7 +438,7 @@ export async function applySseEvent(
   activeThreadId: ThreadId | null = null,
 ): Promise<void> {
   const generation = workspaceGeneration(queryClient)
-  if (shouldInvalidateLiveActivity(event.type)) {
+  if (shouldInvalidateLiveActivity(event.type) && !(event.type === 'proactive.changed' && event.entityId === 'fact_candidates')) {
     void queryClient.invalidateQueries({ queryKey: queryKeys.liveActivity })
   }
   const summary = parseEventSummary(event)
@@ -688,7 +696,9 @@ export async function applySseEvent(
   }
 
   if (event.type === 'proactive.changed') {
-    if (event.entityId === 'todos' || event.entityId === 'focus' || event.entityId === 'facts') {
+    if (event.entityId === 'fact_candidates') {
+      invalidateFactCandidates(queryClient)
+    } else if (event.entityId === 'todos' || event.entityId === 'focus' || event.entityId === 'facts') {
       void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveState })
     } else {
       void queryClient.invalidateQueries({ queryKey: queryKeys.proactive })

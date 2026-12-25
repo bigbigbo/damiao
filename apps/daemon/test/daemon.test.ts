@@ -296,7 +296,7 @@ test('core tables use WAL and foreign keys, and store transactions publish only 
       'proactive_facts', 'proactive_notifications', 'proactive_preferences', 'proactive_presence',
       'proactive_rechecks', 'proactive_token_usage', 'schedule_runs', 'schedules', 'threads', 'threads_fts',
       'threads_fts_config', 'threads_fts_content', 'threads_fts_data', 'threads_fts_docsize', 'threads_fts_idx', 'todos', 'touches',
-      'turn_action_receipts', 'world_facts',
+      'turn_action_receipts', 'world_fact_candidates', 'world_facts',
     ])
   }))
   const capability = () => 'value'

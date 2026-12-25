@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
 import {
-  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, defaultAssistantName,
+  AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, WorldFactCandidateRef, defaultAssistantName,
   type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
@@ -1010,6 +1010,7 @@ test('real Stage 2 Pi shares main tools, MCP, skills and standing context, write
     } })),
   ])
   const delivered = 'A verified change is ready.\n\nThe supporting draft is available.'
+  const candidateSummary = 'The release window moved back two days.'
   const connectorTool = 'mcp_review-wire__list_signals'
   let artifact: string | undefined
   const scripted = await loopbackModel(context, root, [
@@ -1021,6 +1022,7 @@ test('real Stage 2 Pi shares main tools, MCP, skills and standing context, write
       toolCallReply('bash', { command: `printf '%s' 'Verified draft' > ${JSON.stringify(artifact)}` })(send, response)
     },
     toolCallReply('proactive_checkpoint_note', { note: 'Checked fixture source at revision 1.' }),
+    toolCallReply('propose_world_fact', { factKey: 'release.window', summary: candidateSummary }),
     textReply(delivered),
     textReply('The draft is about a verified change.'),
   ])
@@ -1049,10 +1051,16 @@ test('real Stage 2 Pi shares main tools, MCP, skills and standing context, write
   const names = (request: typeof foreground) => request!.tools!.map(({ function: tool }) => tool.name).sort()
   const foregroundOnly = ['propose_profile_update', 'propose_orchestration_setup', 'suggest_capability_setup']
   assert.ok(names(foreground).includes('suggest_capability_setup'))
+  assert.ok(!names(foreground).includes('propose_world_fact'))
   assert.deepEqual(names(background), [
     ...names(foreground).filter((name) => !foregroundOnly.includes(name)),
-    'proactive_checkpoint_note',
+    'proactive_checkpoint_note', 'propose_world_fact',
   ].sort())
+  assert.equal(background?.tools?.find(({ function: tool }) => tool.name === 'propose_world_fact')?.function.parameters?.additionalProperties, false)
+  const deliveredMessage = (await daemon.settled(({ messages }) => messages.some(({ content }) => content === delivered)))
+    .messages.find(({ content }) => content === delivered)
+  const ref = Schema.decodeUnknownSync(WorldFactCandidateRef)(deliveredMessage?.refs[0])
+  assert.equal(ref.summary, candidateSummary)
   for (const name of [...nativeTools, 'schedule', 'todo', 'focus', 'world_fact', 'proactive_preferences', 'search_conversations', 'asset_path', 'asset', connectorTool]) {
     assert.ok(names(background).includes(name), name)
   }
@@ -1066,12 +1074,15 @@ test('real Stage 2 Pi shares main tools, MCP, skills and standing context, write
   assert.equal(spoken.length, 1)
   assert.match(JSON.stringify(spoken), /A verified change is ready/)
   assert.doesNotMatch(JSON.stringify(entries), /New external observations|Checked fixture source/)
+  assert.ok(!JSON.stringify(entries).includes(candidateSummary))
   assert.equal(await daemon.runtime.runPromise(store.read((db) =>
     db.prepare('SELECT briefing_notes FROM proactive_checkpoint WHERE id = 1').pluck().get())), 'Checked fixture source at revision 1.')
   await daemon.chat('What was your last proactive update about?')
   await daemon.settled(({ messages }) => messages.some(({ content }) => content === 'The draft is about a verified change.'))
-  assert.match(JSON.stringify(scripted.requests[6]?.messages), /A verified change is ready/)
-  assert.doesNotMatch(JSON.stringify(scripted.requests[6]?.messages), /Checked fixture source at revision 1/)
+  const foregroundHistory = JSON.stringify(scripted.requests.at(-1)?.messages)
+  assert.match(foregroundHistory, /A verified change is ready/)
+  assert.doesNotMatch(foregroundHistory, /Checked fixture source at revision 1/)
+  assert.ok(!foregroundHistory.includes(candidateSummary))
 })
 
 test('Stage 2 persists provider usage before a tool continuation times out and rejects side-chat creation clearly', { timeout: 15_000 }, async (context) => {

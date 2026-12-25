@@ -3,6 +3,7 @@ import type { Connection } from '../../platform/sqlite-store.js'
 import { readProgress } from './checkpoint.js'
 import { mainStatus } from './context.js'
 import { feedEvidenceReader } from './evidence.js'
+import { listRecentCandidateKeys } from './fact-candidates.js'
 import { readFeedDelta, type FeedSource } from './feeds.js'
 import { proactiveVolume } from './gate.js'
 import { parseProactivePreferences } from './preference-file.js'
@@ -41,6 +42,7 @@ export function renderWakeBriefing(db: Connection, now: Date, batch: ReturnType<
     focus,
     todos: todos.filter(({ state }) => state === 'open').map((todo) => ({ ...todo, completionCondition: conditions.get(todo.id) })),
     facts: facts.filter(({ sourceRef }) => !sourceRef?.startsWith('feed:')),
+    recentFactCandidateKeys: listRecentCandidateKeys(db, now),
     preferences: { rules: preferences.rules, excludedSources: preferences.excludedSources },
     recentMain, recentProactiveMessages: sent,
   }

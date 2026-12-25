@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { countOnboardingTurn, onboardingSummary, readOnboardingState, skipIcebreaker } from '../brain/onboarding-store.js'
 import { canPersistCapabilitySuggestion } from '../brain/capability-suggestions.js'
 import { pageActionReceipts } from './action-receipts.js'
-import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, isQuoteCandidate, quoteExcerpt, threadListLimit,
+import { ClientRequestId, ConflictError, DecisionId, MessageId, NotFoundError, QuoteRef, ThreadId, ValidationError, WorldFactCandidateRef, isQuoteCandidate, quoteExcerpt, threadListLimit,
   type AdvanceLastSeen, type AgentEvent, type AnswerDecision, type Bootstrap, type BriefingCategory, type BriefingItem,
   type CapabilitySuggestionRef, type CreateDecision, type CreateMessage, type CreateThread, type Decision, type EventSeq,
   type JsonValue, type LastSeen, type Message, type MessagePage, type MessageReadReceipt, type PageQuery, type Thread, type ThreadStatus,
@@ -429,6 +429,7 @@ function answerDecision({ db, appendEvent, now }: WriteTransaction, id: Decision
   return getDecision(db, id)
 }
 
+const isFactCandidateRef = Schema.is(WorldFactCandidateRef)
 function conversationHistoryBefore(db: Connection, threadId: ThreadId | null, beforeSeq: EventSeq): Message[] {
   return db.prepare<[ThreadId | null, number], MessageRow>(`
     SELECT ${messageColumns} FROM messages
@@ -436,7 +437,10 @@ function conversationHistoryBefore(db: Connection, threadId: ThreadId | null, be
       AND NOT EXISTS (SELECT 1 FROM json_each(messages.refs_json) AS ref
         WHERE ref.type = 'object' AND json_extract(ref.value, '$.kind') = 'world_fact_status')
     ORDER BY seq ASC
-  `).all(threadId, beforeSeq).map(decodeMessage)
+  `).all(threadId, beforeSeq).map((row) => {
+    const message = decodeMessage(row)
+    return { ...message, refs: message.refs.filter((ref) => !isFactCandidateRef(ref)) }
+  })
 }
 
 function brainContext(db: Connection, id: MessageId): TurnContext {

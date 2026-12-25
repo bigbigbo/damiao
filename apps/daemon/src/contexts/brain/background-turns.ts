@@ -186,13 +186,14 @@ export function makeProactiveAgent({ config, engine, provider, assembleTurn }: T
   const proactiveAgent: ProactiveAgentBridge = {
     run: (review, signal) => Effect.runPromise(Effect.gen(function* () {
       const message = syntheticBackgroundMessage(review.prompt)
+      let accepting = true
       const assembled = yield* assembleTurn(message, {
-        isAccepting: () => !signal.aborted, refs: [], sideChatRefs: [], review,
+        isAccepting: () => accepting && !signal.aborted, refs: [], sideChatRefs: [], review,
       })
       const text = yield* engine.infer({
         ...assembled, context: { message, history: [] }, sessionMode: 'ephemeral',
         onDelta() {}, tokenBudget: review.tokenBudget, costBudgetMicroUsd: review.costBudgetMicroUsd, onUsage: review.onUsage,
-      }).pipe(Effect.provideService(DaemonConfig, config))
+      }).pipe(Effect.provideService(DaemonConfig, config), Effect.ensuring(Effect.sync(() => { accepting = false })))
       return { text, name: assembled.soul.name }
     }), { signal }),
     withMainSession: (use, signal) => Effect.runPromise(

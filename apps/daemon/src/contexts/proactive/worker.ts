@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import type { WorldFactCandidateInput, WorldFactCandidateRef } from '@damiao/contracts'
 import { Cause, Effect, Queue, Result, Stream, type Context } from 'effect'
 import type { Connection, SqliteStore, WriteTransaction } from '../../platform/sqlite-store.js'
 import { withConnectorsConfigLock } from '../connectors/config.js'
@@ -10,12 +12,13 @@ import { interpretProactiveReply, readWakeBatch, renderWakeBriefing } from './de
 import { WAKE_THRESHOLD, type NativeDecision } from './decision-native.js'
 import { buildStage1State } from './decision-state.js'
 import { commitDelivery, notifyDelivery, syncPendingDeliveries } from './delivery.js'
+import { expireCandidates, insertPreparedCandidates, maxCandidatesPerRun, prepareCandidates } from './fact-candidates.js'
 import { dailyUsage, gate, logicalDay, ringAvailable, type GatePorts } from './gate.js'
 import { beginRun, diagnostics, finishRun, recordUsage } from './ledger.js'
 import { readProactivePreferencesFile } from './preference-file.js'
 import { fadeEligibleTodos } from './reducer.js'
 import { readPreferences } from './preferences.js'
-import { authorizedFeeds, type ProactiveService } from './service.js'
+import { authorizedFeeds, changed, type ProactiveService } from './service.js'
 
 const PATROL = 2 * 60 * 60_000
 const RETRY = [60_000, 5 * 60_000, 20 * 60_000] as const
@@ -62,7 +65,11 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
 
   async function maintain(signal: AbortSignal) {
     if (!ports.activeTurns()) await syncPending(signal).catch(() => undefined)
-    if (await write((tx) => fadeEligibleTodos(tx, now()))) {
+    if (await write((tx) => {
+      const time = now()
+      if (expireCandidates(tx.db, time)) changed(tx, 'fact_candidates')
+      return fadeEligibleTodos(tx, time)
+    })) {
       await Effect.runPromise(ports.project()).catch(() => undefined)
     }
   }
@@ -77,7 +84,7 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
   const startMain = (db: Connection, time: Date, snapshot: ReturnType<typeof readWakeBatch>, markdown: string,
     link?: Parameters<typeof beginRun>[4]) => ({
     prompt: !snapshot.patrol && !snapshot.feedIds.length ? null : renderWakeBriefing(db, time, snapshot, markdown),
-    run: beginRun(db, time, snapshot, 'main', link), ...remaining(db, time),
+    startedAt: time, run: beginRun(db, time, snapshot, 'main', link), ...remaining(db, time),
   })
 
   async function evaluate(patrol: boolean, attempts: number, context: Context.Context<never>, signal: AbortSignal): Promise<number | undefined> {
@@ -172,7 +179,8 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       if (!outcome.main) return outcome.wakeAt
       main = outcome.main
     }
-    const { run, prompt, tokenBudget, costBudgetMicroUsd } = main!
+    const { run, startedAt, prompt, tokenBudget, costBudgetMicroUsd } = main!
+    const staged = new Map<string, WorldFactCandidateInput>()
     let notes: string | undefined
     const finish = (db: Connection, time: Date, status: 'quiet' | 'applied' | 'sent', reason: string | null) => {
       if (notes !== undefined) db.prepare('UPDATE proactive_checkpoint SET briefing_notes = ? WHERE id = 1').run(notes)
@@ -186,12 +194,18 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         return
       }
       const result = await agent.run({
-        runId: run.id, prompt, tokenBudget, costBudgetMicroUsd,
+        runId: run.id, startedAt, prompt, tokenBudget, costBudgetMicroUsd,
+        feeds: snapshot.feeds.map(({ id, occurredAt }) => ({ id, occurredAt })),
         onUsage: (value) => {
           // Commit completed responses before an abort can settle the outer turn or close the store.
           if (!signal.aborted) Effect.runSync(store.write(({ db }) => recordUsage(db, run, value)))
         },
         checkpoint: (value) => { notes = value },
+        proposeFact: (draft) => {
+          if (!staged.has(draft.factKey) && staged.size >= maxCandidatesPerRun) return false
+          staged.set(draft.factKey, draft)
+          return true
+        },
       }, AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? 5 * 60_000)]))
       signal.throwIfAborted()
       const reply = interpretProactiveReply(result.text)
@@ -207,7 +221,17 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
           return { wakeAt }
         }
         const mode = reply?.mode === 'ring' && options.allowRing !== false && ringAvailable(tx.db, currentTime) ? 'ring' : 'quiet'
-        const delivery = reply ? commitDelivery(tx, currentTime, run.id, reply.content, mode, ports.hasStreams) : null
+        const prepared = reply && staged.size
+          ? prepareCandidates(tx.db, [...staged.values()], { runId: run.id, feeds: snapshot.feeds }, currentTime, randomUUID)
+          : []
+        const refs: WorldFactCandidateRef[] = prepared.map(({ id, factKey, summary, expiresAt, deadlineAt, sourceLabel }) => ({
+          kind: 'world_fact_candidate', candidateId: id, factKey, summary, expiresAt, deadlineAt, sourceLabel,
+        }))
+        const delivery = reply ? commitDelivery(tx, currentTime, run.id, reply.content, mode, ports.hasStreams, refs) : null
+        if (delivery && prepared.length) {
+          insertPreparedCandidates(tx.db, delivery.message.id, prepared)
+          changed(tx, 'fact_candidates')
+        }
         finish(tx.db, currentTime, delivery ? 'sent' : notes ? 'applied' : 'quiet', reply && !delivery ? 'duplicate' : null)
         return { delivery }
       }
@@ -233,6 +257,8 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
         setWake(db, wakeAt)
       })
       return wakeAt
+    } finally {
+      staged.clear()
     }
   }
 
@@ -261,7 +287,9 @@ export function makeProactiveWorker(ports: WorkerPorts, options: ProactiveWorker
       }
       yield* store.followEvents(bounds.maxSeq).pipe(Stream.runForEach((event) => {
         if (event.type === 'connectors.synced' || event.type === 'message.created' || event.type === 'message.read'
-          || event.type === 'brain.failed' || event.type === 'proactive.changed') return Queue.offer(wakes, undefined)
+          || event.type === 'brain.failed' || (event.type === 'proactive.changed' && event.entityId !== 'fact_candidates')) {
+          return Queue.offer(wakes, undefined)
+        }
         return Effect.void
       }), Effect.forkScoped)
       yield* Effect.forever(Effect.gen(function* () {

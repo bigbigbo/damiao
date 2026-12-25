@@ -1,5 +1,5 @@
 import { Schema } from 'effect'
-import { Decision } from '@damiao/contracts'
+import { Decision, WorldFactCandidateConflict, WorldFactCandidateUnprocessable } from '@damiao/contracts'
 
 export class UnauthorizedError extends Schema.TaggedError<UnauthorizedError>()(
   'UnauthorizedError',
@@ -24,6 +24,15 @@ export class HttpError extends Schema.TaggedError<HttpError>()(
   { status: Schema.Number, message: Schema.String },
 ) {}
 
+export class WorldFactCandidateError extends Schema.TaggedError<WorldFactCandidateError>()(
+  'WorldFactCandidateError',
+  {
+    status: Schema.Literals([409, 422]),
+    body: Schema.Union([WorldFactCandidateConflict, WorldFactCandidateUnprocessable]),
+    message: Schema.String,
+  },
+) {}
+
 export class NetworkError extends Schema.TaggedError<NetworkError>()(
   'NetworkError',
   { message: Schema.String },
@@ -39,6 +48,7 @@ export type ApiError =
   | CursorExpiredError
   | VersionConflictError
   | HttpError
+  | WorldFactCandidateError
   | NetworkError
   | DecodeError
 
@@ -48,6 +58,7 @@ export function isApiError(error: unknown): error is ApiError {
     || error instanceof CursorExpiredError
     || error instanceof VersionConflictError
     || error instanceof HttpError
+    || error instanceof WorldFactCandidateError
     || error instanceof NetworkError
     || error instanceof DecodeError
   )

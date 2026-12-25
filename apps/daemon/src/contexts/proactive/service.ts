@@ -1,13 +1,15 @@
 import { Context, Effect, Layer, Semaphore } from 'effect'
 import type {
+  ConfirmWorldFactCandidateInput, DismissWorldFactCandidateInput,
   CreateProactiveTodo, ProactiveFeedQuery, ProactiveState, SetProactiveFocus, UpdateProactivePreferences,
-  UpdateProactiveTodo, UpdateWorldFactInput, WorldFactInput,
+  UpdateProactiveTodo, UpdateWorldFactInput, WorldFactCandidateQuery, WorldFactInput,
 } from '@damiao/contracts'
 import { DaemonConfig } from '../../platform/config.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
 import { AmbientContextService } from '../connectors/domain.js'
 import { appendActionReceipt, findActionReceipt, type TurnActionContext } from '../conversation/action-receipts.js'
 import { dirtyVector, setWake } from './checkpoint.js'
+import { confirmCandidate, dismissCandidate, expireCandidates, FactCandidateRejected, listCandidates } from './fact-candidates.js'
 import { correctFact, dismissFact, listFacts, upsertFact } from './facts.js'
 import { readFeedPage } from './feeds.js'
 import { initializeProactivePreferencesFile, parseProactivePreferences, readProactivePreferencesFile } from './preference-file.js'
@@ -19,7 +21,7 @@ export function readState(db: Connection, now: Date): ProactiveState {
   return { todos: listTodos(db, now), focus: currentFocus(db), facts: listFacts(db, now), preferences: readPreferences(db, now) }
 }
 
-export function changed(tx: WriteTransaction, scope: 'todos' | 'focus' | 'facts' | 'preferences', version = 1, resumed = false) {
+export function changed(tx: WriteTransaction, scope: 'todos' | 'focus' | 'facts' | 'preferences' | 'fact_candidates', version = 1, resumed = false) {
   if (scope === 'focus') tx.db.prepare('UPDATE proactive_checkpoint SET focus_rev = focus_rev + 1 WHERE id = 1').run()
   if (scope === 'facts') tx.db.prepare('UPDATE proactive_checkpoint SET facts_rev = facts_rev + 1 WHERE id = 1').run()
   if (scope === 'preferences') setWake(tx.db)
@@ -125,6 +127,27 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       changed(tx, 'facts')
       return { id: factId, status: 'dismissed' as const }
     }),
+    factCandidates: {
+      list: (query: WorldFactCandidateQuery) => store.write((tx) => {
+        const now = new Date(tx.now)
+        if (expireCandidates(tx.db, now)) changed(tx, 'fact_candidates')
+        return listCandidates(tx.db, query, now)
+      }),
+      confirm: (id: string, input: ConfirmWorldFactCandidateInput) => store.command(`fact-candidate.confirm:${id}`, input, (tx) => {
+        const { response, changed: didChange } = confirmCandidate(tx.db, id, input.expectedVersion, new Date(tx.now))
+        if ('fact' in response) changed(tx, 'facts', response.fact.version)
+        if (didChange) changed(tx, 'fact_candidates', response.candidate.version)
+        return response
+      }).pipe(Effect.catchIf(
+        (error): error is FactCandidateRejected => error instanceof FactCandidateRejected,
+        (error) => Effect.succeed(error.response),
+      )),
+      dismiss: (id: string, input: DismissWorldFactCandidateInput) => store.command(`fact-candidate.dismiss:${id}`, input, (tx) => {
+        const { response, changed: didChange } = dismissCandidate(tx.db, id, input.expectedVersion, new Date(tx.now))
+        if (didChange) changed(tx, 'fact_candidates', response.candidate.version)
+        return response
+      }),
+    },
     updatePreferences: (input: UpdateProactivePreferences) => store.write((tx) => {
       const now = clock()
       const before = readPreferences(tx.db, now)

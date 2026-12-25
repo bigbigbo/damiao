@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Message } from '@damiao/contracts'
+import type { Message, WorldFactCandidateRef } from '@damiao/contracts'
 import { Effect } from 'effect'
 import { postAssistantMessage } from '../conversation/infra.js'
 import { notifyDesktop } from '../../platform/desktop-notification.js'
@@ -10,11 +10,11 @@ export type PiDelivery = Pick<Message, 'id' | 'content' | 'createdAt'>
 export type SyncProactivePi = (message: PiDelivery) => Promise<boolean>
 
 export function commitDelivery(tx: WriteTransaction, now: Date, runId: string,
-  content: string, mode: 'quiet' | 'ring', hasStreams: () => boolean) {
+  content: string, mode: 'quiet' | 'ring', hasStreams: () => boolean, refs: readonly WorldFactCandidateRef[] = []) {
   const material = fingerprint(content.replace(/\s+/gu, ' '))
   if (tx.db.prepare(`SELECT 1 FROM deliveries WHERE subject = 'proactive' AND intent_key = 'review' AND material_key = ?`).get(material)) return null
   const notifyVia = mode === 'ring' ? hasStreams() ? 'web' : 'daemon' : undefined
-  const message = postAssistantMessage(tx, null, content, [], { quiet: mode === 'quiet', notifyVia })
+  const message = postAssistantMessage(tx, null, content, refs, { quiet: mode === 'quiet', notifyVia })
   tx.db.prepare(`INSERT INTO deliveries (id,run_id,message_id,subject,intent_key,material_key,mode,sent_at)
     VALUES (?,?,?,'proactive','review',?,?,?)`).run(randomUUID(), runId, message.id, material, mode, now.toISOString())
   return { message, notifyVia }
