@@ -40,6 +40,25 @@ test('Mini-App iframe sandbox attribute forbids allow-same-origin and CSP blocks
   assert.equal(srcDoc.includes('Authorization'), false)
 })
 
+test('desktop srcdoc authorizes inline bridge and app scripts without granting external script access', (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original)
+    else Reflect.deleteProperty(globalThis, 'document')
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { querySelector: (selector: string) => selector === 'script[data-damiao-desktop]' ? { nonce: 'page-nonce' } : null },
+  })
+  const html = '<script>init()</script><script src="https://example.org/app.js"></script>'
+  for (const previewOnly of [true, false]) {
+    const srcDoc = buildSandboxedSrcDoc(html, 'bridge-nonce', { previewOnly })
+    assert.equal(srcDoc.match(/<script nonce="page-nonce">/g)?.length, 2)
+    assert.match(srcDoc, /<script src=/)
+    assert.match(srcDoc, /connect-src 'none'/)
+  }
+})
+
 test('parseBridgeMessage enforces channel and per-instance nonce validation', () => {
   const nonce = 'nonce-123'
 

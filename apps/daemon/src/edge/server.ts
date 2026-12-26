@@ -37,6 +37,7 @@ import { HerdrGateway } from '../platform/herdr-gateway.js'
 import { EventPubSub } from '../platform/event-pubsub.js'
 import { PluginHost } from '../platform/plugin-host.js'
 import { SqliteStore } from '../platform/sqlite-store.js'
+import { desktopWeb } from './desktop-web.js'
 import { createGateway } from './gateway.js'
 import { scaffoldAgentHomeLayout } from './agent-home.js'
 import { Pairing } from './pairing.js'
@@ -159,12 +160,14 @@ export async function createDaemon({
   }
 }
 
-export async function startDaemon({ port = defaultPort, ...options }: DaemonOptions & { port?: number } = {}) {
+export async function startDaemon({
+  port = defaultPort, webRoot, ...options
+}: DaemonOptions & { port?: number; webRoot?: string } = {}) {
   const { app, runtime, stop } = await createDaemon(options)
   try {
     const server = await runtime.runPromise(Effect.gen(function* () {
       const server = yield* Effect.acquireRelease(
-        Effect.sync(() => createAdaptorServer({ fetch: app.fetch })),
+        Effect.sync(() => createAdaptorServer({ fetch: webRoot ? desktopWeb(webRoot, app.fetch) : app.fetch })),
         (server) => Effect.promise(() => new Promise<void>((resolve, reject) => {
           if (!server.listening) return resolve()
           server.close((error) => error ? reject(error) : resolve())

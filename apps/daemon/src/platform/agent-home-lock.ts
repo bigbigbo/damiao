@@ -1,18 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
-import { createRequire } from 'node:module'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { AgentHomeUnavailable } from '@damiao/contracts'
 import Database from 'better-sqlite3'
 import { Context, Effect, Exit, Layer, Option, Scope } from 'effect'
-
-const { lockSync } = createRequire(import.meta.url)('proper-lockfile') as {
-  lockSync(directory: string, options: {
-    lockfilePath: string; realpath: boolean; stale: number; update: number; retries: number
-    onCompromised: () => void; fs: typeof fs
-  }): () => void
-}
+import lockfile from 'proper-lockfile'
 
 const unavailable = () => new AgentHomeUnavailable({ message: 'Agent Home 写锁不可用，请重启 Daemon。' })
 
@@ -121,7 +114,7 @@ export function acquireAgentHomeLock(directory: string, { stale = 15_000, update
           if (descriptor === undefined || matches()) fs.rmdirSync(...args)
         })) as typeof fs.rmdirSync,
       }
-      unlock = lockSync(home, {
+      unlock = lockfile.lockSync(home, {
         lockfilePath: lockPath, realpath: true, stale, update, retries: 0, onCompromised: compromise, fs: lockFs,
       })
       descriptor = fs.openSync(lockPath, fs.constants.O_RDONLY)
