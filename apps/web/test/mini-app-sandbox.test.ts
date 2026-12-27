@@ -26,6 +26,8 @@ test('Mini-App iframe sandbox attribute forbids allow-same-origin and CSP blocks
   assert.equal(MINI_APP_SANDBOX_ATTR.includes('allow-same-origin'), false)
   assert.match(MINI_APP_IFRAME_CSP, /default-src 'none'/)
   assert.match(MINI_APP_IFRAME_CSP, /connect-src 'none'/)
+  // Only HTTP response headers support frame-ancestors, never a srcdoc meta tag.
+  assert.doesNotMatch(MINI_APP_IFRAME_CSP, /frame-ancestors/)
 
   const nonce = createSandboxNonce()
   const untrustedHtml = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="connect-src *"><title>Test</title></head><body>Hi</body></html>`

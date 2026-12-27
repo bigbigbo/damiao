@@ -12,6 +12,8 @@ test('desktop child serves its bundled UI, pairs only over IPC and exits with it
   const directory = join(home, '.damiao')
   const index = '<!doctype html><script>init()</script>'
   await mkdir(join(web, 'assets'), { recursive: true })
+  await mkdir(join(web, 'damiao-scenes'))
+  await writeFile(join(web, 'damiao-scenes', 'idle.mp4'), 'fixture')
   await writeFile(join(web, 'index.html'), index)
   await writeFile(join(web, 'assets', 'main.js'), 'export default 1')
   await symlink(join(directory, 'token'), join(web, 'assets', 'secret.js'))
@@ -49,6 +51,9 @@ test('desktop child serves its bundled UI, pairs only over IPC and exits with it
     assert.equal(await page.text(), index.replace('<script>', `<script data-damiao-desktop nonce="${nonce}">`))
   }
   assert.equal(nonces.size, 2)
+  const video = await fetch(origin + '/damiao-scenes/idle.mp4')
+  assert.match(video.headers.get('content-type')!, /video\/mp4/)
+  assert.equal(await video.text(), 'fixture')
   const js = await fetch(origin + '/assets/main.js')
   assert.match(js.headers.get('content-type')!, /javascript/)
   assert.equal(await js.text(), 'export default 1')

@@ -14,7 +14,7 @@ DAMIAO_DIR="$trial/damiao" PI_CODING_AGENT_DIR="$trial/pi" pnpm desktop
 
 To use your regular profile, stop the CLI daemon first and run `pnpm desktop`. The default data directory is `~/.damiao`. Two daemons cannot own it at the same time. Back it up before trying a preview. Finder launches do not inherit API keys exported in a terminal. Configure a provider in Settings or use an existing Pi profile.
 
-Close the window to leave the daemon running. Click the Dock icon to reopen it. ⌘Q stops the app and its daemon. The app never takes over an existing daemon. Conversations, memory and daemon settings persist. Browser-only preferences such as theme use an in-memory session and reset on quit.
+Close the window to leave the daemon running. Click the Dock icon to reopen it. ⌘Q stops the app and its daemon. The app never takes over an existing daemon. Conversations, memory and daemon settings persist. On hide or normal quit, the app saves theme, sidebar collapse state, notification preferences, read markers and unsent text drafts in a per-Agent Home file under the app’s user data directory. These files contain plaintext drafts and use owner-only permissions. The desktop browser session keeps the daemon token in memory and excludes it from the snapshot. A forced termination can lose changes made since the last save.
 
 ## Check the staged app
 
@@ -24,6 +24,21 @@ pnpm desktop:smoke
 ```
 
 The smoke test copies the build outside the workspace, checks a local Pi extension and a restricted Mini-App worker, then launches the actual Electron renderer. It checks pairing, an authenticated bootstrap, renderer isolation and lock release on quit. On macOS it also hides and reopens the window. It uses a temporary profile and synthetic data.
+
+## Compare the Web and desktop workbenches
+
+Install the test browser once. If you already have Chromium, set the `CHROMIUM_PATH` environment variable to its executable instead.
+
+```sh
+pnpm --filter @damiao/desktop exec playwright install chromium
+pnpm desktop:parity
+```
+
+This builds both production bundles and runs them in separate Chromium and Electron windows against the same local daemon. Playwright uses a disposable Agent Home, Pi profile and browser profiles. The script checks onboarding, live task changes in both directions, conversations, a sandboxed Mini-App, settings, keyboard search and restoration after a full app restart. Both composers send a message through the daemon and Pi to a loopback-only test provider. Each request must produce one expected reply visible in both windows. It records screenshot pairs and writes `apps/desktop/out/parity/results.json` after a successful run. To repeat the checks on the same builds, use `pnpm --filter @damiao/desktop parity`.
+
+For each screenshot, the test requires the same viewport dimensions and checks for horizontal overflow. It fails if at least 1% of the pixels differ by more than 32 in any RGB channel or if the mean absolute channel difference reaches 1 on a 0–255 scale. The animated companion can be at different points in its loop.
+
+The macOS CI job runs the comparison and smoke test on pull requests and pushes to main. On Linux both windows use Chromium’s headless Ozone backend. These checks do not verify macOS permissions, Dock activation, native notifications, real provider sign-in or the signed installer.
 
 ## Create a local test build
 

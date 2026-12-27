@@ -1,6 +1,7 @@
 import { fork } from 'node:child_process'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, Menu, nativeTheme, shell } from 'electron'
+import { attachPreferences } from './preferences.js'
 import { canAccess, externalURL, workbenchURL } from './policy.js'
 
 function workbench(url: URL) {
@@ -14,9 +15,12 @@ function workbench(url: URL) {
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
       // Each launch has a fresh origin. Do not leave bearer tokens in the disk cache.
       partition: 'damiao',
+      preload: join(import.meta.dirname, 'preload.cjs'),
     },
   })
   const contents = window.webContents
+  const agentHome = resolve(app.getPath('home'), process.env.DAMIAO_DIR || '.damiao')
+  attachPreferences(contents, origin, app.getPath('userData'), agentHome)
   const session = contents.session
   session.setPermissionCheckHandler((sender, permission, source) =>
     sender === contents && canAccess(permission, source, origin))
@@ -85,8 +89,12 @@ function start() {
     event.preventDefault()
     if (quitting) return
     quitting = true
-    window?.destroy()
-    if (child.connected) child.disconnect()
+    // Let beforeunload persist drafts and close the SSE streams before the daemon exits.
+    const stop = () => { if (child.connected) child.disconnect() }
+    if (window && !window.isDestroyed()) {
+      window.once('closed', stop)
+      window.close()
+    } else stop()
     AbortSignal.timeout(10_000).addEventListener('abort', () => child.kill('SIGKILL'))
   })
   child.once('exit', () => {

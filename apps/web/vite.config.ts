@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync, watch } from "node:fs";
+import { existsSync, readFileSync, readdirSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -288,7 +288,13 @@ if (allowedHosts.some((name) => name.startsWith(".") || name.includes("*"))) {
   throw new Error("DAMIAO_WEB_ALLOWED_HOSTS requires exact host names");
 }
 
+// Some distributions ship just the animated GIFs. Avoid a failed media request per scene.
+const sceneVideos = readdirSync(join(import.meta.dirname, "public/damiao-scenes"))
+  .filter((name) => name.endsWith(".mp4"))
+  .map((name) => "/damiao-scenes/" + name);
+
 export default defineConfig({
+  define: { __DAMIAO_SCENE_VIDEOS__: JSON.stringify(sceneVideos) },
   plugins: [localHostTokenInjectPlugin(), depChangeRestartPlugin(), localPreviewPairPlugin(), previewGzipPlugin(), react(), tailwindcss()],
   optimizeDeps: {
     // Load lazy standalone ESM packages directly so Vite's dev dep optimizer cannot stall or

@@ -20,7 +20,6 @@ export const MINI_APP_IFRAME_CSP = [
   "connect-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
-  "frame-ancestors 'none'",
 ].join('; ')
 
 export function createSandboxNonce(): string {

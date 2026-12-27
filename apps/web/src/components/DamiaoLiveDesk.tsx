@@ -15,6 +15,7 @@ interface VisualLayer {
   readonly kind: 'video' | 'poster'
 }
 
+declare const __DAMIAO_SCENE_VIDEOS__: readonly string[]
 const CROSSFADE_DURATION_MS = 320
 
 function readMediaMatch(query: string, fallback: boolean): boolean {
@@ -92,7 +93,9 @@ export function DamiaoLiveDesk({
   )
 
   const activeSceneId = scene.id
-  const canMountVideo = !reducedMotion && (mobile || isDesktopViewport)
+  const motionEnabled = !reducedMotion && (mobile || isDesktopViewport)
+  const canMountVideo = motionEnabled &&
+    (typeof __DAMIAO_SCENE_VIDEOS__ === 'undefined' || __DAMIAO_SCENE_VIDEOS__.includes(scene.videoSrc))
   const currentPosterState = posterState[activeSceneId] ?? 'loading'
   const currentVideoState = videoState[activeSceneId] ?? 'loading'
   const showVideo = canMountVideo && currentVideoState === 'ready'
@@ -102,7 +105,7 @@ export function DamiaoLiveDesk({
   if (prevSceneId !== activeSceneId) {
     setPrevSceneId(activeSceneId)
     const prevKind: 'video' | 'poster' | null =
-      canMountVideo && videoState[prevSceneId] === 'ready'
+      motionEnabled && videoState[prevSceneId] === 'ready'
         ? 'video'
         : posterState[prevSceneId] === 'ready'
           ? 'poster'
@@ -264,7 +267,7 @@ export function DamiaoLiveDesk({
 
           {/* Departing Scene Layer (stays opaque underneath until incoming layer finishes fading in) */}
           {showDepartingLayer && departingVisual ? (
-            departingVisual.kind === 'video' && canMountVideo ? (
+            departingVisual.kind === 'video' && motionEnabled ? (
               <video
                 key={`departing-video-${departingVisual.sceneId}`}
                 data-testid="damiao-departing-video"

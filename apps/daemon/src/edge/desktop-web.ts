@@ -14,7 +14,7 @@ export function desktopWeb(root: string, gateway: Hono['fetch']) {
     const path = join(entry.parentPath, entry.name)
     const url = '/' + relative(root, path)
     if (url === '/index.html') index = readFileSync(path, 'utf8')
-    else if (/^\/(?:assets\/|damiao-scenes\/)?[^/.][^/]*\.(?:js|css|woff2?|png|gif|svg|webp|wasm)$/.test(url)) {
+    else if (/^\/(?:assets\/|damiao-scenes\/)?[^/.][^/]*\.(?:js|css|woff2?|png|gif|mp4|svg|webp|wasm)$/.test(url)) {
       files.set(url, serveStatic({ path }))
     }
   }

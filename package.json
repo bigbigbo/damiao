@@ -22,6 +22,7 @@
     "desktop": "pnpm --filter @damiao/desktop start",
     "desktop:build": "pnpm --filter @damiao/desktop build",
     "desktop:package": "pnpm --filter @damiao/desktop package",
+    "desktop:parity": "pnpm build && pnpm desktop:build && pnpm --filter @damiao/desktop parity",
     "desktop:smoke": "pnpm --filter @damiao/desktop smoke",
     "start": "pnpm --filter @damiao/daemon start",
     "dev:web": "pnpm --filter @damiao/web dev",

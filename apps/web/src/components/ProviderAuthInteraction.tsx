@@ -23,7 +23,10 @@ function AuthorizationLink({ url, copyCode }: { readonly url: string; readonly c
     </div>
     {state.copy !== 'idle' ? <p role="status">{state.copy === 'ok'
       ? '设备码已复制' : '剪贴板不可用，请选中上方设备码手动复制。'}</p> : null}
-    {state.open === 'ok' ? <p role="status">已打开授权页</p> : null}
+    {state.open === 'ok' ? <p role="status">{import.meta.env?.MODE === 'desktop' && safeUrl
+      ? <>已请求在系统浏览器中打开授权页。如果没有自动打开，请复制链接 <a className="wrap-anywhere underline"
+          href={url} target="_blank" rel="noreferrer">{url}</a></>
+      : '已打开授权页'}</p> : null}
     {safeUrl && state.open === 'blocked' ? <p role="status">弹窗未打开，请使用普通链接：
       <a className="wrap-anywhere underline" href={url} target="_blank" rel="noreferrer">{url}</a>
     </p> : null}
