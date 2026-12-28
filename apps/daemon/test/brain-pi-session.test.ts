@@ -517,6 +517,38 @@ test('a Pi coordination turn uses the name from SOUL.md in its model-facing prom
   assert.doesNotMatch(instructions, /\bDamiao\b/u)
 })
 
+test('Pi coordination accepts empty text, reports strict tool validation errors and stops at committed delivery', async (context) => {
+  const dirs = await fixture(context)
+  const { provider, requests } = await loopbackModel(context, dirs.root, [
+    textReply(''),
+    toolCallReply('deliver_final', { notMessage: 'synthetic invalid argument' }), textReply(''),
+    toolCallReply('deliver_final', { message: 'Fixture delivery' }),
+    httpErrorReply(400, 'fixture', 'Unexpected continuation after delivery'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  const delivered: unknown[] = []
+  const errors: string[] = []
+  const request = turnRequest({ message: message(1, 'user', 'Review complete'), history: [] }, {
+    cwd: dirs.stateDir, sessionMode: 'ephemeral', coordinationPrompt: { prompt: 'Coordinate only' }, customToolsOnly: true,
+    tools: [{
+      name: 'deliver_final', description: 'Deliver final output', parameters: Schema.Struct({ message: Schema.String }),
+      endsTurnOnCompletion: true,
+      async execute(input) {
+        delivered.push(input)
+        return { status: 'delivered', __endProactiveTurn: true }
+      },
+    }],
+    onActivity({ step }) { if (step?.status === 'error' && step.toolName) errors.push(step.toolName) },
+  })
+  assert.equal(await infer(request), '')
+  assert.equal(await infer(request), '')
+  assert.deepEqual(errors, ['deliver_final'])
+  assert.deepEqual(delivered, [])
+  assert.equal(await infer(request), '')
+  assert.deepEqual(delivered, [{ message: 'Fixture delivery' }])
+  assert.equal(requests.length, 4)
+})
+
 /** Asks the session's extensions whether a tool call may run; nothing is executed. */
 async function toolCallGuard(context: TestContext) {
   const { root, stateDir } = await fixture(context)

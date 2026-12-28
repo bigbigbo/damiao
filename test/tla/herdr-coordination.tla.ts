@@ -2,7 +2,7 @@
 // and its epoch fence; bound follow-up prompts, session continuations, and worker replies to one each.
 let session: 'active' | 'delivered' | 'stopped' = 'active'
 let worker: 'working' | 'needs_input' | 'completed' | 'exited' = 'working'
-let turn: 'idle' | 'inference' | 'prompt_ready' | 'prompt_sent' = 'idle'
+let turn: 'idle' | 'inference' | 'prompt_ready' | 'prompt_sent' | 'delivery_committed' = 'idle'
 let currentLease = false
 let queued = false
 let parked: 'none' | 'worker' | 'session' | 'legacy' | 'legacy_pause' = 'none'
@@ -10,6 +10,7 @@ let siblingParked = false
 let paused = false
 let failures = 0
 let finalReports = 0
+let finalJournalSettled = false
 let followUpSent = false
 let answered = false
 let continued = false
@@ -41,7 +42,7 @@ export function paneExit() {
   queued = true
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:141-158,188-211:
+// herdr-coordinator.ts:128-149,183-198:
 // wake/backoff expires, then claim the session lease and snapshot pending events.
 /** @fair */
 export function claimTurn() {
@@ -50,7 +51,7 @@ export function claimTurn() {
   currentLease = true
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:54-62,434-474: the prompt tool
+// herdr-worker-io.ts:29-36; herdr-coordinator.ts:473-509: the prompt tool
 // journals the action, then starts the gateway call inside the final fence.
 export function prepareFollowUp() {
   if (!currentLease || turn !== 'inference' || worker !== 'completed' || parked !== 'none' || followUpSent) return
@@ -71,7 +72,7 @@ export function confirmFollowUp() {
   finishTurn()
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:499-518,282-307.
+// herdr-coordinator.ts:294-325,537-556.
 /** @fair */
 export function askUser() {
   if (!currentLease || turn !== 'inference' || worker !== 'needs_input' || parked !== 'none') return
@@ -79,7 +80,7 @@ export function askUser() {
   finishTurn()
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:499-518:
+// herdr-coordinator.ts:537-556:
 // Session decisions pause without linking a question to a worker. Also explore
 // previously persisted last-turn escalations, mislabeled as worker questions.
 export function pauseForDecision(legacy: boolean) {
@@ -95,7 +96,7 @@ export function pauseForDecision(legacy: boolean) {
   finishTurn()
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:311-331,77-86:
+// herdr-coordinator.ts:65-74,345-356:
 // an unsettled/failed turn keeps events queued; the fourth failure parks the session.
 export function failTurn(siblingBlocked: boolean) {
   if (!currentLease || turn === 'idle') return
@@ -116,7 +117,7 @@ function finishTurn() {
   currentLease = false
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:554-631;
+// herdr-reply.ts:58-98;
 // herdr-session.ts:106-157. Reserve, fence gateway dispatch, then commit the
 // confirmed reply, which invalidates an in-flight turn by changing the epoch.
 export function beginReply() {
@@ -186,13 +187,26 @@ function invalidateTurnForReply() {
   queued = true
 }
 
-// apps/daemon/src/contexts/brain/herdr-coordinator.ts:519-542: terminal roster
-// recheck, final chat message and close are in the same store transaction.
+// herdr-coordinator.ts:557-584: deliver_final commits the message, consumes events and
+// closes the lease together. A stale busy listing matters only for non-exited workers.
 /** @fair */
-export function deliverFinal() {
+export function deliverFinal(staleBusyListing: boolean) {
   if (!currentLease || turn !== 'inference' || (worker !== 'completed' && worker !== 'exited') || parked !== 'none' || siblingParked) return
+  if (staleBusyListing && worker !== 'exited') return
   finalReports += 1
   session = 'delivered'
+  queued = false
+  failures = 0
+  currentLease = false
+  turn = 'delivery_committed'
+}
+
+// pi-session.ts terminates the SDK turn on the committed result. Whether the
+// inference bridge returns or throws while unwinding, attempt() journals settlement.
+/** @fair */
+export function finishDelivery() {
+  if (turn !== 'delivery_committed') return
+  finalJournalSettled = true
   finishTurn()
 }
 
@@ -207,7 +221,7 @@ export function stopSession() {
 
 /** @fair */
 export function releaseStaleTurn() {
-  if (!currentLease && turn !== 'idle') turn = 'idle'
+  if (!currentLease && turn !== 'idle' && turn !== 'delivery_committed') turn = 'idle'
 }
 
 /** @fair */
@@ -218,6 +232,8 @@ export function finishRefusedPrompt() {
 export const oneFinalReport = () =>
   finalReports <= 1 && (session === 'delivered') === (finalReports === 1) &&
   (session !== 'delivered' || (parked === 'none' && !siblingParked))
+export const committedDeliveryNeverRetries = () =>
+  session !== 'delivered' || (!queued && !currentLease && failures === 0 && (finalJournalSettled || turn === 'delivery_committed'))
 export const breakerPauses = () => failures < 4 || (paused && turn === 'idle' && !currentLease)
 export const noStaleParkingAfterResume = () =>
   session !== 'active' || paused || (parked !== 'session' && parked !== 'legacy' && !siblingParked)
@@ -239,6 +255,11 @@ const terminalOrWaitingForUser = () => session !== 'active' || paused || parked 
 
 /** @eventually */
 export const reachesTerminalOrUserInput = () => terminalOrWaitingForUser()
+
+const deliveryJournaled = () => finalJournalSettled
+
+/** @leadsTo deliveryJournaled */
+export const postedDeliverySettles = () => turn === 'delivery_committed'
 
 /** @leadsTo terminalOrWaitingForUser */
 export const everyActiveRoundMakesProgress = () => !terminalOrWaitingForUser()

@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Effect, Layer, ManagedRuntime } from 'effect'
-import { HerdrCoordinator, herdrReplyTool } from '../src/contexts/brain/herdr-coordinator.js'
-import type { InferenceRequest } from '../src/contexts/brain/domain.js'
+import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
+import { TestClock } from 'effect/testing'
+import { HerdrCoordinator } from '../src/contexts/brain/herdr-coordinator.js'
+import { InferenceError, type InferenceRequest } from '../src/contexts/brain/domain.js'
 import { HerdrObserver } from '../src/contexts/brain/herdr-observer.js'
-import { activeHerdrSession, awaitingHerdrReplies, getSessionWorker, needsHerdrInput, recordHerdrEvent, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
+import { herdrReplyTool } from '../src/contexts/brain/herdr-reply.js'
+import { activeHerdrSession, awaitingHerdrReplies, getSessionWorker, markHerdrExit, needsHerdrInput, recordHerdrEvent, sessionWorkers } from '../src/contexts/brain/herdr-session.js'
 import { HerdrOrchestration } from '../src/contexts/brain/herdr-dispatch.js'
 import { herdrScreenFingerprints, readHerdrFile } from '../src/contexts/brain/herdr-worker-io.js'
 import { postAssistantMessage, postUserMessage } from '../src/contexts/conversation/infra.js'
@@ -76,23 +78,26 @@ async function rig(t: TestContext) {
   const events = () => read((db) => db.prepare<[], { type: string; dedupe_key: string; detail_json: string }>(
     'SELECT type, dedupe_key, detail_json FROM herdr_events ORDER BY seq',
   ).all())
+  const turns = () => read((db) => db.prepare<[], { detail_json: string }>(`
+    SELECT detail_json FROM herdr_events WHERE type = 'action' AND worker_id IS NULL ORDER BY seq
+  `).all().map(({ detail_json }) => JSON.parse(detail_json)))
   const enqueue = () => write(({ db }) => {
     needsHerdrInput(db, getSessionWorker(db, 'worker')!, 'blocked', Date.now() - 2000)
     db.prepare("UPDATE herdr_sessions SET wake_at = 0 WHERE id = 'session'").run()
   })
   const history: InferenceRequest['context']['history'][number][] = []
-  const coordinator = (script: (request: InferenceRequest) => Promise<unknown>,
+  const coordinator = (script: Options['infer'],
     background: Options['runInBackground'] = (attempt, signal) => attempt(signal),
     syncMessage: Options['syncMessage'] = async ({ content }) => { synchronized.push(content) }, preferences = () => '',
-    coordinatorStore = store) =>
+    coordinatorStore = store, clock = Effect.runSync(Clock.Clock)) =>
     new HerdrCoordinator({
-      store: coordinatorStore, gateway, directory, enabled: () => true, context: async () => ({ message: origin, history: [...history] }),
+      store: coordinatorStore, gateway, clock, directory, enabled: () => true, context: async () => ({ message: origin, history: [...history] }),
       preferences, runInBackground: background, infer: script, syncMessage, orchestration,
     })
   const apply = (request: InferenceRequest, name: string, input: object) => request.tools.find((tool) => tool.name === name)!.execute(input)
   const answer = (request: InferenceRequest, basis: object, keys = ['Enter'], token = herdrScreenFingerprints(screen).screenToken) =>
     apply(request, 'answer_worker', { worker: 'worker', keys, basis, screenToken: token })
-  return { directory, repo, origin, gateway, store, orchestration, agents, placements, row, events, enqueue, coordinator, history, inputs, synchronized, live, write, read, answer, apply,
+  return { directory, repo, origin, gateway, store, orchestration, agents, placements, row, events, turns, enqueue, coordinator, history, inputs, synchronized, live, write, read, answer, apply,
     setScreen(value: string) { screen = value } }
 }
 
@@ -343,6 +348,7 @@ test('an interrupted attempt re-reads the epoch, screen and latest conversation 
   await coordinator.run('session')
   assert.equal(runs, 2)
   assert.equal(r.inputs.length, 1)
+  assert.deepEqual((await r.turns()).map(({ outcome, attempt }) => [outcome, attempt]), [['aborted', 1], ['tool_rejected', 1]])
 })
 
 test('read_file checks physical roots, Agent Home and dotenv files', async (t) => {
@@ -661,41 +667,95 @@ test('a completed worker survives a text-only turn and delivers after the tool r
   assert.equal(await r.read((db) => db.prepare('SELECT status FROM herdr_sessions').pluck().get()), 'delivered')
 })
 
-test('four empty coordination turns keep the completion event and notify the user once', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'] })
-  const r = await rig(t)
-  await observeCompletion(r)
-  let attempts = 0
-  const coordinator = r.coordinator(async () => { attempts++ })
-  for (const backoff of [4000, 8000, 16000, 0]) {
-    await coordinator.run('session')
-    assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
-    if (backoff) {
-      assert.equal(await wakeAt(r), Date.now() + backoff)
-      assert.deepEqual(r.synchronized, [])
-      t.mock.timers.setTime(await wakeAt(r))
+test('four failures preserve the events and pause exactly once with a classified notice', async (t) => {
+  for (const [expected, notice, errorKind] of [
+    ['unsettled', /没有调用成功的结算或推进动作/, 'no_progress'],
+    ['tool_rejected', /工具调用被拒绝/, 'invalid_arguments'],
+    ['infer_error', /模型调用失败/, 'InferenceError'],
+    ['timeout', /单轮超时/, 'TimeoutError'],
+  ] as const) await t.test(expected, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'] })
+    const warn = t.mock.method(console, 'warn', () => {})
+    const error = t.mock.method(console, 'error', () => {})
+    const r = await rig(t)
+    const clockRuntime = ManagedRuntime.make(TestClock.layer())
+    t.after(() => clockRuntime.dispose())
+    const clock = await clockRuntime.runPromise(Clock.Clock)
+    await observeCompletion(r)
+    const completionSeq = await r.read((db) => db.prepare("SELECT seq FROM herdr_events WHERE type = 'completed'").pluck().get())
+    let attempts = 0
+    let markStarted: () => void
+    const coordinator = r.coordinator(async (request, signal) => {
+      attempts++
+      assert.deepEqual((await r.turns()).at(-1), { phase: 'preparing', outcome: 'running', attempt: attempts, events: [completionSeq] })
+      if (expected === 'timeout') return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        markStarted()
+      })
+      if (expected === 'infer_error') throw new InferenceError({
+        message: `Fixture inference outage token=private-provider-value ${'x'.repeat(300)}\nprivate-terminal-line`,
+      })
+      if (expected === 'tool_rejected') await r.apply(request, 'deliver_final', { invalid: 'private-tool-input' })
+      return 'private-free-text'
+    }, undefined, undefined, undefined, undefined, clock)
+    for (const [index, backoff] of [4000, 8000, 16000, 0].entries()) {
+      const started = new Promise<void>((resolve) => { markStarted = resolve })
+      const running = coordinator.run('session')
+      if (expected === 'timeout') {
+        await started
+        await clockRuntime.runPromise(TestClock.adjust('179 seconds'))
+        assert.equal((await r.turns()).at(-1).outcome, 'running')
+        await clockRuntime.runPromise(TestClock.adjust('1 second'))
+      }
+      await running
+      assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+      const details = (await r.turns()).at(-1)
+      assert.deepEqual([details.phase, details.outcome, details.errorKind, details.attempt, details.events, details.durationMs],
+        [expected === 'unsettled' || expected === 'tool_rejected' ? 'settlement' : 'inference',
+          expected, errorKind, index + 1, [completionSeq], expected === 'timeout' ? 180_000 : 0])
+      assert.equal(details.tools.length, expected === 'tool_rejected' ? 1 : 0)
+      if (expected === 'tool_rejected') assert.deepEqual(details.tools[0], {
+        name: 'deliver_final', status: 'rejected', errorKind: 'invalid_arguments', errorSummary: '工具参数不符合声明。',
+      })
+      if (backoff) {
+        assert.equal(await wakeAt(r), Date.now() + backoff)
+        assert.deepEqual(r.synchronized, [])
+        t.mock.timers.setTime(await wakeAt(r))
+      }
     }
-  }
-  await coordinator.run('session')
-  assert.equal(attempts, 4)
-  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
-  assert.equal(r.synchronized.length, 1)
-  assert.match(r.synchronized[0]!, /连续 4 次失败.*builder/)
+    await coordinator.run('session')
+    assert.equal(attempts, 4)
+    assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
+    assert.equal((await r.turns()).length, 4)
+    assert.equal(r.synchronized.length, 1)
+    assert.match(r.synchronized[0]!, /^后台协调连续 4 次失败，暂时无法继续。当前工位：builder/)
+    assert.match(r.synchronized[0]!, notice)
+    const logs = [...warn.mock.calls, ...error.mock.calls].map(({ arguments: args }) => args.at(-1))
+    assert.deepEqual(logs.map(({ outcome }) => outcome), Array(4).fill(expected))
+    assert.doesNotMatch(JSON.stringify([logs, await r.turns(), r.synchronized]), /private-(?:provider|terminal|tool|free)/)
+    if (expected === 'infer_error') {
+      assert.match(logs[0].errorSummary, /Fixture inference outage token=\[REDACTED\]/)
+      assert.equal(logs[0].errorSummary.length, 240)
+    }
+  })
 })
 
-test('a rejected final tool followed by text retries without logging the rejected input', async (t) => {
+test('a tool rejected before execute is not mistaken for a missing tool call', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] })
   const warn = t.mock.method(console, 'warn', () => {})
   const r = await rig(t)
   await observeCompletion(r)
   const coordinator = r.coordinator(async (request) => {
-    const result = await r.apply(request, 'deliver_final', { invalid: 'private-tool-input' })
-    assert.match(JSON.stringify(result), /"status":"rejected"/)
-    return '不再尝试交付。'
+    request.onActivity?.({ phase: 'thinking',
+      step: { kind: 'tool', id: 'runtime-rejection', toolName: 'deliver_final', label: 'private-tool-input', status: 'error' } })
+    return ''
   })
   await coordinator.run('session')
   assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
   assert.equal(await wakeAt(r), Date.now() + 4000)
+  assert.deepEqual((await r.turns())[0].tools.map(({ name, status, errorKind }: Record<string, string>) => [name, status, errorKind]),
+    [['deliver_final', 'rejected', 'tool_runtime_error']])
+  assert.equal((await r.turns())[0].outcome, 'tool_rejected')
   const log = JSON.stringify(warn.mock.calls.map(({ arguments: args }) => args))
   assert.match(log, /deliver_final/)
   assert.doesNotMatch(log, /private-tool-input/)
@@ -708,6 +768,18 @@ test('a silent note while a worker is still working consumes the event without r
   await r.coordinator(async (request) => r.apply(request, 'note', { text: '静待另一工位完成。' })).run('session')
   assert.deepEqual(await pendingEvents(r), [])
   assert.ok(await wakeAt(r) <= Date.now())
+  assert.deepEqual(r.synchronized, [])
+  assert.deepEqual((await r.turns()).map(({ outcome, tools }) => [outcome, tools]), [['observing', [{ name: 'note', status: 'ok' }]]])
+})
+
+test('an epoch change journals a fenced attempt without consuming its batch', async (t) => {
+  const r = await rig(t)
+  await observeCompletion(r)
+  await r.coordinator(async () => {
+    await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET epoch = epoch + 1'))
+  }).run('session')
+  assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+  assert.deepEqual((await r.turns()).map(({ outcome, errorKind }) => [outcome, errorKind]), [['fenced', 'stale_lease']])
   assert.deepEqual(r.synchronized, [])
 })
 
@@ -979,6 +1051,29 @@ test('deliver_final returns and synchronizes even when best-effort workspace clo
   await r.orchestration.withEndpoint(async () => {})
   assert.equal(await r.read((db) => db.prepare('SELECT status FROM herdr_sessions').pluck().get()), 'delivered')
   assert.equal((await r.row()).status, 'live', 'failed close leaves the ledger available for retry')
+})
+
+test('an exited worker does not veto final delivery through a stale live snapshot', async (t) => {
+  const r = await rig(t)
+  await observeCompletion(r)
+  const released = await anotherWorker(r, 'released', 'working')
+  await r.write(({ db }) => db.prepare("UPDATE herdr_workers SET status = 'released' WHERE id = 'released'").run())
+  released.status = 'working'
+  t.mock.method(r.gateway, 'listAgents', async () => {
+    const stale = [{ ...r.live, status: 'working' }, released]
+    await r.write(({ db }) => markHerdrExit(db, getSessionWorker(db, 'worker')!))
+    return stale
+  })
+  const coordinator = r.coordinator(async (request) => {
+    assert.equal(request.tools.find(({ name }) => name === 'deliver_final')?.endsTurnOnCompletion, true)
+    assert.match(JSON.stringify(await r.apply(request, 'deliver_final', { message: '交付完成。' })), /"status":"delivered"/)
+    throw new Error('Fixture failure after the final commit')
+  })
+  await coordinator.run('session')
+  await coordinator.run('session')
+  assert.deepEqual(r.synchronized, ['交付完成。'])
+  assert.deepEqual(await pendingEvents(r), [])
+  assert.deepEqual((await r.turns()).map(({ outcome, tools }) => [outcome, tools]), [['settled', [{ name: 'deliver_final', status: 'ok' }]]])
 })
 
 test('spawn_worker enforces physical roots, quota, explicit permissions, trust and a fenced replacement', async (t) => {
@@ -1284,6 +1379,29 @@ test('a worker reply to a legacy pause clears the settled sibling link and unblo
   t.mock.timers.setTime(await wakeAt(r))
   await r.coordinator((request) => r.apply(request, 'deliver_final', { message: '交付完成。' })).run('session')
   assert.deepEqual(r.synchronized, ['交付完成。'])
+})
+
+test('a scope-less legacy failure notice remains resumable after a newer worker question', async (t) => {
+  const r = await rig(t)
+  await anotherWorker(r, 'independent', 'working')
+  await r.write((tx) => {
+    tx.db.exec("UPDATE herdr_workers SET state = 'needs_input' WHERE id = 'independent'")
+    const legacy = postAssistantMessage(tx, null, '后台协调连续 4 次失败，暂时无法继续。当前工位：builder。你可以答复工位，或等模型恢复后让我继续。', [
+      { kind: 'herdr_question', sessionId: 'session', workerIds: ['worker'] },
+    ])
+    const independent = postAssistantMessage(tx, null, '另一个工位的问题。', [
+      { kind: 'herdr_question', scope: 'worker', sessionId: 'session', workerIds: ['independent'] },
+    ])
+    const park = tx.db.prepare('UPDATE herdr_workers SET question_message_id = ? WHERE id = ?')
+    park.run(legacy.id, 'worker')
+    park.run(independent.id, 'independent')
+    tx.db.exec('UPDATE herdr_sessions SET needs_attention = 1')
+  })
+  const answer = await r.write((tx) => postUserMessage(tx, '继续。'))
+  assert.deepEqual(await herdrReplyTool({ ...r, messageId: answer.id, threadId: null, isAccepting: () => true, wake() {} })
+    .execute({ worker: 'worker', keys: ['Enter'] }), { status: 'sent' })
+  assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 0)
+  assert.ok(await r.read((db) => getSessionWorker(db, 'independent')?.questionMessageId))
 })
 
 test('continuing a legacy pause clears stale links but preserves genuine blocked and exited questions', async (t) => {

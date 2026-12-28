@@ -290,6 +290,8 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
           if (lastAssistant?.stopReason === 'error') {
             throw await providerFailure(lastAssistant, 'Model error')
           }
+          // Herdr settles from tool outcomes, not assistant text (including a successful empty response).
+          if (request.coordinationPrompt) return text
           const reply = text || (request.onActivity ? lastNonemptyText : '')
           if (!reply) throw new InferenceError({ message: 'Inference returned an empty response.' })
           return reply

@@ -2,6 +2,7 @@ import type { JsonValue, Message, MessageId, ThreadId } from '@damiao/contracts'
 import { Schema } from 'effect'
 import type { Connection } from '../../platform/sqlite-store.js'
 import { workerColumns, type WorkerRow } from './herdr-ledger.js'
+import { herdrFailureNoticePrefix } from './herdr-turn-diagnostics.js'
 import { nonblankHerdrText } from './herdr-worker-io.js'
 
 export type HerdrSession = {
@@ -120,16 +121,16 @@ export function clearHerdrQuestion(db: Connection, worker: WorkerRow, userMessag
 }
 
 export function resumeHerdrSession(db: Connection, id: string, threadId: ThreadId | null, userMessageId: MessageId, answeredQuestion?: MessageId) {
-  const questions = db.prepare<[string, ThreadId | null, MessageId], { id: MessageId; scope: 'worker' | 'session'; beforeReply: number }>(`
+  const questions = db.prepare<[string, string, ThreadId | null, MessageId], { id: MessageId; scope: 'worker' | 'session'; beforeReply: number }>(`
     SELECT q.id, q.seq < u.seq AS beforeReply, CASE WHEN ref.json ->> (ref.fullkey || '.scope') = 'session' OR (ref.json ->> (ref.fullkey || '.scope') IS NULL AND (
-      q.content GLOB '本段协调已用完 [0-9]* 轮。当前工位：*' OR q.content LIKE '后台协调连续 4 次失败，暂时无法继续。当前工位：%'
+      q.content GLOB '本段协调已用完 [0-9]* 轮。当前工位：*' OR q.content LIKE ?
     )) THEN 'session' ELSE 'worker' END AS scope
     FROM herdr_sessions s JOIN messages u ON u.thread_id IS s.thread_id JOIN messages q ON q.thread_id IS u.thread_id, json_each(q.refs_json) AS ref
     WHERE s.id = ? AND s.status = 'active' AND s.needs_attention = 1
       AND ref.json ->> (ref.fullkey || '.kind') = 'herdr_question' AND ref.json ->> (ref.fullkey || '.sessionId') = s.id
       AND q.role = 'assistant' AND u.thread_id IS ? AND u.id = ? AND u.role = 'user'
     ORDER BY q.seq DESC
-  `).all(id, threadId, userMessageId)
+  `).all(`${herdrFailureNoticePrefix}%`, id, threadId, userMessageId)
   const latest = questions[0]
   if (!latest?.beforeReply) return false
   const sessionIds = questions.filter(({ scope }) => scope === 'session').map(({ id }) => id)
