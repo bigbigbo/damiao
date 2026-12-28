@@ -689,7 +689,10 @@ test('four failures preserve the events and pause exactly once with a classified
       attempts++
       assert.deepEqual((await r.turns()).at(-1), { phase: 'preparing', outcome: 'running', attempt: attempts, events: [completionSeq] })
       if (expected === 'timeout') return new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        signal.addEventListener('abort', () => {
+          reportToolError(request, 'read_worker')
+          reject(signal.reason)
+        }, { once: true })
         markStarted()
       })
       if (expected === 'infer_error') throw new InferenceError({
@@ -740,43 +743,130 @@ test('four failures preserve the events and pause exactly once with a classified
   })
 })
 
-test('a tool rejected before execute is not mistaken for a missing tool call', async (t) => {
+function reportToolError(request: InferenceRequest, toolName: string) {
+  request.onActivity?.({ phase: 'thinking',
+    step: { kind: 'tool', id: 'runtime-rejection', toolName, label: 'private-tool-input', status: 'error' } })
+}
+
+test('a tool rejected before execute is not mistaken for a missing tool call and unknown names are hidden', async (t) => {
   t.mock.timers.enable({ apis: ['Date'] })
   const warn = t.mock.method(console, 'warn', () => {})
   const r = await rig(t)
   await observeCompletion(r)
   const coordinator = r.coordinator(async (request) => {
-    request.onActivity?.({ phase: 'thinking',
-      step: { kind: 'tool', id: 'runtime-rejection', toolName: 'deliver_final', label: 'private-tool-input', status: 'error' } })
+    reportToolError(request, 'private-unknown-tool-name')
+    reportToolError(request, 'deliver_final')
     return ''
   })
   await coordinator.run('session')
   assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
   assert.equal(await wakeAt(r), Date.now() + 4000)
   assert.deepEqual((await r.turns())[0].tools.map(({ name, status, errorKind }: Record<string, string>) => [name, status, errorKind]),
-    [['deliver_final', 'rejected', 'tool_runtime_error']])
+    [['(unknown tool)', 'rejected', 'tool_runtime_error'], ['deliver_final', 'rejected', 'tool_runtime_error']])
   assert.equal((await r.turns())[0].outcome, 'tool_rejected')
   const log = JSON.stringify(warn.mock.calls.map(({ arguments: args }) => args))
   assert.match(log, /deliver_final/)
-  assert.doesNotMatch(log, /private-tool-input/)
+  assert.doesNotMatch(log + JSON.stringify(await r.turns()), /private-(?:tool-input|unknown-tool-name)/)
 })
 
-test('a silent note while a worker is still working consumes the event without retrying', async (t) => {
+test('read-only rejections do not block a valid observation, but failed advancement still does', async (t) => {
+  for (const rejectedDelivery of [false, true]) await t.test(rejectedDelivery ? 'rejected delivery' : 'read-only recovery', async (t) => {
+    const r = await rig(t)
+    await anotherWorker(r, 'parallel', 'working')
+    await observeCompletion(r)
+    await r.coordinator(async (request) => {
+      if (rejectedDelivery) assert.match(JSON.stringify(await r.apply(request, 'deliver_final', { message: 'Premature' })), /仍有工位未结算/)
+      reportToolError(request, 'read_file')
+      t.mock.method(r.gateway, 'readPane', async () => { throw new Error('Fixture read temporarily unavailable') }, { times: 1 })
+      assert.match(JSON.stringify(await r.apply(request, 'read_worker', { worker: 'worker' })), /"status":"rejected"/)
+      assert.ok(Object.hasOwn(await r.apply(request, 'read_worker', { worker: 'worker' }) as object, 'screenToken'))
+      await r.apply(request, 'note', { text: '静待另一工位完成。' })
+    }).run('session')
+    const [turn] = await r.turns()
+    assert.equal(turn.outcome, rejectedDelivery ? 'tool_rejected' : 'observing')
+    if (rejectedDelivery) assert.match(turn.errorSummary, /^deliver_final:.*仍有工位未结算/)
+    assert.deepEqual(turn.tools.slice(-4).map(({ name, status }: Record<string, string>) => [name, status]),
+      [['read_file', 'rejected'], ['read_worker', 'rejected'], ['read_worker', 'ok'], ['note', 'ok']])
+    assert.deepEqual(await pendingEvents(r), rejectedDelivery ? [{ worker_id: 'worker', type: 'completed' }] : [])
+    assert.deepEqual(r.synchronized, [])
+  })
+})
+
+test('runtime cancellation callbacks after delivery are not recorded as tool rejections', async (t) => {
   const r = await rig(t)
-  await anotherWorker(r, 'parallel', 'working')
   await observeCompletion(r)
-  await r.coordinator(async (request) => r.apply(request, 'note', { text: '静待另一工位完成。' })).run('session')
-  assert.deepEqual(await pendingEvents(r), [])
-  assert.ok(await wakeAt(r) <= Date.now())
-  assert.deepEqual(r.synchronized, [])
-  assert.deepEqual((await r.turns()).map(({ outcome, tools }) => [outcome, tools]), [['observing', [{ name: 'note', status: 'ok' }]]])
+  await r.coordinator(async (request) => {
+    assert.match(JSON.stringify(await r.apply(request, 'deliver_final', { message: '交付完成。' })), /"status":"delivered"/)
+    reportToolError(request, 'note')
+  }).run('session')
+  assert.deepEqual((await r.turns()).map(({ outcome, tools }) => [outcome, tools]), [
+    ['settled', [{ name: 'deliver_final', status: 'ok' }]],
+  ])
+  assert.deepEqual(r.synchronized, ['交付完成。'])
 })
 
-test('an epoch change journals a fenced attempt without consuming its batch', async (t) => {
+test('foreground preemption records an in-flight tool as interrupted and ignores cancellation callbacks', async (t) => {
+  const r = await rig(t)
+  const interrupted = new AbortController()
+  const coordinator = r.coordinator(async (request) => {
+    t.mock.method(r.gateway, 'readPane', async (_pane: string, _lines: number, signal: AbortSignal) => {
+      interrupted.abort()
+      signal.throwIfAborted()
+      return ''
+    })
+    await r.apply(request, 'read_worker', { worker: 'worker' })
+    reportToolError(request, 'note')
+  }, (attempt) => attempt(interrupted.signal))
+  await observeCompletion(r)
+  await coordinator.run('session')
+  assert.deepEqual((await r.turns()).map(({ outcome, tools }) => [outcome, tools]), [
+    ['aborted', [{ name: 'read_worker', status: 'interrupted' }]],
+  ])
+  assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+  assert.deepEqual(r.synchronized, [])
+})
+
+test('a committed session pause does not mask later inference failures or rearm retries', async (t) => {
+  for (const [expected, failure] of [
+    ['infer_error', new InferenceError({ message: 'Fixture inference failure after pause' })],
+    ['timeout', new DOMException('Fixture timeout after pause', 'TimeoutError')],
+  ] as const) await t.test(expected, async (t) => {
+    const r = await rig(t)
+    await observeCompletion(r)
+    const before = await wakeAt(r)
+    const coordinator = r.coordinator(async (request) => {
+      assert.match(JSON.stringify(await r.apply(request, 'escalate_to_user', { workers: [], message: '请确认下一步。' })), /"status":"paused"/)
+      throw failure
+    })
+    await coordinator.run('session')
+    await coordinator.run('session')
+    assert.deepEqual((await r.turns()).map(({ outcome, errorKind, errorSummary }) => [outcome, errorKind, errorSummary]), [
+      [expected, failure.name, failure.message],
+    ])
+    assert.equal(await r.read((db) => activeHerdrSession(db, 'session')?.needsAttention), 1)
+    assert.equal(await wakeAt(r), before)
+    assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
+    assert.deepEqual(r.synchronized, ['请确认下一步。'])
+  })
+})
+
+test('a preparation failure is journaled as coordinator_error without calling inference', async (t) => {
+  const r = await rig(t)
+  await observeCompletion(r)
+  let inferences = 0
+  await r.coordinator(async () => { inferences++ }, undefined, undefined, () => { throw new Error('Fixture preferences read failed') }).run('session')
+  assert.equal(inferences, 0)
+  assert.deepEqual((await r.turns()).map(({ phase, outcome, errorKind, errorSummary }) => [phase, outcome, errorKind, errorSummary]), [
+    ['preparing', 'coordinator_error', 'Error', 'Fixture preferences read failed'],
+  ])
+})
+
+test('an epoch change journals a fenced inference failure without consuming its batch', async (t) => {
   const r = await rig(t)
   await observeCompletion(r)
   await r.coordinator(async () => {
     await r.write(({ db }) => db.exec('UPDATE herdr_sessions SET epoch = epoch + 1'))
+    throw new Error('Fixture inference failure after losing the lease')
   }).run('session')
   assert.deepEqual(await pendingEvents(r), [{ worker_id: 'worker', type: 'completed' }])
   assert.deepEqual((await r.turns()).map(({ outcome, errorKind }) => [outcome, errorKind]), [['fenced', 'stale_lease']])

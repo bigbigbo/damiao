@@ -2,7 +2,7 @@
 // and its epoch fence; bound follow-up prompts, session continuations, and worker replies to one each.
 let session: 'active' | 'delivered' | 'stopped' = 'active'
 let worker: 'working' | 'needs_input' | 'completed' | 'exited' = 'working'
-let turn: 'idle' | 'inference' | 'prompt_ready' | 'prompt_sent' | 'delivery_committed' = 'idle'
+let turn: 'idle' | 'inference' | 'prompt_ready' | 'prompt_sent' | 'pause_committed' | 'delivery_committed' = 'idle'
 let currentLease = false
 let queued = false
 let parked: 'none' | 'worker' | 'session' | 'legacy' | 'legacy_pause' = 'none'
@@ -72,7 +72,7 @@ export function confirmFollowUp() {
   finishTurn()
 }
 
-// herdr-coordinator.ts:294-325,537-556.
+// herdr-coordinator.ts:296-326,546-565.
 /** @fair */
 export function askUser() {
   if (!currentLease || turn !== 'inference' || worker !== 'needs_input' || parked !== 'none') return
@@ -80,7 +80,7 @@ export function askUser() {
   finishTurn()
 }
 
-// herdr-coordinator.ts:537-556:
+// herdr-coordinator.ts:546-565:
 // Session decisions pause without linking a question to a worker. Also explore
 // previously persisted last-turn escalations, mislabeled as worker questions.
 export function pauseForDecision(legacy: boolean) {
@@ -93,13 +93,25 @@ export function pauseForDecision(legacy: boolean) {
     } else parked = 'legacy'
   }
   paused = true
-  finishTurn()
+  if (legacy) finishTurn()
+  else turn = 'pause_committed'
 }
 
-// herdr-coordinator.ts:65-74,345-356:
+// herdr-coordinator.ts:296-326,347-360: settlement consumes events on success; the failure
+// transaction skips the breaker for a paused, still-current lease.
+/** @fair */
+export function finishPausedTurn(failed: boolean) {
+  if (!currentLease || turn !== 'pause_committed') return
+  if (failed) {
+    turn = 'idle'
+    currentLease = false
+  } else finishTurn()
+}
+
+// herdr-coordinator.ts:65-74,347-360:
 // an unsettled/failed turn keeps events queued; the fourth failure parks the session.
 export function failTurn(siblingBlocked: boolean) {
-  if (!currentLease || turn === 'idle') return
+  if (!currentLease || turn === 'idle' || turn === 'pause_committed') return
   failures += 1
   if (failures === 4) {
     paused = true
@@ -187,7 +199,7 @@ function invalidateTurnForReply() {
   queued = true
 }
 
-// herdr-coordinator.ts:557-584: deliver_final commits the message, consumes events and
+// herdr-coordinator.ts:566-593: deliver_final commits the message, consumes events and
 // closes the lease together. A stale busy listing matters only for non-exited workers.
 /** @fair */
 export function deliverFinal(staleBusyListing: boolean) {
@@ -250,6 +262,10 @@ export const keepParkedQuestion = (before: { parked: string; answered: boolean }
 /** @always */
 export const independentReplyKeepsPause = (before: { paused: boolean; parked: string; answered: boolean }) =>
   !before.paused || before.parked !== 'worker' || before.answered === answered || paused
+
+/** @always */
+export const committedPauseDoesNotBurnRetries = (before: { turn: string; failures: number }) =>
+  before.turn !== 'pause_committed' || failures <= before.failures
 
 const terminalOrWaitingForUser = () => session !== 'active' || paused || parked !== 'none'
 

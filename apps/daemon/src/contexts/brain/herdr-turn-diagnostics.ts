@@ -34,12 +34,14 @@ export function summarizeHerdrError(error: unknown): ErrorDetail {
   }
 }
 
-type ToolDiagnostic = { name: string; status: 'running' | 'ok' | 'rejected' } & Partial<ErrorDetail>
+type ToolDiagnostic = { name: string; status: 'running' | 'ok' | 'rejected' | 'interrupted' } & Partial<ErrorDetail>
+type ToolRejection = { name: string } & ErrorDetail
 
 export class HerdrTurnTools {
   readonly entries: ToolDiagnostic[] = []
   readonly names = new Set<string>()
-  lastRejection?: { name: string } & ErrorDetail
+  lastBlockingRejection?: ToolRejection
+  private lastRejection?: ToolRejection
   private calls = 0
 
   start(name: string) {
@@ -50,7 +52,9 @@ export class HerdrTurnTools {
 
   reject(entry: ToolDiagnostic, detail: ErrorDetail) {
     Object.assign(entry, { status: 'rejected', ...detail })
-    this.lastRejection = { name: entry.name, ...detail }
+    const rejection = { name: entry.name, ...detail }
+    this.lastRejection = rejection
+    if (entry.name !== 'read_file' && entry.name !== 'read_worker') this.lastBlockingRejection = rejection
   }
 
   // Pi validation and unknown-tool checks can reject a call before execute runs.
@@ -61,7 +65,7 @@ export class HerdrTurnTools {
   }
 
   unsettled(): FailedTurn {
-    const last = this.lastRejection
+    const last = this.lastBlockingRejection ?? this.lastRejection
     return last
       ? { outcome: 'tool_rejected', errorKind: last.errorKind, errorSummary: `${last.name}: ${last.errorSummary}` }
       : { outcome: 'unsettled', errorKind: 'no_progress', errorSummary: '本轮没有结算或推进；自由文本不会交付。' }

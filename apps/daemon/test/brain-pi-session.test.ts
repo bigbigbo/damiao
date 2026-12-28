@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test'
 import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
 import {
   AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, WorldFactCandidateRef, defaultAssistantName,
-  type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
+  type Bootstrap, type JsonValue, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import {
@@ -522,6 +522,7 @@ test('Pi coordination accepts empty text, reports strict tool validation errors 
   const { provider, requests } = await loopbackModel(context, dirs.root, [
     textReply(''),
     toolCallReply('deliver_final', { notMessage: 'synthetic invalid argument' }), textReply(''),
+    toolCallReply('deliver_final', { message: 'Premature delivery' }), textReply('Still coordinating'),
     toolCallReply('deliver_final', { message: 'Fixture delivery' }),
     httpErrorReply(400, 'fixture', 'Unexpected continuation after delivery'),
   ])
@@ -533,7 +534,8 @@ test('Pi coordination accepts empty text, reports strict tool validation errors 
     tools: [{
       name: 'deliver_final', description: 'Deliver final output', parameters: Schema.Struct({ message: Schema.String }),
       endsTurnOnCompletion: true,
-      async execute(input) {
+      async execute(input): Promise<JsonValue> {
+        if ((input as { message: string }).message === 'Premature delivery') return { status: 'rejected', reason: 'Fixture worker is still running' }
         delivered.push(input)
         return { status: 'delivered', __endProactiveTurn: true }
       },
@@ -544,9 +546,11 @@ test('Pi coordination accepts empty text, reports strict tool validation errors 
   assert.equal(await infer(request), '')
   assert.deepEqual(errors, ['deliver_final'])
   assert.deepEqual(delivered, [])
+  assert.equal(await infer(request), 'Still coordinating')
+  assert.deepEqual(delivered, [])
   assert.equal(await infer(request), '')
   assert.deepEqual(delivered, [{ message: 'Fixture delivery' }])
-  assert.equal(requests.length, 4)
+  assert.equal(requests.length, 6)
 })
 
 /** Asks the session's extensions whether a tool call may run; nothing is executed. */

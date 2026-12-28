@@ -286,7 +286,9 @@ export class HerdrCoordinator {
         await this.options.infer({ cwd: directory, instructions: herdrCoordinatorGuidance, context, tools, customToolsOnly: true,
           sessionMode: 'ephemeral', coordinationPrompt: { prompt }, onDelta() {},
           onActivity({ step }) {
-            if (step?.kind === 'tool' && step.status === 'error' && step.toolName) diagnostics.rejectInRuntime(step.toolName)
+            if (!outcome.delivered && !signal.aborted && step?.kind === 'tool' && step.status === 'error' && step.toolName) {
+              diagnostics.rejectInRuntime(step.toolName)
+            }
           } }, signal)
         inferred = true
       }
@@ -306,7 +308,7 @@ export class HerdrCoordinator {
           const waitingOnUser = !events.some(({ type }) => type === 'user_reply')
             && roster.some(({ questionMessageId }) => questionMessageId)
             && roster.every((row) => row.questionMessageId || isSettled(row))
-          const watchingWorker = !diagnostics.lastRejection && roster.some(({ state, questionMessageId }) => state === 'working' && !questionMessageId)
+          const watchingWorker = !diagnostics.lastBlockingRejection && roster.some(({ state, questionMessageId }) => state === 'working' && !questionMessageId)
           const observing = outcome.noted && !awaitingInput && (waitingOnUser || watchingWorker)
           if (!observing && (roster.every(isSettled) || !db.prepare(`SELECT 1 FROM herdr_events e WHERE e.session_id = ? AND handled_at IS NULL
             AND e.created_at <= ? AND e.seq NOT IN (SELECT value FROM json_each(?))
@@ -342,18 +344,20 @@ export class HerdrCoordinator {
           ? { outcome: 'timeout' as const, ...summarizeHerdrError(signal.aborted ? signal.reason : error) }
           : { outcome: phase === 'inference' ? 'infer_error' as const : 'coordinator_error' as const, ...summarizeHerdrError(error) }
       result = failure
-      const retry = await this.write((db, tx) => {
+      const retry = await this.write<{ status: 'paused' } | { status: 'retry'; notice?: Message } | undefined>((db, tx) => {
         if (!isCurrent(db)) return
         const current = activeHerdrSession(db, id)!
-        if (current.needsAttention) return
-        if (attempt >= retryLimit) return { notice: requestHerdrAttention(tx, current, herdrAttentionReason(failure.outcome)) }
+        if (current.needsAttention) return { status: 'paused' }
+        if (attempt >= retryLimit) return { status: 'retry', notice: requestHerdrAttention(tx, current, herdrAttentionReason(failure.outcome)) }
         db.prepare('UPDATE herdr_sessions SET wake_at = ? WHERE id = ?').run(Date.now() + 4000 * 2 ** (attempt - 1), id)
-        return {}
+        return { status: 'retry' }
       })
       if (!retry) { result = fencedTurn; return }
-      this.failures.set(id, { epoch: session.epoch, count: attempt })
-      collect(retry.notice)
-      const log = attempt >= retryLimit ? console.error : console.warn
+      if (retry.status === 'retry') {
+        this.failures.set(id, { epoch: session.epoch, count: attempt })
+        collect(retry.notice)
+      }
+      const log = retry.status === 'retry' && attempt >= retryLimit ? console.error : console.warn
       log('[HerdrCoordinator] coordination turn failed:', id, { attempt, ...failure })
     } finally {
       await this.write((db) => {
@@ -379,10 +383,10 @@ export class HerdrCoordinator {
       const invoke: BrainTool['execute'] = (raw, signal) => {
         const result = toolTail.then(async (): Promise<JsonValue> => {
           const { entry, overBudget } = diagnostics.start(name)
+          const active = signal ? AbortSignal.any([signal, attemptSignal]) : attemptSignal
           try {
-            if (overBudget) return refuse('本轮工具预算已用完。')
-            const active = signal ? AbortSignal.any([signal, attemptSignal]) : attemptSignal
             active.throwIfAborted()
+            if (overBudget) return refuse('本轮工具预算已用完。')
             await this.read(fence)
             const decoded = Schema.decodeUnknownResult(parameters, strict)(raw)
             if (decoded._tag === 'Failure') throw new HerdrCommandFailure('invalid_arguments', '工具参数不符合声明。')
@@ -391,7 +395,8 @@ export class HerdrCoordinator {
               if (result && typeof result === 'object' && 'status' in result
                 && (result.status === 'dispatched' || result.status === 'blocked_after_prompt')) outcome.advanced = true
               else {
-                diagnostics.reject(entry, { errorKind: 'spawn_unconfirmed', errorSummary: '未确认新工位已启动。' })
+                if (active.aborted) entry.status = 'interrupted'
+                else diagnostics.reject(entry, { errorKind: 'spawn_unconfirmed', errorSummary: '未确认新工位已启动。' })
                 return result
               }
             }
@@ -399,6 +404,10 @@ export class HerdrCoordinator {
             entry.status = 'ok'
             return result
           } catch (error) {
+            if (active.aborted) {
+              entry.status = 'interrupted'
+              return { status: 'rejected', reason: '工具执行已中断，请核对现场。' }
+            }
             const detail = error instanceof HerdrCommandFailure || (error instanceof Error && error.name === 'TimeoutError')
               ? summarizeHerdrError(error) : { errorKind: 'tool_execution_error', errorSummary: '操作未确认，请重新核对现场。' }
             diagnostics.reject(entry, detail)
