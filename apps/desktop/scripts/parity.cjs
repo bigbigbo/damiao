@@ -75,8 +75,22 @@ async function launchWeb() {
   results.chromium = browser.version()
   w = await browser.newPage({ locale: 'zh-CN' })
   watch(w, 'Web')
-  await w.goto('http://127.0.0.1:' + preview.httpServer.address().port)
+  const url = 'http://127.0.0.1:' + preview.httpServer.address().port
+  await w.goto(url)
   await ready(w)
+  assert.equal(await w.locator('html').getAttribute('data-desktop-titlebar'), null)
+  if (process.platform === 'darwin') {
+    // Compare the renderer at the same titlebar inset, not the OS-owned window controls.
+    assert.equal(await d.locator('html').getAttribute('data-desktop-titlebar'), 'mac')
+    await w.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document.documentElement.dataset.desktopTitlebar = 'mac'
+        document.documentElement.dataset.desktopFullscreen = 'false'
+      }, { once: true })
+    })
+    await w.reload()
+    await ready(w)
+  }
 }
 
 async function resize(width, height) {

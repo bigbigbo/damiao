@@ -11,6 +11,10 @@ function workbench(url: URL) {
     width: 1260, height: 860, minWidth: 720, minHeight: 500,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#161514' : '#f6f9ff',
     show: false,
+    ...(process.platform === 'darwin' && {
+      titleBarStyle: 'hidden',
+      trafficLightPosition: { x: 16, y: 12 },
+    }),
     webPreferences: {
       sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false,
       // Each launch has a fresh origin. Do not leave bearer tokens in the disk cache.
@@ -19,6 +23,15 @@ function workbench(url: URL) {
     },
   })
   const contents = window.webContents
+  if (process.platform === 'darwin') {
+    contents.ipc.on('damiao:titlebar', (event) => {
+      const frame = event.senderFrame
+      const trusted = event.sender === contents && frame === contents.mainFrame && URL.parse(frame.url)?.origin === origin
+      event.returnValue = trusted ? window.isFullScreen() : null
+    })
+    window.on('enter-full-screen', () => contents.send('damiao:titlebar', true))
+    window.on('leave-full-screen', () => contents.send('damiao:titlebar', false))
+  }
   const agentHome = resolve(app.getPath('home'), process.env.DAMIAO_DIR || '.damiao')
   attachPreferences(contents, origin, app.getPath('userData'), agentHome)
   const session = contents.session

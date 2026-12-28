@@ -16,7 +16,8 @@ try {
     join(import.meta.dirname, '../../daemon/scripts/smoke-desktop.mjs'), join(root, 'daemon'), electron,
   ], { stdio: 'inherit' })
   const env = {
-    HOME: home, PATH: process.env.PATH, DAMIAO_DIR: join(home, '.damiao'),
+    HOME: home, CFFIXED_USER_HOME: home, PATH: process.env.PATH, DAMIAO_DIR: join(home, '.damiao'),
+    PI_CODING_AGENT_DIR: join(home, '.pi', 'agent'),
     XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, DISPLAY: process.env.DISPLAY,
   }
   const args = process.platform === 'linux' && !env.DISPLAY ? ['--ozone-platform=headless', '--disable-gpu'] : []

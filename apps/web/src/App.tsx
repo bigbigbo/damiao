@@ -598,6 +598,7 @@ export function App() {
       onClickCapture={(event) => auraSpriteTracker.track(event.target, { typing: false })}
       className="damiao-workspace damiao-safe-inline relative isolate flex h-screen w-full overflow-hidden bg-[var(--damiao-bg-canvas)] text-[var(--damiao-text-primary)] supports-[height:100dvh]:h-dvh"
     >
+      <div className="damiao-titlebar-drag" aria-hidden="true" />
       <ChatAmbientField mode={ambientMode} fieldRef={auraSpriteTracker.attach} />
       <Sidebar
         {...sidebarProps}
