@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { Schema } from 'effect'
+import { Effect, Schema } from 'effect'
 import { HERDR_KEY_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../../platform/herdr-gateway.js'
 import { redactHerdrText, sanitizeHerdrExcerpt, stripAnsi } from '../../platform/herdr-redaction.js'
+import type { Connection, SqliteStore } from '../../platform/sqlite-store.js'
 import type { WorkerRow } from './herdr-ledger.js'
 import { sendPrompt, type DispatchPrompt } from './herdr-send-prompt.js'
 
@@ -23,6 +24,15 @@ export async function verifyHerdrWorker(gateway: Gateway, worker: WorkerRow, sig
   const live = await gateway.getAgent(worker.paneId, signal)
   if (!matchesHerdrWorker(worker, live)) throw new HerdrCommandFailure('worker_exited', 'Herdr 工位身份已变化。')
   return live
+}
+
+export function dispatchWithFence<A>(store: SqliteStore['Service'], fence: (db: Connection) => void, send: () => Promise<A>, signal?: AbortSignal) {
+  return Effect.runPromise(store.read((db) => {
+    // Initiate the gateway call with the fence still held, without awaiting I/O in SQLite.
+    signal?.throwIfAborted()
+    fence(db)
+    return { pending: send() }
+  })).then(({ pending }) => pending)
 }
 
 const amount = String.raw`\d+(?:\.\d+)?`

@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test'
 import { DEFAULT_COMPACTION_SETTINGS, ModelRuntime, SessionManager, parseSessionEntries, shouldCompact } from '@earendil-works/pi-coding-agent'
 import {
   AIConversationSearchResult, ClientRequestId, ConversationSearchResult, EventSeq, MessageId, ThreadId, TurnTraceRef, WorldFactCandidateRef, defaultAssistantName,
-  type Bootstrap, type Message, type MessageResult, type Thread, type ThreadPage,
+  type Bootstrap, type JsonValue, type Message, type MessageResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
 import { Effect, Layer, Schema } from 'effect'
 import {
@@ -515,6 +515,42 @@ test('a Pi coordination turn uses the name from SOUL.md in its model-facing prom
   assert.match(instructions, /Name: Nova/u)
   assert.match(instructions, /## USER.md\nUse the preferred backup reviewer\./u)
   assert.doesNotMatch(instructions, /\bDamiao\b/u)
+})
+
+test('Pi coordination accepts empty text, reports strict tool validation errors and stops at committed delivery', async (context) => {
+  const dirs = await fixture(context)
+  const { provider, requests } = await loopbackModel(context, dirs.root, [
+    textReply(''),
+    toolCallReply('deliver_final', { notMessage: 'synthetic invalid argument' }), textReply(''),
+    toolCallReply('deliver_final', { message: 'Premature delivery' }), textReply('Still coordinating'),
+    toolCallReply('deliver_final', { message: 'Fixture delivery' }),
+    httpErrorReply(400, 'fixture', 'Unexpected continuation after delivery'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  const delivered: unknown[] = []
+  const errors: string[] = []
+  const request = turnRequest({ message: message(1, 'user', 'Review complete'), history: [] }, {
+    cwd: dirs.stateDir, sessionMode: 'ephemeral', coordinationPrompt: { prompt: 'Coordinate only' }, customToolsOnly: true,
+    tools: [{
+      name: 'deliver_final', description: 'Deliver final output', parameters: Schema.Struct({ message: Schema.String }),
+      endsTurnOnCompletion: true,
+      async execute(input): Promise<JsonValue> {
+        if ((input as { message: string }).message === 'Premature delivery') return { status: 'rejected', reason: 'Fixture worker is still running' }
+        delivered.push(input)
+        return { status: 'delivered', __endProactiveTurn: true }
+      },
+    }],
+    onActivity({ step }) { if (step?.status === 'error' && step.toolName) errors.push(step.toolName) },
+  })
+  assert.equal(await infer(request), '')
+  assert.equal(await infer(request), '')
+  assert.deepEqual(errors, ['deliver_final'])
+  assert.deepEqual(delivered, [])
+  assert.equal(await infer(request), 'Still coordinating')
+  assert.deepEqual(delivered, [])
+  assert.equal(await infer(request), '')
+  assert.deepEqual(delivered, [{ message: 'Fixture delivery' }])
+  assert.equal(requests.length, 6)
 })
 
 /** Asks the session's extensions whether a tool call may run; nothing is executed. */

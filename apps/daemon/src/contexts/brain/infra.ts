@@ -1,5 +1,5 @@
 import { situationContextPrompt } from '@damiao/prompts'
-import { Effect, Layer, Option, PubSub, Scope, Semaphore } from 'effect'
+import { Clock, Effect, Layer, Option, PubSub, Scope, Semaphore } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import { HerdrGateway } from '../../platform/herdr-gateway.js'
 import { SqliteStore } from '../../platform/sqlite-store.js'
@@ -80,7 +80,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       try { return capabilities.herdrEnabled() } catch { return false }
     }
     const coordinator = new HerdrCoordinator({
-      store, gateway: herdr, directory, enabled: herdrEnabled,
+      store, gateway: herdr, clock: yield* Clock.Clock, directory, enabled: herdrEnabled,
       preferences: () => orchestration.coordinationInstructions(),
       context: (session) => Effect.runPromise(conversation.coordinationContext(session.originMessageId)),
       runInBackground: (attempt, signal) => Effect.runPromise(scheduler.runInBackground(Effect.tryPromise({

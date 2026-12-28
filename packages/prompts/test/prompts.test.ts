@@ -7,7 +7,7 @@ import fc from 'fast-check'
 import {
   agentPatrolSystemPrompt, agentPatrolUserPrompt, brainPacingNudgePrompt, brainPersonaPrompt, brainSystemPrompt, brainUserPrompt,
   capabilityGapHintPrompt,
-  herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt,
+  herdrCoordinatorSystemPrompt, herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt,
   orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt, proactiveBriefingPrompt,
   proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
 } from '../src/index.js'
@@ -165,6 +165,7 @@ test('Herdr host and coordinator retain availability, confirmation and evidence 
   assert.match(ready, /明确授权信任该仓库.*trustRepository/u)
   assert.equal(ready.split('## ORCHESTRATION.md\n').length, 2)
   assert.match(brainSystemPrompt.render({ scope: 'side_chat', environment }), /旁聊只读取编排偏好/u)
+  assert.match(herdrCoordinatorSystemPrompt.render({}), /completed.*目标已达成且全部工位已结算.*必须调用 deliver_final.*message.*仅记便签也不会完成交付/u)
   const coordinator = herdrCoordinatorUserPrompt.render(fixtures['brain.herdr-coordinator.user'])
   assert.match(coordinator, /^上轮未能结算.*deliver_final/u)
   assert.match(coordinator, /\n动作流水：\[\]\n\n工位：\[\]/u)
