@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { HerdrRuntimeSnapshot } from '@damiao/contracts'
+import { daemonAssets } from './assets.js'
 import { normalizedExecutablePath } from './executable-path.js'
 import { chmod, copyFile, mkdir, mkdtemp, rename, rm, writeFile } from './fenced-files.js'
 import { sanitizeHerdrExcerpt } from './herdr-redaction.js'
@@ -24,7 +25,7 @@ export const herdrReleaseAssets: Readonly<Record<string, ReleaseAsset>> = {
   'linux-x64': { name: 'herdr-linux-x86_64', sha256: '14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d' },
   'win32-x64': { name: 'herdr-windows-x86_64.zip', sha256: 'd2c6c9c971c43a0bfdde8c692a9a1a7a45c3e4807cd01ae45662b4734fac1cbf' },
 }
-const license = fileURLToPath(new URL('../../assets/herdr/LICENSE', import.meta.url))
+const license = fileURLToPath(new URL('herdr/LICENSE', daemonAssets))
 const preservedEnv = new Set(['HERDR_BIN_PATH', 'HERDR_SOCKET_PATH'])
 
 export function stripHerdrCallerContext(env: NodeJS.ProcessEnv) {

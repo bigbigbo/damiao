@@ -20,10 +20,14 @@
     0 16px 45px -12px rgb(0 0 0 / 0.60);
 }
 
+html[data-desktop-titlebar="mac"]:not([data-desktop-fullscreen="true"]) {
+  --damiao-titlebar-inset: 1.5rem;
+}
+
 .damiao-workspace {
   --damiao-chrome-gap: 0.75rem;
   --damiao-chrome-row: 2.75rem;
-  --damiao-chrome-top: calc(var(--damiao-chrome-gap) + env(safe-area-inset-top, 0px));
+  --damiao-chrome-top: calc(var(--damiao-chrome-gap) + env(safe-area-inset-top, 0px) + var(--damiao-titlebar-inset, 0px));
   --damiao-chrome-notice-space: 0px;
   --damiao-chrome-top-clearance: calc(var(--damiao-chrome-top) + var(--damiao-chrome-row) + var(--damiao-chrome-gap) + var(--damiao-chrome-notice-space));
   --damiao-chrome-bottom: calc(var(--damiao-chrome-gap) + env(safe-area-inset-bottom, 0px));
@@ -31,6 +35,30 @@
   --damiao-chrome-start: calc(var(--damiao-sidebar-clearance) + var(--damiao-chrome-gap));
   --damiao-chrome-motion: 230ms var(--damiao-ease-out);
   --damiao-chrome-scroll-top: var(--damiao-chrome-top);
+}
+
+.damiao-titlebar-drag { display: none; }
+
+html[data-desktop-titlebar="mac"]:not([data-desktop-fullscreen="true"], :has([role="dialog"], [role="alertdialog"])) .damiao-titlebar-drag {
+  display: block;
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  height: var(--damiao-chrome-top);
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+
+html[data-desktop-titlebar="mac"]:not([data-desktop-fullscreen="true"], :has([role="dialog"], [role="alertdialog"])) .damiao-topbar {
+  -webkit-app-region: drag;
+}
+
+html[data-desktop-titlebar="mac"] :where(
+  .damiao-sidebar-island, .damiao-sidebar-drawer, .damiao-topbar > *,
+  button, a[href], input, textarea, select, [contenteditable], [role="button"],
+  [role="dialog"], [role="alertdialog"], [role="menu"], [popover]
+) {
+  -webkit-app-region: no-drag;
 }
 
 .damiao-workspace[data-workspace-notice="true"] { --damiao-chrome-notice-space: 2.25rem; }
@@ -75,6 +103,10 @@
   mask-image: linear-gradient(to top, black var(--damiao-chrome-bottom), transparent);
 }
 
+html[data-desktop-titlebar="mac"]:not([data-desktop-fullscreen="true"]) .damiao-workspace::before {
+  display: none;
+}
+
 .damiao-chrome-glass,
 .damiao-composer-stack {
   border: 1px solid var(--damiao-chrome-edge);
@@ -91,7 +123,7 @@
 
 .damiao-sidebar-drawer {
   --damiao-drawer-inset: calc(0.5rem + env(safe-area-inset-left, 0px));
-  inset: calc(0.5rem + env(safe-area-inset-top, 0px)) auto
+  inset: calc(0.5rem + env(safe-area-inset-top, 0px) + var(--damiao-titlebar-inset, 0px)) auto
     calc(0.5rem + env(safe-area-inset-bottom, 0px)) var(--damiao-drawer-inset);
 }
 
@@ -148,6 +180,12 @@
   --damiao-content-top: calc(var(--damiao-chrome-top-clearance) - var(--damiao-chrome-scroll-top));
   margin-block: var(--damiao-chrome-scroll-top) var(--damiao-chrome-bottom);
   scroll-padding-block-start: var(--damiao-content-top);
+}
+
+/* Fade the scrolled content without painting over the titlebar's glow. */
+html[data-desktop-titlebar="mac"]:not([data-desktop-fullscreen="true"])
+  :is(.damiao-timeline-scroll, .damiao-page-scroll:not(.damiao-library-scroll)) {
+  mask-image: linear-gradient(to bottom, transparent, black 0.5rem);
 }
 
 .damiao-page-scroll,

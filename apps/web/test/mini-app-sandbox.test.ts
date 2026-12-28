@@ -26,6 +26,8 @@ test('Mini-App iframe sandbox attribute forbids allow-same-origin and CSP blocks
   assert.equal(MINI_APP_SANDBOX_ATTR.includes('allow-same-origin'), false)
   assert.match(MINI_APP_IFRAME_CSP, /default-src 'none'/)
   assert.match(MINI_APP_IFRAME_CSP, /connect-src 'none'/)
+  // Only HTTP response headers support frame-ancestors, never a srcdoc meta tag.
+  assert.doesNotMatch(MINI_APP_IFRAME_CSP, /frame-ancestors/)
 
   const nonce = createSandboxNonce()
   const untrustedHtml = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="connect-src *"><title>Test</title></head><body>Hi</body></html>`
@@ -38,6 +40,25 @@ test('Mini-App iframe sandbox attribute forbids allow-same-origin and CSP blocks
   assert.equal(srcDoc.includes(nonce), true)
   assert.equal(srcDoc.includes(SECRET_TOKEN), false)
   assert.equal(srcDoc.includes('Authorization'), false)
+})
+
+test('desktop srcdoc authorizes inline bridge and app scripts without granting external script access', (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original)
+    else Reflect.deleteProperty(globalThis, 'document')
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { querySelector: (selector: string) => selector === 'script[data-damiao-desktop]' ? { nonce: 'page-nonce' } : null },
+  })
+  const html = '<script>init()</script><script src="https://example.org/app.js"></script>'
+  for (const previewOnly of [true, false]) {
+    const srcDoc = buildSandboxedSrcDoc(html, 'bridge-nonce', { previewOnly })
+    assert.equal(srcDoc.match(/<script nonce="page-nonce">/g)?.length, 2)
+    assert.match(srcDoc, /<script src=/)
+    assert.match(srcDoc, /connect-src 'none'/)
+  }
 })
 
 test('parseBridgeMessage enforces channel and per-instance nonce validation', () => {

@@ -19,12 +19,17 @@
     "node": ">=24"
   },
   "scripts": {
+    "desktop": "pnpm --filter @damiao/desktop start",
+    "desktop:build": "pnpm --filter @damiao/desktop build",
+    "desktop:package": "pnpm --filter @damiao/desktop package",
+    "desktop:parity": "pnpm build && pnpm desktop:build && pnpm --filter @damiao/desktop parity",
+    "desktop:smoke": "pnpm --filter @damiao/desktop smoke",
     "start": "pnpm --filter @damiao/daemon start",
     "dev:web": "pnpm --filter @damiao/web dev",
     "preview:web": "pnpm --filter @damiao/web build && pnpm --filter @damiao/web preview",
     "build": "pnpm --filter @damiao/web build",
     "typecheck": "pnpm -r typecheck && tsc -p test/tsconfig.json",
-    "verify": "pnpm --filter @damiao/testing verify && pnpm --filter @damiao/prompts verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack && pnpm test:tla",
+    "verify": "pnpm --filter @damiao/desktop test && pnpm --filter @damiao/testing verify && pnpm --filter @damiao/prompts verify && pnpm --filter @damiao/daemon test '../../packages/contracts/test/*.test.ts' && pnpm --filter @damiao/daemon verify && pnpm --filter @damiao/web verify && pnpm test:fullstack && pnpm test:tla",
     "test:fullstack": "node --import tsx --test test/*.test.ts",
     "test:tla": "tla 'test/tla/*.tla.ts' -noTE -seed 1 -fp 0",
     "test:tla:negative": "node --test test/tla/checker.test.mjs",

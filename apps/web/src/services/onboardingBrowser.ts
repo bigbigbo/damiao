@@ -24,6 +24,11 @@ class OnboardingBrowser extends Context.Service<OnboardingBrowser, {
       if (!target) return false
       let tab: Window | null = null
       try {
+        // The desktop host hands the destination to the system browser and denies popup windows.
+        if (import.meta.env?.MODE === 'desktop') {
+          window.open(target.href, '_blank', 'noopener,noreferrer')
+          return true
+        }
         tab = window.open('about:blank', '_blank')
         if (!tab) return false
         tab.opener = null

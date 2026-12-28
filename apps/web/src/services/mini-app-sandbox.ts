@@ -20,7 +20,6 @@ export const MINI_APP_IFRAME_CSP = [
   "connect-src 'none'",
   "form-action 'none'",
   "base-uri 'none'",
-  "frame-ancestors 'none'",
 ].join('; ')
 
 export function createSandboxNonce(): string {
@@ -239,14 +238,21 @@ export function buildSandboxedSrcDoc(
 ): string {
   const previewOnly = Boolean(options?.previewOnly)
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${MINI_APP_IFRAME_CSP}">`
-  const bridge = buildBridgeScript(nonce, previewOnly)
+  // A srcdoc inherits the desktop document's CSP in addition to the sandbox's
+  // stricter policy. Authorize inline scripts only, never external scripts.
+  const host = globalThis as { document?: { querySelector(selector: string): { nonce?: string } | null } }
+  const scriptNonce = host.document?.querySelector('script[data-damiao-desktop]')?.nonce
+  const inlineScripts = (html: string) => scriptNonce
+    ? html.replace(/<script(?=[\s>])(?![^>]*\bsrc\s*=)/gi, `<script nonce="${scriptNonce}"`)
+    : html
+  const bridge = inlineScripts(buildBridgeScript(nonce, previewOnly))
   const injection = `${cspMeta}\n${bridge}`
 
   // Remove any untrusted CSP meta tag before prepending our strict host CSP.
-  const stripped = rawHtml.replace(
+  const stripped = inlineScripts(rawHtml.replace(
     /<meta\b[^>]*http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi,
     '',
-  )
+  ))
 
   if (/<head\b[^>]*>/i.test(stripped)) {
     return stripped.replace(/<head\b[^>]*>/i, (match) => `${match}\n${injection}`)

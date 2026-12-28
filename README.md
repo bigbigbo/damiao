@@ -62,6 +62,8 @@ None of these deserve spinning up a separate repository and deployment pipeline.
 
 ## Quick Start
 
+For a single-window macOS preview, see [Damiao Desktop](apps/desktop/README.md). It runs the daemon and the workbench together.
+
 Damiao currently targets **macOS** and requires **Node.js `>=24`**, **pnpm `10.34.3`**, and at least one model provider configured for Pi (via your `~/.pi/agent` profile or a provider API key such as `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`).
 
 ```sh

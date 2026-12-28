@@ -191,6 +191,8 @@ export function makeWorkerRuntime(
     // Strictly stripped environment: zero host secrets, zero DAMIAO_TOKEN, cwd locked to data/.
     const sanitizedEnv: NodeJS.ProcessEnv = {
       NODE_ENV: 'production',
+      // process.execPath is the desktop executable under Electron. Keep its child in Node mode.
+      ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       DAMIAO_APP_ID: appId,
       DAMIAO_APP_VERSION: version,
       DAMIAO_APP_DATA_DIR: dataDir,

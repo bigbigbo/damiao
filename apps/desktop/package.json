@@ -1,0 +1,27 @@
+{
+  "name": "@damiao/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "start": "pnpm build && electron dist/app",
+    "parity": "node scripts/parity.cjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "node --test test/*.test.mjs",
+    "build": "node scripts/build.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@types/node": "^24.19.2",
+    "better-sqlite3": "13.2.0",
+    "electron": "45.8.2",
+    "playwright": "1.62.1",
+    "png2icons": "2.0.1",
+    "pngjs": "7.0.0",
+    "typescript": "^5.9.3",
+    "vite": "8.3.8"
+  }
+}

@@ -64,6 +64,8 @@ https://github.com/user-attachments/assets/f2b8cbd7-2993-4dc8-bf96-c5f9470570b8
 
 ## 快速开始
 
+想在 macOS 上用一个窗口启动大喵，可以试用 [Electron 桌面版](apps/desktop/README.md)。它会自动启动后台服务并配对。
+
 大喵首发支持 **macOS**，需要 **Node.js `>=24`**、**pnpm `10.34.3`**，以及至少一个可供 Pi 使用的模型提供商凭证（已有 `~/.pi/agent` 配置，或在终端中导出如 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` 等环境变量）。
 
 ```sh
