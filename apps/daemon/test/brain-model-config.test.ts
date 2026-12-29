@@ -83,6 +83,8 @@ test('Pi sessions read the latest saved model, fall back to the global Pi defaul
   const sanitizedStore = new BrainModelConfigStore(directory, { agentDir })
   const sanitized = await sanitizedStore.listDiscoveredModels(directory, [
     { provider, id: 'valid', name: 'Valid', reasoning: true, contextWindow: 128_000 },
+    { provider, id: 'min', name: 'Min', reasoning: false, contextWindow: 1 },
+    { provider, id: 'max', name: 'Max', reasoning: false, contextWindow: 100_000_000 },
     { provider, id: 'missing', name: 'Missing', reasoning: false },
     { provider, id: 'null-ctx', name: 'NullCtx', reasoning: false, contextWindow: null },
     { provider, id: 'zero', name: 'Zero', reasoning: false, contextWindow: 0 },
@@ -90,11 +92,14 @@ test('Pi sessions read the latest saved model, fall back to the global Pi defaul
     { provider, id: 'float', name: 'Float', reasoning: false, contextWindow: 128_000.5 },
     { provider, id: 'huge', name: 'Huge', reasoning: false, contextWindow: 100_000_001 },
     { provider, id: 'nan', name: 'NaN', reasoning: false, contextWindow: Number.NaN },
+    { provider, id: 'infinite', name: 'Infinite', reasoning: false, contextWindow: Infinity },
   ])
   assert.deepEqual(
     sanitized.map(({ id, contextWindow }) => [id, contextWindow]),
     [
       ['valid', 128_000],
+      ['min', 1],
+      ['max', 100_000_000],
       ['missing', null],
       ['null-ctx', null],
       ['zero', null],
@@ -102,6 +107,7 @@ test('Pi sessions read the latest saved model, fall back to the global Pi defaul
       ['float', null],
       ['huge', null],
       ['nan', null],
+      ['infinite', null],
     ],
   )
 

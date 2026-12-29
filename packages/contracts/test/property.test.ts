@@ -62,6 +62,10 @@ test('DiscoveredModel accepts optional or nullable contextWindow for backward co
     ...legacy,
     contextWindow: null,
   })
-  roundTrip(DiscoveredModel, Schema.decodeUnknownSync(DiscoveredModel)({ ...legacy, contextWindow: 200_000 }))
-  assert.equal(Schema.is(DiscoveredModel)({ ...legacy, contextWindow: '200K' }), false)
+  for (const contextWindow of [1, 200_000, 100_000_000]) {
+    roundTrip(DiscoveredModel, Schema.decodeUnknownSync(DiscoveredModel)({ ...legacy, contextWindow }))
+  }
+  for (const contextWindow of [0, -1, 1.5, 100_000_001, NaN, Infinity, -Infinity, '200K']) {
+    assert.equal(Schema.is(DiscoveredModel)({ ...legacy, contextWindow }), false, String(contextWindow))
+  }
 })

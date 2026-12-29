@@ -31,10 +31,11 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
   readonly models: readonly DiscoveredModel[]
   readonly runtime: ProviderAuthRuntime
   readonly onSettings: () => void
-  readonly onAdd?: () => void
 }) {
   const [state, dispatch] = useReducer(updateQuickModelPopover, initialQuickModelPopover)
   const popupRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const saveSequence = useRef(0)
   const updateBrainModel = useUpdateBrainModel(runtime.api)
   const target = model?.modelReady === true ? modelTarget(model) : null
   const targetId = targetKey(target)
@@ -70,17 +71,17 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
 
   async function commitSelection(input: UpdateBrainModelConfig) {
     if (updateBrainModel.isPending) return
-    dispatch({ type: 'saveStarted' })
+    const id = ++saveSequence.current
+    dispatch({ type: 'saveStarted', id })
     try {
       await updateBrainModel.mutateAsync(input)
-      dispatch({ type: 'saveSucceeded' })
+      dispatch({ type: 'saveSucceeded', id })
     } catch (error) {
-      dispatch({ type: 'saveFailed', error: formatApiError(error) })
+      dispatch({ type: 'saveFailed', id, error: formatApiError(error) })
     }
   }
 
   function handleSelectModel(option: DiscoveredModel) {
-    if (updateBrainModel.isPending) return
     if (target && option.provider === target.provider && option.id === target.modelId) return
     void commitSelection({
       provider: option.provider,
@@ -90,7 +91,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
   }
 
   function handleSelectEffort(level: ThinkingLevel | null) {
-    if (updateBrainModel.isPending || !target) return
+    if (!target) return
     if (activeModel && !activeModel.reasoning) return
     if (currentThinkingLevel === level) return
     void commitSelection({
@@ -107,7 +108,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
 
   return (
     <Popover.Root open={state.open} onOpenChange={(open) => dispatch({ type: 'openChanged', open })}>
-      <Popover.Trigger className="damiao-model-chip" title={target ? `${target.provider} / ${target.modelId}` : label}>
+      <Popover.Trigger className="damiao-model-chip text-[var(--damiao-text-secondary)]! focus-visible:outline-[var(--damiao-text-primary)]!" title={target ? `${target.provider} / ${target.modelId}` : label}>
         <Cpu size={14} strokeWidth={1.5} className="shrink-0" />
         <span className="truncate">{label}</span>
         <ChevronDown size={12} strokeWidth={1.5} className="shrink-0" />
@@ -119,13 +120,13 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
             initialFocus={showFilter ? undefined : popupRef}
             aria-label="切换模型"
             data-testid="brain-model-quick-popover"
-            className="w-[min(340px,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-bg-panel)] text-xs text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-modal)] outline-none"
+            className="flex max-h-[min(var(--available-height,100dvh),calc(100dvh-1.5rem))] w-[min(340px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-bg-panel)] text-xs text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-modal)] outline-none"
           >
             {options.length > 0 ? (
               <>
                 {showFilter ? (
-                  <div className="flex items-center gap-1.5 border-b border-[var(--damiao-border-hairline)] px-2.5 py-1.5">
-                    <Search size={13} strokeWidth={1.5} aria-hidden="true" className="shrink-0 text-[var(--damiao-text-muted)]" />
+                  <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--damiao-border-hairline)] px-2.5 py-1.5">
+                    <Search size={13} strokeWidth={1.5} aria-hidden="true" className="shrink-0 text-[var(--damiao-text-secondary)]" />
                     <input
                       type="search"
                       value={state.query}
@@ -133,16 +134,24 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                       data-testid="quick-model-filter"
                       placeholder="筛选模型..."
                       onChange={(event) => dispatch({ type: 'queryChanged', value: event.target.value })}
-                      className="w-full min-w-0 bg-transparent text-xs text-[var(--damiao-text-primary)] placeholder:text-[var(--damiao-text-muted)] focus:outline-none"
+                      onKeyDown={(event) => {
+                        if (event.key !== 'ArrowDown' || event.nativeEvent.isComposing) return
+                        const first = listRef.current?.querySelector('button')
+                        if (!first) return
+                        event.preventDefault()
+                        first.focus()
+                      }}
+                      className="w-full min-w-0 bg-transparent text-xs text-[var(--damiao-text-primary)] placeholder:text-[var(--damiao-text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--damiao-text-primary)]"
                     />
                   </div>
                 ) : null}
 
                 <div
-                  role="listbox"
+                  ref={listRef}
+                  role="group"
                   aria-label="可用模型"
                   data-testid="quick-model-list"
-                  className="max-h-56 overflow-y-auto overscroll-contain p-1"
+                  className="min-h-0 max-h-56 flex-1 overflow-y-auto overscroll-contain p-1"
                 >
                   {filteredOptions.length > 0 ? (
                     filteredOptions.map((option) => {
@@ -154,13 +163,12 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                         <button
                           key={key}
                           type="button"
-                          role="option"
-                          aria-selected={active}
-                          disabled={updateBrainModel.isPending}
+                          aria-pressed={active}
+                          aria-disabled={updateBrainModel.isPending}
                           data-testid={`quick-model-option-${option.provider}-${option.id}`}
                           title={`${option.name} (${option.provider}/${option.id})`}
                           onClick={() => handleSelectModel(option)}
-                          className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)] disabled:cursor-wait disabled:opacity-60 ${
+                          className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-text-primary)] aria-disabled:cursor-wait ${
                             active
                               ? 'bg-[var(--damiao-surface-subtle-hover)] text-[var(--damiao-text-primary)]'
                               : 'text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]'
@@ -172,7 +180,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                           <span className={`min-w-0 flex-1 truncate ${active ? 'font-medium' : ''}`}>
                             {displayModelName(option)}
                           </span>
-                          <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--damiao-text-muted)]">
+                          <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--damiao-text-secondary)]">
                             <span className="max-w-[7rem] truncate">{providerLabel}</span>
                             {ctxTag ? (
                               <span className="rounded border border-[var(--damiao-border-hairline)] bg-[var(--damiao-bg-panel)]/80 px-1 py-0.5 font-mono text-[10px] leading-none text-[var(--damiao-text-secondary)]">
@@ -184,15 +192,15 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                       )
                     })
                   ) : (
-                    <p className="px-2.5 py-4 text-center text-[11px] text-[var(--damiao-text-muted)]">
+                    <p className="px-2.5 py-4 text-center text-[11px] text-[var(--damiao-text-secondary)]">
                       未找到匹配的模型
                     </p>
                   )}
                 </div>
 
-                <div className="space-y-2 border-t border-[var(--damiao-border-hairline)] px-3 py-2">
+                <div className="shrink-0 space-y-2 border-t border-[var(--damiao-border-hairline)] px-3 py-2">
                   <div className="flex items-center justify-between gap-2" data-testid="quick-context-row">
-                    <span className="text-[11px] text-[var(--damiao-text-muted)]">Context</span>
+                    <span className="text-[11px] text-[var(--damiao-text-secondary)]">Context</span>
                     <span
                       data-testid="quick-context-value"
                       className="font-mono text-[11px] text-[var(--damiao-text-secondary)]"
@@ -202,19 +210,19 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2" data-testid="quick-effort-row">
-                    <span className="shrink-0 text-[11px] text-[var(--damiao-text-muted)]">Effort</span>
+                    <span className="shrink-0 text-[11px] text-[var(--damiao-text-secondary)]">Effort</span>
                     {activeModel && !activeModel.reasoning ? (
                       <span
                         data-testid="quick-effort-unsupported"
-                        className="text-[11px] text-[var(--damiao-text-muted)]"
+                        className="text-[11px] text-[var(--damiao-text-secondary)]"
                       >
                         不支持
                       </span>
                     ) : !target ? (
-                      <span className="text-[11px] text-[var(--damiao-text-muted)]">未选择</span>
+                      <span className="text-[11px] text-[var(--damiao-text-secondary)]">未选择</span>
                     ) : (
                       <div
-                        role="radiogroup"
+                        role="group"
                         aria-label="思考强度"
                         className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-recessed)] p-0.5"
                       >
@@ -224,14 +232,13 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                             <button
                               key={option.label}
                               type="button"
-                              role="radio"
-                              aria-checked={checked}
+                              aria-pressed={checked}
                               aria-label={option.ariaLabel}
                               title={option.value === null ? '跟随默认' : option.label}
-                              disabled={updateBrainModel.isPending}
+                              aria-disabled={updateBrainModel.isPending}
                               data-testid={`quick-effort-${option.value ?? 'default'}`}
                               onClick={() => handleSelectEffort(option.value)}
-                              className={`cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)] disabled:cursor-wait disabled:opacity-60 ${
+                              className={`cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--damiao-text-primary)] aria-disabled:cursor-wait ${
                                 option.value === null ? '' : 'font-mono'
                               } ${
                                 checked
@@ -249,19 +256,19 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                 </div>
               </>
             ) : (
-              <div className="space-y-2 px-3 py-4 text-center" data-testid="quick-model-empty">
-                <p className="text-xs text-[var(--damiao-text-muted)]">尚无可用模型，请先配置提供方。</p>
+              <div className="min-h-0 overflow-y-auto space-y-2 px-3 py-4 text-center" data-testid="quick-model-empty">
+                <p className="text-xs text-[var(--damiao-text-secondary)]">尚无可用模型，请先配置提供方。</p>
                 <button
                   type="button"
                   onClick={handleOpenSettings}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--damiao-text-primary)] transition-colors hover:bg-[var(--damiao-surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--damiao-text-primary)] transition-colors hover:bg-[var(--damiao-surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-text-primary)]"
                 >
                   前往模型设置
                 </button>
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2 border-t border-[var(--damiao-border-hairline)] px-2.5 py-1.5">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--damiao-border-hairline)] px-2.5 py-1.5">
               {state.error ? (
                 <p
                   role="alert"
@@ -280,7 +287,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                 title="模型设置"
                 data-testid="quick-model-settings-button"
                 onClick={handleOpenSettings}
-                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--damiao-text-muted)] transition-colors hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)]"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--damiao-text-secondary)] transition-colors hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-text-primary)]"
               >
                 <Settings size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>

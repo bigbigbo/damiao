@@ -1009,6 +1009,7 @@ test('quick chip renders flat model list, context window, effort controls, filte
   const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
   const updates: Array<{ provider: string | null; modelId: string | null; thinkingLevel?: string | null }> = []
   let failNext = false
+  let deferred: Promise<Response> | undefined
   let current = {
     ...unconfigured,
     provider: 'prov-alpha',
@@ -1035,6 +1036,11 @@ test('quick chip renders flat model list, context window, effort controls, filte
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as { provider: string | null; modelId: string | null; thinkingLevel?: string | null }
         updates.push(body)
+        if (deferred) {
+          const response = deferred
+          deferred = undefined
+          return response
+        }
         if (failNext) {
           failNext = false
           return Response.json({ error: '模型切换暂不可用' }, { status: 500 })
@@ -1071,13 +1077,24 @@ test('quick chip renders flat model list, context window, effort controls, filte
     assert.equal(popup.textContent?.includes(legacyText), false, `Unexpected legacy text: ${legacyText}`)
   }
   assert.equal(ui.get('[data-testid=quick-context-value]', popup).textContent, '1M')
-  assert.equal(ui.get('[data-testid=quick-effort-medium]', popup).getAttribute('aria-checked'), 'true')
-  assert.equal(ui.get('[data-testid=quick-model-option-prov-alpha-model-reasoner]', popup).getAttribute('aria-selected'), 'true')
+  // Both groups use native buttons with independent Tab stops and pressed state.
+  for (const name of ['可用模型', '思考强度']) {
+    const group = ui.get(`[role=group][aria-label="${name}"]`, popup)
+    const buttons = group.querySelectorAll('button')
+    assert.ok(buttons.length > 1)
+    assert.equal(group.querySelectorAll('button[aria-pressed=true]').length, 1)
+    for (const button of buttons) {
+      assert.equal(button.tabIndex, 0)
+      assert.equal(button.hasAttribute('role'), false)
+    }
+  }
+  assert.equal(ui.get('[data-testid=quick-effort-medium]', popup).getAttribute('aria-pressed'), 'true')
+  assert.equal(ui.get('[data-testid=quick-model-option-prov-alpha-model-reasoner]', popup).getAttribute('aria-pressed'), 'true')
   assert.match(ui.get('[data-testid=quick-model-option-prov-alpha-model-balanced]', popup).textContent ?? '', /Balanced Plus.*Alpha Cloud.*200K/)
 
   // Clicking an Effort option persists immediately and keeps popover open.
   await act(() => ui.get('[data-testid=quick-effort-high]', popup).click())
-  await ui.until(() => assert.equal(ui.get('[data-testid=quick-effort-high]', popup).getAttribute('aria-checked'), 'true'))
+  await ui.until(() => assert.equal(ui.get('[data-testid=quick-effort-high]', popup).getAttribute('aria-pressed'), 'true'))
   assert.deepEqual(updates.at(-1), { provider: 'prov-alpha', modelId: 'model-reasoner', thinkingLevel: 'high' })
   assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'true')
 
@@ -1090,7 +1107,7 @@ test('quick chip renders flat model list, context window, effort controls, filte
 
   // Switching to default effort sends thinkingLevel: null.
   await act(() => ui.get('[data-testid=quick-effort-default]', popup).click())
-  await ui.until(() => assert.equal(ui.get('[data-testid=quick-effort-default]', popup).getAttribute('aria-checked'), 'true'))
+  await ui.until(() => assert.equal(ui.get('[data-testid=quick-effort-default]', popup).getAttribute('aria-pressed'), 'true'))
   assert.deepEqual(updates.at(-1), { provider: 'prov-alpha', modelId: 'model-balanced', thinkingLevel: null })
 
   // Switching to a non-reasoning model resets thinkingLevel to null, displays 未提供 for null contextWindow, and shows 不支持 for Effort.
@@ -1099,15 +1116,43 @@ test('quick chip renders flat model list, context window, effort controls, filte
   assert.deepEqual(updates.at(-1), { provider: 'prov-beta', modelId: 'model-fast', thinkingLevel: null })
   assert.equal(ui.get('[data-testid=quick-context-value]', popup).textContent, '未提供')
   assert.equal(ui.get('[data-testid=quick-effort-unsupported]', popup).textContent, '不支持')
-  assert.equal(popup.querySelector('[role=radiogroup]'), null)
+  assert.equal(popup.querySelector('[role=group][aria-label="思考强度"]'), null)
 
-  // Save failure renders compact single-line error inside popover.
+  // A mutation can finish after the popup closes. Reopening must start without its error.
+  const trigger = ui.get('.damiao-model-chip')
+  const reasoner = '[data-testid=quick-model-option-prov-alpha-model-reasoner]'
+  const delayedFailure = Promise.withResolvers<Response>()
+  deferred = delayedFailure.promise
+  await act(() => ui.get(reasoner, popup).click())
+  await ui.until(() => assert.equal(ui.get(reasoner, popup).getAttribute('aria-disabled'), 'true'))
+  await act(() => trigger.click())
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  await act(() => delayedFailure.resolve(Response.json({ error: '迟到的保存失败' }, { status: 500 })))
+  await ui.until(() => assert.equal(ui.client.getMutationCache().getAll().at(-1)?.state.status, 'error'))
+  await act(() => trigger.click())
+  const reopened = ui.get('[data-testid=brain-model-quick-popover]')
+  assert.equal(reopened.querySelector('[data-testid=quick-model-error]'), null)
+
+  // Two clicks before the pending render can overlap. The older success must not clear the newer error.
+  const older = Promise.withResolvers<Response>()
+  deferred = older.promise
   failNext = true
-  await act(() => ui.get('[data-testid=quick-model-option-prov-alpha-model-reasoner]', popup).click())
-  await ui.until(() => assert.match(ui.get('[data-testid=quick-model-error]', popup).textContent ?? '', /模型切换暂不可用/))
+  await act(() => {
+    ui.get(reasoner, reopened).click()
+    ui.get('[data-testid=quick-model-option-prov-alpha-model-balanced]', reopened).click()
+  })
+  await ui.until(() => assert.match(ui.get('[data-testid=quick-model-error]', reopened).textContent ?? '', /模型切换暂不可用/))
+  assert.deepEqual(updates.slice(-2).map(({ modelId }) => modelId), ['model-reasoner', 'model-balanced'])
+  await act(() => older.resolve(Response.json({
+    brainConfig: { provider: current.provider, modelId: current.modelId, thinkingLevel: null, updatedAt: fixtureTime },
+    effectiveBrainModel: current,
+    models: discovered,
+  })))
+  await ui.until(() => assert.equal(ui.client.getMutationCache().getAll().at(-2)?.state.status, 'success'))
+  assert.match(ui.get('[data-testid=quick-model-error]', reopened).textContent ?? '', /模型切换暂不可用/)
 
   // Settings gear icon closes popover and invokes onSettings.
-  await act(() => ui.get('[aria-label="模型设置"]', popup).click())
+  await act(() => ui.get('[aria-label="模型设置"]', reopened).click())
   assert.equal(settings.mock.callCount(), 1)
   assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'false')
 })
@@ -1153,11 +1198,19 @@ test('quick chip shows filter input when more than 8 models exist and renders em
 
   const filter = ui.get<HTMLInputElement>('[data-testid=quick-model-filter]')
   assert.equal(ui.get('[data-testid=quick-context-value]').textContent, '128K')
-  assert.equal(ui.get('[data-testid=quick-effort-default]').getAttribute('aria-checked'), 'true')
+  assert.equal(ui.get('[data-testid=quick-effort-default]').getAttribute('aria-pressed'), 'true')
   await act(() => { ui.input(filter, 'beta model-10') })
-  const options = ui.get('[data-testid=quick-model-list]').querySelectorAll('[role=option]')
+  const options = ui.get('[data-testid=quick-model-list]').querySelectorAll('button')
   assert.equal(options.length, 1)
   assert.match(options[0]?.textContent ?? '', /Fixture Model 10/)
+  // ArrowDown moves focus to the first visible button. Native Enter and Space activate it.
+  const arrowDown = () => filter.dispatchEvent(new ui.window.KeyboardEvent('keydown', {
+    key: 'ArrowDown', bubbles: true, cancelable: true,
+  }))
+  await act(() => { filter.focus(); arrowDown() })
+  assert.equal(ui.window.document.activeElement, options[0])
+  await act(() => { filter.focus(); ui.input(filter, 'missing'); arrowDown() })
+  assert.equal(ui.window.document.activeElement, filter)
 
   await ui.render(createElement(Quick, { list: [] }))
   await ui.until(() => assert.ok(ui.get('[data-testid=quick-model-empty]')))

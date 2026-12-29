@@ -1,5 +1,5 @@
 import {
-  ConflictError, NotFoundError, ProviderId, ProviderModelSummary, type ProviderCatalogItem,
+  ConflictError, isContextWindow, NotFoundError, ProviderId, ProviderModelSummary, type ProviderCatalogItem,
   type ProviderCatalogSnapshot, type ProviderModelsSnapshot,
 } from '@damiao/contracts'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -14,7 +14,7 @@ const sources = {
   stored: 'Pi CLI 共享凭据', runtime: '运行时凭据', environment: '环境变量', fallback: 'Provider 默认凭据',
   models_json_key: 'models.json 凭据', models_json_command: 'models.json 命令型凭据',
 }
-const checkedNumber = (value: number, max: number) => Number.isInteger(value) && value >= 1 && value <= max ? value : null
+const isMaxTokens = Schema.is(ProviderModelSummary.fields.maxTokens)
 const configError = 'Pi 模型配置无法完全加载，请检查 models.json 与共享凭据。'
 
 function modelList(runtime: ModelRuntime, id: string): ProviderModelsSnapshot['models'] {
@@ -22,7 +22,8 @@ function modelList(runtime: ModelRuntime, id: string): ProviderModelsSnapshot['m
     isModelId(model.id) && runtime.getPhysicalModel(id, model.id) !== undefined,
   ).map((model) => ({
     id: model.id, name: isModelName(model.name) ? model.name.trim() : model.id, reasoning: model.reasoning,
-    contextWindow: checkedNumber(model.contextWindow, 100_000_000), maxTokens: checkedNumber(model.maxTokens, 10_000_000),
+    contextWindow: isContextWindow(model.contextWindow) ? model.contextWindow : null,
+    maxTokens: isMaxTokens(model.maxTokens) ? model.maxTokens : null,
     api: model.api,
   }))
 }

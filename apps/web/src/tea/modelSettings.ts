@@ -1,5 +1,5 @@
 import {
-  ThinkingLevel,
+  isContextWindow, ThinkingLevel,
   type BrainModelConnectivityInput, type BrainModelConnectivityResult, type BrainModelSettings,
   type DiscoveredModel, type EffectiveBrainModel, type UpdateBrainModelConfig,
 } from '@damiao/contracts'
@@ -148,7 +148,7 @@ export function resolveNextThinkingLevel(
 }
 
 export function formatContextWindow(tokens: number | null | undefined): string | null {
-  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return null
+  if (!isContextWindow(tokens)) return null
   if (tokens >= 999_500) {
     const millions = Math.round((tokens / 1_000_000) * 10) / 10
     return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
@@ -156,7 +156,7 @@ export function formatContextWindow(tokens: number | null | undefined): string |
   if (tokens >= 1_000) {
     return `${Math.round(tokens / 1_000)}K`
   }
-  return String(Math.round(tokens))
+  return String(tokens)
 }
 
 export function filterQuickModels(
@@ -177,19 +177,21 @@ export interface QuickModelPopoverState {
   readonly open: boolean
   readonly query: string
   readonly error: string | null
+  readonly pendingId: number | null
 }
 
 export type QuickModelPopoverMsg =
   | { readonly type: 'openChanged'; readonly open: boolean }
   | { readonly type: 'queryChanged'; readonly value: string }
-  | { readonly type: 'saveStarted' }
-  | { readonly type: 'saveSucceeded' }
-  | { readonly type: 'saveFailed'; readonly error: string }
+  | { readonly type: 'saveStarted'; readonly id: number }
+  | { readonly type: 'saveSucceeded'; readonly id: number }
+  | { readonly type: 'saveFailed'; readonly id: number; readonly error: string }
 
 export const initialQuickModelPopover: QuickModelPopoverState = {
   open: false,
   query: '',
   error: null,
+  pendingId: null,
 }
 
 export function updateQuickModelPopover(
@@ -198,15 +200,15 @@ export function updateQuickModelPopover(
 ): QuickModelPopoverState {
   switch (msg.type) {
     case 'openChanged':
-      return msg.open ? { ...state, open: true } : { open: false, query: '', error: null }
+      return msg.open ? { ...state, open: true } : initialQuickModelPopover
     case 'queryChanged':
       return { ...state, query: msg.value }
     case 'saveStarted':
-      return { ...state, error: null }
+      return { ...state, pendingId: msg.id, error: null }
     case 'saveSucceeded':
-      return { ...state, error: null }
     case 'saveFailed':
-      return { ...state, error: msg.error }
+      if (state.pendingId !== msg.id) return state
+      return { ...state, pendingId: null, error: msg.type === 'saveFailed' ? msg.error : null }
   }
 }
 

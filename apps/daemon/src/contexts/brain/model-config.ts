@@ -5,14 +5,10 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 import {
-  BrainModelConfig, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
+  BrainModelConfig, isContextWindow, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
 } from '@damiao/contracts'
 import { Clock, Effect, Schema } from 'effect'
 import { commitAgentHomeWrite } from '../../platform/agent-home-lock.js'
-
-const MAX_CONTEXT_WINDOW = 100_000_000
-const checkedContextWindow = (value: number | null | undefined): number | null =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAX_CONTEXT_WINDOW ? value : null
 
 type ModelInfo = Pick<DiscoveredModel, 'provider' | 'id' | 'name' | 'reasoning'> & {
   readonly contextWindow?: number | null
@@ -85,7 +81,7 @@ export class BrainModelConfigStore {
     const models = await (this.options.discoverModels?.(cwd) ?? available)
     return models.map(({ provider, id, name, reasoning, contextWindow }) => ({
       provider, id, name, reasoning,
-      contextWindow: checkedContextWindow(contextWindow),
+      contextWindow: isContextWindow(contextWindow) ? contextWindow : null,
       strengths: reasoning ? ['多步推理', '复杂信息归纳'] : ['日常问答', '文本整理'],
       recommendedFor: reasoning ? '方案比较、排查复杂问题' : '摘要、改写和简短沟通',
     }))
