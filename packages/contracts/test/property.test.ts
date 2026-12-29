@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Arbitrary, Effect, Schema } from 'effect'
 import fc from 'fast-check'
-import { AgentEvent, BrainQueueSnapshot, CreateMessage, Message, QuoteRef, ScheduleRule } from '../src/index.js'
+import { AgentEvent, BrainQueueSnapshot, CreateMessage, DiscoveredModel, Message, QuoteRef, ScheduleRule } from '../src/index.js'
 
 function generated<S extends Schema.Constraint>(schema: S) {
   const arbitrary = Arbitrary.schema(schema)
@@ -46,4 +46,26 @@ test('weekly schedules round trip and reject invalid local dates, weekdays and m
     assert.equal(Schema.is(ScheduleRule)({ ...rule, anchorDate: '2026-02-29' }), false)
     assert.equal(Schema.is(ScheduleRule)({ ...rule, weekday: dayOfWeek + 7 }), false)
   }), { seed: 20173, numRuns: 100 })
+})
+
+test('DiscoveredModel accepts optional or nullable contextWindow for backward compatibility', () => {
+  const legacy = {
+    provider: 'fixture-provider',
+    id: 'fixture-model',
+    name: 'Fixture Model',
+    reasoning: true,
+    strengths: ['多步推理'],
+    recommendedFor: '复杂任务',
+  }
+  assert.deepEqual(Schema.decodeUnknownSync(DiscoveredModel)(legacy), legacy)
+  assert.deepEqual(Schema.decodeUnknownSync(DiscoveredModel)({ ...legacy, contextWindow: null }), {
+    ...legacy,
+    contextWindow: null,
+  })
+  for (const contextWindow of [1, 200_000, 100_000_000]) {
+    roundTrip(DiscoveredModel, Schema.decodeUnknownSync(DiscoveredModel)({ ...legacy, contextWindow }))
+  }
+  for (const contextWindow of [0, -1, 1.5, 100_000_001, NaN, Infinity, -Infinity, '200K']) {
+    assert.equal(Schema.is(DiscoveredModel)({ ...legacy, contextWindow }), false, String(contextWindow))
+  }
 })

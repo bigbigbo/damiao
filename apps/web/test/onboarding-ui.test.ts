@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type Decision, type HerdrStatusSnapshot,
+  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type BrainModelSettings, type Decision, type HerdrStatusSnapshot,
   type Message, type OnboardingStatus, type OnboardingUpdatedSummary,
 } from '@damiao/contracts'
 import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -12,7 +12,7 @@ import { DamiaoLiveDesk } from '../src/components/DamiaoLiveDesk.js'
 import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
 import { useAnswerDecision, useBrainModelSettings, useProposalHerdrRuntime, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
-import { queryKeys } from '../src/queries/keys.js'
+import { queryKeys, type WorkspaceMetaSnapshot } from '../src/queries/keys.js'
 import { refreshOnboardingPreview, useOnboarding } from '../src/queries/onboarding.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
 import { applyBootstrapSnapshot, applySseEvent } from '../src/queries/sync.js'
@@ -865,7 +865,7 @@ test('custom endpoints can be saved from a direct local probe and removed only a
 
 test('the ready-model add entry keeps discovery visible and tests relay and local endpoints without activating them', async (t) => {
   const ui = await mount(t)
-  const { MainTimeline } = await import('../src/components/MainTimeline.js')
+  const { WakeupStageCard } = await import('../src/components/WakeupStageCard.js')
   const ready = { ...unconfigured, provider: 'openai', modelId: 'fixture-one', modelReady: true, hasAnyConfiguredProvider: true }
   const calls: string[] = []
   const localId = 'local-ollama-ipv6'
@@ -899,18 +899,16 @@ test('the ready-model add entry keeps discovery visible and tests relay and loca
     }
     assert.fail(String(url))
   } })
-  function Timeline() {
+  function ReadyAddStage() {
     const runtime = useProviderAuthRuntime(api, true)
-    return createElement(MainTimeline, { ...emptyMain, effectiveBrainModel: ready, providerRuntime: runtime, onOpenModelSettings() {} })
+    return createElement(WakeupStageCard, { runtime, model: ready, onSettings() {} })
   }
-  await ui.render(createElement(Timeline))
-  await act(() => ui.get('.damiao-model-chip').click())
-  await act(() => ui.button('新增提供方').click())
-  const dialog = ui.get('[role=dialog]')
-  await ui.until(() => assert.match(dialog.textContent ?? '', /\[::1\]:11434.*Claude.*OpenAI.*GitHub Copilot.*接入中转站/))
-  assert.equal(dialog.querySelector('[data-testid=provider-model-picker]'), null)
-  await act(() => ui.button('接入中转站', dialog).click())
-  const form = ui.get<HTMLFormElement>('form', dialog)
+  await ui.render(createElement(ReadyAddStage))
+  const stage = ui.get('[data-testid=wakeup-stage-card]')
+  await ui.until(() => assert.match(stage.textContent ?? '', /\[::1\]:11434.*Claude.*OpenAI.*GitHub Copilot.*接入中转站/))
+  assert.equal(stage.querySelector('[data-testid=provider-model-picker]'), null)
+  await act(() => ui.button('接入中转站', stage).click())
+  const form = ui.get<HTMLFormElement>('form', stage)
   assert.equal(ui.get<HTMLInputElement>('input[type=checkbox]', form).checked, false)
   await act(() => {
     ui.input(ui.get<HTMLInputElement>('input[placeholder^=https]', form), 'https://relay.example.invalid/v1')
@@ -918,15 +916,14 @@ test('the ready-model add entry keeps discovery visible and tests relay and loca
     ui.input(ui.get<HTMLInputElement>('input[maxlength="200"]', form), 'fixture-relay')
   })
   await act(() => ui.button('保存并测试', form).click())
-  await ui.until(() => assert.match(dialog.textContent ?? '', /连通性测试通过/))
+  await ui.until(() => assert.match(stage.textContent ?? '', /连通性测试通过/))
   assert.ok(ui.button('测试连通性', form))
   await act(() => ui.button('完成', form).click())
-  await act(() => ui.button('使用本机模型', dialog).click())
-  const custom = ui.get<HTMLFormElement>('form', dialog)
+  await act(() => ui.button('使用本机模型', stage).click())
+  const custom = ui.get<HTMLFormElement>('form', stage)
   assert.equal(ui.get<HTMLInputElement>('input[type=checkbox]', custom).checked, false)
   await act(() => ui.button('保存并测试', custom).click())
   await ui.until(() => assert.deepEqual(calls, ['relay', relayId, 'custom', localId]))
-  assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one')
 })
 
 test('composer protects draft, image and quote until readiness, and recovery actions remain explicit', async (t) => {
@@ -1007,87 +1004,294 @@ test('composer protects draft, image and quote until readiness, and recovery act
   assert.deepEqual(onSendMessage.mock.calls[1]?.arguments, [{ content: `请查看这张图\n${attachment.path}`, quote }])
 })
 
-test('quick chip releases in-flight tests on target changes, quick switches, and unmount', async (t) => {
+test('quick chip renders flat model list, context window, effort controls, filter, error state, and settings trigger', async (t) => {
   const ui = await mount(t)
   const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
-  const called: string[] = []
-  const probes: { modelId: string; signal: AbortSignal; response: PromiseWithResolvers<Response> }[] = []
-  let current = { ...unconfigured, provider: 'openai', modelId: 'fixture-one', modelReady: true }
-  const discovered = models.map(({ id, name, reasoning }) => ({ id, name, reasoning, provider: 'openai', recommendedFor: '', strengths: [] }))
+  const updates: Array<{ provider: string | null; modelId: string | null; thinkingLevel?: string | null }> = []
+  let failNext = false
+  let deferred: Promise<Response> | undefined
+  let current = {
+    ...unconfigured,
+    provider: 'prov-alpha',
+    modelId: 'model-reasoner',
+    thinkingLevel: 'medium' as string | null,
+    source: 'configured' as const,
+    modelReady: true,
+    hasAnyConfiguredProvider: true,
+  }
+  const discovered = [
+    { provider: 'prov-alpha', id: 'model-reasoner', name: 'Reasoner Pro', reasoning: true, contextWindow: 1_000_000, recommendedFor: '', strengths: [] },
+    { provider: 'prov-alpha', id: 'model-balanced', name: 'Balanced Plus', reasoning: true, contextWindow: 200_000, recommendedFor: '', strengths: [] },
+    { provider: 'prov-beta', id: 'model-fast', name: 'Fast Lite', reasoning: false, contextWindow: null, recommendedFor: '', strengths: [] },
+  ]
   const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
-    if (url === providerPath) return Response.json(catalog([provider('openai', { authStatus: credential('environment') })]))
-    if (url === sessionsPath) return Response.json([])
-    if (url === `${brainPath}/test`) {
-      called.push('test')
-      const { modelId } = JSON.parse(String(init?.body))
-      assert.ok(init?.signal)
-      const response = Promise.withResolvers<Response>()
-      probes.push({ modelId, signal: init.signal, response })
-      return response.promise
+    if (url === providerPath) {
+      return Response.json(catalog([
+        provider('prov-alpha', { name: 'Alpha Cloud', authStatus: credential('environment') }),
+        provider('prov-beta', { name: 'Beta Local', authStatus: credential('environment') }),
+      ]))
     }
+    if (url === sessionsPath) return Response.json([])
     if (url === brainPath) {
       if (init?.method === 'PUT') {
-        called.push('switch')
-        current = { ...current, modelId: JSON.parse(String(init.body)).modelId }
+        const body = JSON.parse(String(init.body)) as { provider: string | null; modelId: string | null; thinkingLevel?: string | null }
+        updates.push(body)
+        if (deferred) {
+          const response = deferred
+          deferred = undefined
+          return response
+        }
+        if (failNext) {
+          failNext = false
+          return Response.json({ error: '模型切换暂不可用' }, { status: 500 })
+        }
+        current = { ...current, provider: body.provider, modelId: body.modelId, thinkingLevel: body.thinkingLevel ?? null }
       }
-      return Response.json({ ...brain, effectiveBrainModel: current, models: discovered })
+      return Response.json({
+        brainConfig: { provider: current.provider, modelId: current.modelId, thinkingLevel: current.thinkingLevel, updatedAt: fixtureTime },
+        effectiveBrainModel: current,
+        models: discovered,
+      })
     }
     assert.fail(String(url))
   } })
   const settings = t.mock.fn()
-  const add = t.mock.fn()
   function Quick() {
     const runtime = useProviderAuthRuntime(api, true)
     const result = useBrainModelSettings(api, true).data
-    return createElement(BrainModelQuickChip, { runtime, model: result?.effectiveBrainModel ?? null,
-      models: result?.models ?? [], onSettings: settings, onAdd: add })
+    return createElement(BrainModelQuickChip, {
+      runtime,
+      model: result?.effectiveBrainModel ?? null,
+      models: result?.models ?? [],
+      onSettings: settings,
+    })
   }
   await ui.render(createElement(Quick))
-  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'Reasoner Pro'))
   await act(() => ui.get('.damiao-model-chip').click())
-  assert.equal(ui.get('[role=combobox]').textContent, 'fixture-one · openai')
-  await act(() => ui.button('测试连通性').click())
-  assert.equal(probes[0]?.modelId, 'fixture-one')
-  assert.equal(probes[0]?.signal.aborted, false)
-  current = { ...current, modelId: 'fixture-two' }
-  await act(() => {
-    ui.client.setQueryData(queryKeys.brainModelSettings, { ...brain, effectiveBrainModel: current, models: discovered })
-  })
-  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-two'))
-  assert.equal(probes[0]?.signal.aborted, true)
-  assert.equal(ui.button('测试连通性').disabled, false)
-  await act(() => ui.button('测试连通性').click())
-  assert.equal(probes[1]?.modelId, 'fixture-two')
-  const result = (modelId: string, latencyMs: number) => Response.json({
-    provider: 'openai', modelId, checkedAt: fixtureTime, latencyMs, ok: true,
-    replyPreview: 'OK', errorCode: null, errorMessage: null,
-  })
-  await act(() => probes[0]!.response.resolve(result('fixture-one', 100)))
-  assert.doesNotMatch(ui.text(), /100 ms/)
-  assert.equal(probes[1]?.signal.aborted, false)
-  await act(() => probes[1]!.response.resolve(result('fixture-two', 5)))
-  await ui.until(() => assert.match(ui.text(), /连通性测试通过 · 5 ms/))
-  assert.deepEqual(called, ['test', 'test'])
-  await act(() => ui.button('模型设置').click())
-  assert.equal(settings.mock.callCount(), 1)
-  await act(() => ui.get('.damiao-model-chip').click())
-  await act(() => ui.button('新增提供方').click())
-  assert.equal(add.mock.callCount(), 1)
-  await act(() => ui.get('.damiao-model-chip').click())
-  await act(() => ui.button('测试连通性').click())
-  assert.equal(probes[2]?.signal.aborted, false)
-  const choices = ui.get<HTMLButtonElement>('[role=combobox]')
-  assert.equal(choices.disabled, false)
-  await chooseSelectOption(choices, 'fixture-one · openai')
-  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'fixture-one'))
+
+  const popup = ui.get('[data-testid=brain-model-quick-popover]')
+  assert.equal(popup.querySelector('[role=combobox]'), null)
+  assert.equal(popup.querySelector('[data-testid=quick-model-filter]'), null)
+  for (const legacyText of ['当前大脑', '快速切换模型', '将发送极简测试请求', '测试连通性', '新增提供方']) {
+    assert.equal(popup.textContent?.includes(legacyText), false, `Unexpected legacy text: ${legacyText}`)
+  }
+  assert.equal(ui.get('[data-testid=quick-context-value]', popup).textContent, '1M')
+  // Both groups use native buttons with independent Tab stops and pressed state.
+  for (const name of ['可用模型', '思考强度']) {
+    const group = ui.get(`[role=group][aria-label="${name}"]`, popup)
+    const buttons = group.querySelectorAll('button')
+    assert.ok(buttons.length > 1)
+    assert.equal(group.querySelectorAll('button[aria-pressed=true]').length, 1)
+    for (const button of buttons) {
+      assert.equal(button.tabIndex, 0)
+      assert.equal(button.hasAttribute('role'), false)
+    }
+  }
+  assert.equal(ui.get('[data-testid=quick-effort-medium]', popup).getAttribute('aria-pressed'), 'true')
+  assert.equal(ui.get('[data-testid=quick-model-option-prov-alpha-model-reasoner]', popup).getAttribute('aria-pressed'), 'true')
+  assert.match(ui.get('[data-testid=quick-model-option-prov-alpha-model-balanced]', popup).textContent ?? '', /Balanced Plus.*Alpha Cloud.*200K/)
+
+  // Clicking an Effort option persists immediately and keeps popover open.
+  await act(() => ui.get('[data-testid=quick-effort-high]', popup).click())
+  await ui.until(() => assert.equal(ui.get('[data-testid=quick-effort-high]', popup).getAttribute('aria-pressed'), 'true'))
+  assert.deepEqual(updates.at(-1), { provider: 'prov-alpha', modelId: 'model-reasoner', thinkingLevel: 'high' })
   assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'true')
-  assert.equal(probes[2]?.signal.aborted, true)
-  probes[2]!.response.resolve(result('fixture-two', 10))
-  await act(() => ui.button('测试连通性').click())
-  assert.equal(probes[3]?.signal.aborted, false)
-  await ui.render(null)
-  assert.equal(probes[3]?.signal.aborted, true)
-  probes[3]!.response.resolve(result('fixture-one', 10))
+
+  // Switching to another reasoning model preserves valid thinkingLevel and keeps popover open.
+  await act(() => ui.get('[data-testid=quick-model-option-prov-alpha-model-balanced]', popup).click())
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'Balanced Plus'))
+  assert.deepEqual(updates.at(-1), { provider: 'prov-alpha', modelId: 'model-balanced', thinkingLevel: 'high' })
+  assert.equal(ui.get('[data-testid=quick-context-value]', popup).textContent, '200K')
+  assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'true')
+
+  // Switching to default effort sends thinkingLevel: null.
+  await act(() => ui.get('[data-testid=quick-effort-default]', popup).click())
+  await ui.until(() => assert.equal(ui.get('[data-testid=quick-effort-default]', popup).getAttribute('aria-pressed'), 'true'))
+  assert.deepEqual(updates.at(-1), { provider: 'prov-alpha', modelId: 'model-balanced', thinkingLevel: null })
+
+  // Switching to a non-reasoning model resets thinkingLevel to null, displays 未提供 for null contextWindow, and shows 不支持 for Effort.
+  await act(() => ui.get('[data-testid=quick-model-option-prov-beta-model-fast]', popup).click())
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'Fast Lite'))
+  assert.deepEqual(updates.at(-1), { provider: 'prov-beta', modelId: 'model-fast', thinkingLevel: null })
+  assert.equal(ui.get('[data-testid=quick-context-value]', popup).textContent, '未提供')
+  assert.equal(ui.get('[data-testid=quick-effort-unsupported]', popup).textContent, '不支持')
+  assert.equal(popup.querySelector('[role=group][aria-label="思考强度"]'), null)
+
+  // A mutation can finish after the popup closes. Reopening must start without its error.
+  const trigger = ui.get('.damiao-model-chip')
+  const reasoner = '[data-testid=quick-model-option-prov-alpha-model-reasoner]'
+  const delayedFailure = Promise.withResolvers<Response>()
+  deferred = delayedFailure.promise
+  await act(() => ui.get(reasoner, popup).click())
+  await ui.until(() => assert.equal(ui.get(reasoner, popup).getAttribute('aria-disabled'), 'true'))
+  await act(() => trigger.click())
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+  await act(() => delayedFailure.resolve(Response.json({ error: '迟到的保存失败' }, { status: 500 })))
+  await ui.until(() => assert.equal(ui.client.getMutationCache().getAll().at(-1)?.state.status, 'error'))
+  await act(() => trigger.click())
+  const reopened = ui.get('[data-testid=brain-model-quick-popover]')
+  assert.equal(reopened.querySelector('[data-testid=quick-model-error]'), null)
+
+  // Two clicks before the pending render can overlap. The older success must not clear the newer error.
+  const older = Promise.withResolvers<Response>()
+  deferred = older.promise
+  failNext = true
+  await act(() => {
+    ui.get(reasoner, reopened).click()
+    ui.get('[data-testid=quick-model-option-prov-alpha-model-balanced]', reopened).click()
+  })
+  await ui.until(() => assert.match(ui.get('[data-testid=quick-model-error]', reopened).textContent ?? '', /模型切换暂不可用/))
+  assert.deepEqual(updates.slice(-2).map(({ modelId }) => modelId), ['model-reasoner', 'model-balanced'])
+  await act(() => older.resolve(Response.json({
+    brainConfig: { provider: current.provider, modelId: current.modelId, thinkingLevel: null, updatedAt: fixtureTime },
+    effectiveBrainModel: current,
+    models: discovered,
+  })))
+  await ui.until(() => assert.equal(ui.client.getMutationCache().getAll().at(-2)?.state.status, 'success'))
+  assert.match(ui.get('[data-testid=quick-model-error]', reopened).textContent ?? '', /模型切换暂不可用/)
+
+  // Settings gear icon closes popover and invokes onSettings.
+  await act(() => ui.get('[aria-label="模型设置"]', reopened).click())
+  assert.equal(settings.mock.callCount(), 1)
+  assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'false')
+})
+
+for (const scenario of ['same render', 'remount', 'during cancellation'] as const) {
+  test(`quick chip keeps the newer successful model in both caches and the UI (${scenario})`, async (t) => {
+    const ui = await mount(t)
+    const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
+    const discovered = [0, 1, 2].map((index) => ({
+      provider: 'fixture', id: `model-${index}`, name: `Model ${index}`, reasoning: true,
+      contextWindow: (index + 1) * 100_000, recommendedFor: '', strengths: [],
+    }))
+    const results = discovered.map(({ provider, id }, index) => ({
+      brainConfig: { provider, modelId: id, thinkingLevel: null, updatedAt: `2026-01-01T00:00:0${index}.000Z` },
+      effectiveBrainModel: { ...unconfigured, provider, modelId: id, source: 'configured' as const, modelReady: true },
+    }))
+    const first = Promise.withResolvers<Response>()
+    const second = Promise.withResolvers<Response>()
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+      assert.equal(url, brainPath)
+      assert.equal(init?.method, 'PUT')
+      const { modelId } = JSON.parse(String(init.body))
+      if (modelId === discovered[1]!.id) return first.promise
+      assert.equal(modelId, discovered[2]!.id)
+      return second.promise
+    } })
+    ui.client.setQueryData(queryKeys.providers, catalog([provider('fixture', { authStatus: credential('environment') })]))
+    ui.client.setQueryData<BrainModelSettings>(queryKeys.brainModelSettings, { ...results[0]!, models: discovered })
+    ui.client.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, {
+      cursorSeq: EventSeq.make(0), lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+      brief: [], enabledMiniApps: [], effectiveBrainModel: results[0]!.effectiveBrainModel,
+    })
+    function Quick() {
+      const runtime = useProviderAuthRuntime(api, false)
+      const settings = useBrainModelSettings(api, false).data!
+      return createElement(BrainModelQuickChip, {
+        runtime, model: settings.effectiveBrainModel, models: settings.models, onSettings() {},
+      })
+    }
+    const open = () => act(() => ui.get('.damiao-model-chip').click())
+    const option = (index: number) => ui.get(`[data-testid=quick-model-option-fixture-model-${index}]`)
+    const assertLatest = () => {
+      assert.deepEqual(ui.client.getQueryData<BrainModelSettings>(queryKeys.brainModelSettings), {
+        ...results[2], models: discovered,
+      })
+      assert.deepEqual(ui.client.getQueryData<WorkspaceMetaSnapshot>(queryKeys.meta)?.effectiveBrainModel, results[2]!.effectiveBrainModel)
+      assert.equal(ui.get('.damiao-model-chip').textContent, 'Model 2')
+      assert.equal(ui.get('[data-testid=quick-context-value]').textContent, '300K')
+      assert.equal(option(2).getAttribute('aria-pressed'), 'true')
+      assert.equal(option(1).getAttribute('aria-pressed'), 'false')
+    }
+    await ui.render(createElement(Quick))
+    await open()
+    const release = Promise.withResolvers<void>()
+    if (scenario === 'same render') {
+      await act(() => { option(1).click(); option(2).click() })
+    } else {
+      await act(() => option(1).click())
+      await ui.until(() => assert.equal(option(1).getAttribute('aria-disabled'), 'true'))
+      if (scenario === 'during cancellation') {
+        const cancel = t.mock.method(ui.client, 'cancelQueries', () => release.promise, { times: 1 })
+        await act(() => first.resolve(Response.json(results[1])))
+        await ui.until(() => assert.equal(cancel.mock.callCount(), 1))
+      }
+      await open()
+      await ui.render(createElement(Quick, { key: 'remounted' }))
+      await open()
+      await act(() => option(2).click())
+    }
+    await act(() => second.resolve(Response.json(results[2])))
+    await ui.until(assertLatest)
+    await act(() => {
+      if (scenario === 'during cancellation') release.resolve()
+      else first.resolve(Response.json(results[1]))
+    })
+    await ui.until(() => assert.deepEqual(ui.client.getMutationCache().getAll().map(m => m.state.status), ['success', 'success']))
+    assertLatest()
+  })
+}
+
+test('quick chip shows filter input when more than 8 models exist and renders empty state with settings entry', async (t) => {
+  const ui = await mount(t)
+  const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
+  const manyModels = Array.from({ length: 10 }, (_, index) => ({
+    provider: index % 2 === 0 ? 'prov-alpha' : 'prov-beta',
+    id: `model-${index + 1}`,
+    name: `Fixture Model ${index + 1}`,
+    reasoning: true,
+    contextWindow: index === 0 ? 128_000 : 200_000,
+    recommendedFor: '',
+    strengths: [],
+  }))
+  const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url) {
+    if (url === providerPath) {
+      return Response.json(catalog([
+        provider('prov-alpha', { name: 'Alpha Cloud', authStatus: credential('environment') }),
+        provider('prov-beta', { name: 'Beta Local', authStatus: credential('environment') }),
+      ]))
+    }
+    if (url === sessionsPath) return Response.json([])
+    assert.fail(String(url))
+  } })
+  const settings = t.mock.fn()
+  const active = { ...unconfigured, provider: 'prov-alpha', modelId: 'model-1', thinkingLevel: 'off', modelReady: true }
+
+  function Quick({ list }: { list: typeof manyModels }) {
+    const runtime = useProviderAuthRuntime(api, true)
+    return createElement(BrainModelQuickChip, {
+      runtime,
+      model: list.length ? active : unconfigured,
+      models: list,
+      onSettings: settings,
+    })
+  }
+
+  await ui.render(createElement(Quick, { list: manyModels }))
+  await ui.until(() => assert.equal(ui.get('.damiao-model-chip').textContent, 'Fixture Model 1'))
+  await act(() => ui.get('.damiao-model-chip').click())
+
+  const filter = ui.get<HTMLInputElement>('[data-testid=quick-model-filter]')
+  assert.equal(ui.get('[data-testid=quick-context-value]').textContent, '128K')
+  assert.equal(ui.get('[data-testid=quick-effort-default]').getAttribute('aria-pressed'), 'true')
+  await act(() => { ui.input(filter, 'beta model-10') })
+  const options = ui.get('[data-testid=quick-model-list]').querySelectorAll('button')
+  assert.equal(options.length, 1)
+  assert.match(options[0]?.textContent ?? '', /Fixture Model 10/)
+  // ArrowDown moves focus to the first visible button. Native Enter and Space activate it.
+  const arrowDown = () => filter.dispatchEvent(new ui.window.KeyboardEvent('keydown', {
+    key: 'ArrowDown', bubbles: true, cancelable: true,
+  }))
+  await act(() => { filter.focus(); arrowDown() })
+  assert.equal(ui.window.document.activeElement, options[0])
+  await act(() => { filter.focus(); ui.input(filter, 'missing'); arrowDown() })
+  assert.equal(ui.window.document.activeElement, filter)
+
+  await ui.render(createElement(Quick, { list: [] }))
+  await ui.until(() => assert.ok(ui.get('[data-testid=quick-model-empty]')))
+  await act(() => ui.button('前往模型设置').click())
+  assert.equal(settings.mock.callCount(), 1)
 })
 
 test('Live Desk rests only when the unready model is not working or disconnected', () => {

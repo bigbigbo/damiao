@@ -287,11 +287,15 @@ export const EffectiveBrainModel = Schema.Struct({
 })
 export type EffectiveBrainModel = typeof EffectiveBrainModel.Type
 
+export const ContextWindow = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100_000_000 }))
+export const isContextWindow = Schema.is(ContextWindow)
+
 export const DiscoveredModel = Schema.Struct({
   provider: NonBlank,
   id: NonBlank,
   name: NonBlank,
   reasoning: Schema.Boolean,
+  contextWindow: Schema.optionalKey(Schema.NullOr(ContextWindow)),
   strengths: Schema.Array(Schema.String),
   recommendedFor: Schema.String,
 })

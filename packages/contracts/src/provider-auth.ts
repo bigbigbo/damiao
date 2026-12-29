@@ -1,6 +1,6 @@
 import { Schema, SchemaGetter } from 'effect'
 import { HttpUrl, NonBlank, ProviderId, Timestamp } from './ids.js'
-import { BrainModelConfig, EffectiveBrainModel } from './protocol.js'
+import { BrainModelConfig, ContextWindow, EffectiveBrainModel } from './protocol.js'
 import { IcebreakerPreview, ProviderBaseUrl } from './onboarding.js'
 import { isLoopbackHostname } from './local-pairing.js'
 
@@ -23,7 +23,6 @@ const modelId = NonBlank.check(Schema.isMaxLength(200), withoutControlCharacters
 const modelName = NonBlank.check(Schema.isMaxLength(200), withoutControlCharacters)
 const providerName = NonBlank.check(Schema.isMaxLength(80), withoutControlCharacters)
 const intBetween = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }))
-const contextWindow = intBetween(1, 100_000_000)
 const maxTokens = intBetween(1, 10_000_000)
 const envVarName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/))
 const apiKey = NonBlank.check(Schema.isMaxLength(4096))
@@ -48,7 +47,7 @@ export const ProviderAuthStatusView = Schema.Struct({
 })
 export const ProviderModelSummary = Schema.Struct({
   id: modelId, name: modelName, reasoning: Schema.Boolean,
-  contextWindow: Schema.NullOr(contextWindow),
+  contextWindow: Schema.NullOr(ContextWindow),
   maxTokens: Schema.NullOr(maxTokens),
   api: Schema.optionalKey(NonBlank),
 })
@@ -184,7 +183,7 @@ const customProvider = {
   name: providerName, baseUrl: ProviderBaseUrl, api: CustomProviderApi,
   models: Schema.Array(Schema.Struct({
     id: modelId, name: Schema.optionalKey(modelName), reasoning: Schema.optionalKey(Schema.Boolean),
-    contextWindow: Schema.optionalKey(contextWindow), maxTokens: Schema.optionalKey(maxTokens),
+    contextWindow: Schema.optionalKey(ContextWindow), maxTokens: Schema.optionalKey(maxTokens),
   })).check(Schema.isBetweenLength(1, 100)),
 }
 const authenticatedUrl = (value: { readonly baseUrl: string }) =>

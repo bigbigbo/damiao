@@ -5,12 +5,14 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CreateAgentSessionOptions } from '@earendil-works/pi-coding-agent'
 import {
-  BrainModelConfig, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
+  BrainModelConfig, isContextWindow, UpdateBrainModelConfig, type DiscoveredModel, type EffectiveBrainModel,
 } from '@damiao/contracts'
 import { Clock, Effect, Schema } from 'effect'
 import { commitAgentHomeWrite } from '../../platform/agent-home-lock.js'
 
-type ModelInfo = Pick<DiscoveredModel, 'provider' | 'id' | 'name' | 'reasoning'>
+type ModelInfo = Pick<DiscoveredModel, 'provider' | 'id' | 'name' | 'reasoning'> & {
+  readonly contextWindow?: number | null
+}
 type PiThinkingLevel = NonNullable<CreateAgentSessionOptions['thinkingLevel']>
 
 interface BrainModelConfigOptions {
@@ -77,8 +79,9 @@ export class BrainModelConfigStore {
 
   async listDiscoveredModels(cwd = this.directory, available: readonly ModelInfo[] = []): Promise<DiscoveredModel[]> {
     const models = await (this.options.discoverModels?.(cwd) ?? available)
-    return models.map(({ provider, id, name, reasoning }) => ({
+    return models.map(({ provider, id, name, reasoning, contextWindow }) => ({
       provider, id, name, reasoning,
+      contextWindow: isContextWindow(contextWindow) ? contextWindow : null,
       strengths: reasoning ? ['多步推理', '复杂信息归纳'] : ['日常问答', '文本整理'],
       recommendedFor: reasoning ? '方案比较、排查复杂问题' : '摘要、改写和简短沟通',
     }))

@@ -435,7 +435,6 @@ export function MainTimeline({
               onConfigureModel={configureModel}
               modelChip={providerRuntime && onOpenModelSettings ? <BrainModelQuickChip
                 model={effectiveBrainModel ?? null} models={brainModels} runtime={providerRuntime} onSettings={onOpenModelSettings}
-                onAdd={needsModel && setup ? configureModel : undefined}
               /> : undefined}
               uploadImage={uploadImage}
               onSubmit={onSendMessage}
