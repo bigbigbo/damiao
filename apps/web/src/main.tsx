@@ -6,11 +6,13 @@ import { App } from './App.js'
 import { GlassSurfaceProvider } from './components/liquid-glass/glass-surface.js'
 import { createWorkspaceQueryClient } from './queries/client.js'
 import { createWorkspaceRouter } from './router.js'
+import { initChatFontSize } from './services/chatFontSize.js'
 import { initTheme } from './services/theme.js'
 import { initializeHostCredentials } from './services/host-credentials.js'
 import './styles/index.css'
 
 initTheme()
+initChatFontSize()
 initializeHostCredentials()
 
 const queryClient = createWorkspaceQueryClient()

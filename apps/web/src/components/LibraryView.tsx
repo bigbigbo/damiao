@@ -289,7 +289,7 @@ function AssetPreviewBody({
         <div className="space-y-3">
           {truncationNotice}
           <div className="rounded-2xl border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-card)] px-5 py-4 shadow-[var(--damiao-shadow-card)] sm:px-6 sm:py-5">
-            <MarkdownContent content={content.textContent ?? ''} />
+            <MarkdownContent content={content.textContent ?? ''} followChatFontSize={false} />
           </div>
         </div>
       )
