@@ -40,6 +40,7 @@ import {
 } from '../services/payloads.js'
 import {
   CHAT_FONT_SIZE_LABELS,
+  CHAT_FONT_SIZE_PIXELS,
   CHAT_FONT_SIZES,
   useChatFontSize,
 } from '../services/chatFontSize.js'
@@ -477,6 +478,7 @@ function AppearanceSettings() {
           <span id={fontSizeLabelId} className="text-xs font-medium">聊天字号</span>
           <span
             data-testid="chat-font-size-value"
+            aria-live="polite"
             className="rounded-md bg-[var(--damiao-surface-subtle)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--damiao-text-muted)]"
           >
             {px}px
@@ -494,6 +496,7 @@ function AppearanceSettings() {
                 type="radio"
                 name={fontSizeLabelId}
                 value={option}
+                aria-label={`${CHAT_FONT_SIZE_LABELS[option]}，${CHAT_FONT_SIZE_PIXELS[option]} 像素`}
                 checked={size === option}
                 onChange={() => setSize(option)}
                 className="peer sr-only"

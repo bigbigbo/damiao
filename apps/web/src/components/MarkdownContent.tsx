@@ -172,7 +172,7 @@ function MarkdownTable({
         </div>
       ) : null}
       <div className="min-w-0 overflow-x-auto">
-        <table className="w-full min-w-max border-collapse text-left text-[0.86em] leading-[1.5] tabular-nums sm:min-w-0">
+        <table className="w-full min-w-max border-collapse text-left tabular-nums sm:min-w-0">
           {children}
         </table>
       </div>
@@ -273,32 +273,32 @@ function detailsSummary(children: ReactNode, exportMode = false) {
 
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children, id, className }) => (
-    <h1 id={id} className={cn('pt-1 text-[1.286em] leading-[1.35] font-semibold tracking-tight', className)}>
+    <h1 id={id} className={cn('pt-1 font-semibold tracking-tight', className)}>
       {children}
     </h1>
   ),
   h2: ({ children, id, className }) => (
-    <h2 id={id} className={cn('pt-0.5 text-[1.143em] leading-[1.4] font-semibold tracking-tight', className)}>
+    <h2 id={id} className={cn('pt-0.5 font-semibold tracking-tight', className)}>
       {children}
     </h2>
   ),
   h3: ({ children, id, className }) => (
-    <h3 id={id} className={cn('text-[1em] leading-[1.45] font-semibold', className)}>
+    <h3 id={id} className={cn('font-semibold', className)}>
       {children}
     </h3>
   ),
   h4: ({ children, id, className }) => (
-    <h4 id={id} className={cn('text-[0.929em] leading-[1.5] font-semibold', className)}>
+    <h4 id={id} className={cn('font-semibold', className)}>
       {children}
     </h4>
   ),
   h5: ({ children, id, className }) => (
-    <h5 id={id} className={cn('text-[0.929em] leading-[1.5] font-semibold', className)}>
+    <h5 id={id} className={cn('font-semibold', className)}>
       {children}
     </h5>
   ),
   h6: ({ children, id, className }) => (
-    <h6 id={id} className={cn('text-[0.929em] leading-[1.5] font-semibold', className)}>
+    <h6 id={id} className={cn('font-semibold', className)}>
       {children}
     </h6>
   ),
@@ -326,7 +326,7 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
   pre: ({ node, children }) => <MarkdownPre node={node}>{children}</MarkdownPre>,
   code: ({ children }) => (
-    <code className="markdown-inline-code rounded-md border px-1.5 py-0.5 font-mono text-[0.875em]">
+    <code className="markdown-inline-code">
       {children}
     </code>
   ),
@@ -411,7 +411,7 @@ const MARKDOWN_COMPONENTS: Components = {
         <span
           title={title || classified.displayPath}
           data-file-path={classified.displayPath}
-          className="markdown-file-path inline-block min-w-0 max-w-full wrap-anywhere rounded border px-1.5 py-0.5 font-mono text-[0.86em] leading-[1.35]"
+          className="markdown-file-path inline-block min-w-0 max-w-full wrap-anywhere rounded border px-1.5 py-0.5 font-mono"
         >
           {children}
         </span>
@@ -449,6 +449,7 @@ const EXPORT_MARKDOWN_COMPONENTS: Components = {
 export interface MarkdownContentProps {
   readonly content: string
   readonly compact?: boolean
+  readonly followChatFontSize?: boolean
   readonly className?: string
   readonly exportMode?: boolean
   readonly streaming?: boolean
@@ -457,6 +458,7 @@ export interface MarkdownContentProps {
 export const MarkdownContent = memo(function MarkdownContent({
   content,
   compact = false,
+  followChatFontSize = true,
   className,
   exportMode = false,
   streaming = false,
@@ -472,6 +474,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   return (
     <div
       data-compact={!exportMode && compact ? 'true' : undefined}
+      data-fixed-font-size={!exportMode && !followChatFontSize ? 'true' : undefined}
       className={cn(
         exportMode ? 'share-card-markdown' : 'markdown-prose min-w-0 space-y-2.5 wrap-anywhere text-[var(--damiao-text-primary)] tracking-[-0.005em]',
         className,

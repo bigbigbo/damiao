@@ -97,6 +97,7 @@ function subscribeChatFontSize(listener: () => void): () => void {
   }
 }
 
+// Mirror theme.ts: if localStorage writes fail (e.g. quota/private mode), keep the selection in memory for this tab.
 export function setChatFontSize(size: ChatFontSize): void {
   const normalized = parseChatFontSize(size)
   try {
