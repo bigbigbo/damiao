@@ -5,7 +5,9 @@ import { assertProperty, schemaArbitrary } from '@damiao/testing'
 import fc from 'fast-check'
 import { initialLibraryState, selectLibraryFilters, updateLibrary } from '../src/tea/library.js'
 import {
-  groupModelsByProvider, initModelSettings, selectModelDefaults, selectModelForm, updateModelSettings,
+  displayModelName, filterQuickModels, formatContextWindow, groupModelsByProvider, initialQuickModelPopover,
+  initModelSettings, normalizeThinkingLevel, resolveNextThinkingLevel, selectModelDefaults, selectModelForm,
+  updateModelSettings, updateQuickModelPopover,
 } from '../src/tea/modelSettings.js'
 import { selectSettingsContent, selectSettingsNavigation } from '../src/tea/settingsNavigation.js'
 import {
@@ -108,4 +110,50 @@ test('settings panel selection gates authenticated content, and tab selection dr
     else assert.equal(content.activePanel, tab)
     assert.equal(content.queriesEnabled, open && token)
   }))
+})
+
+test('quick model popover helpers format context windows, normalize effort, filter models, and reset on close', () => {
+  assert.equal(formatContextWindow(1_000_000), '1M')
+  assert.equal(formatContextWindow(1_048_576), '1M')
+  assert.equal(formatContextWindow(1_500_000), '1.5M')
+  assert.equal(formatContextWindow(200_000), '200K')
+  assert.equal(formatContextWindow(128_000), '128K')
+  assert.equal(formatContextWindow(8_192), '8K')
+  assert.equal(formatContextWindow(512), '512')
+  assert.equal(formatContextWindow(0), null)
+  assert.equal(formatContextWindow(-100), null)
+  assert.equal(formatContextWindow(Number.NaN), null)
+  assert.equal(formatContextWindow(null), null)
+  assert.equal(formatContextWindow(undefined), null)
+
+  assert.equal(normalizeThinkingLevel('high'), 'high')
+  assert.equal(normalizeThinkingLevel('xhigh'), 'xhigh')
+  assert.equal(normalizeThinkingLevel('off'), null)
+  assert.equal(normalizeThinkingLevel(null), null)
+  assert.equal(resolveNextThinkingLevel({ reasoning: true }, 'medium'), 'medium')
+  assert.equal(resolveNextThinkingLevel({ reasoning: true }, 'off'), null)
+  assert.equal(resolveNextThinkingLevel({ reasoning: false }, 'high'), null)
+
+  assert.equal(displayModelName({ id: 'org/alpha', name: 'org/Alpha Pro' }), 'Alpha Pro')
+  assert.equal(displayModelName({ id: 'beta-1', name: '  ' }), 'beta-1')
+
+  const discovered = [
+    { provider: 'prov-a', id: 'alpha-1', name: 'Alpha Pro', reasoning: true, contextWindow: 1_000_000, strengths: [], recommendedFor: '' },
+    { provider: 'prov-b', id: 'beta-fast', name: 'Beta Mini', reasoning: false, contextWindow: 200_000, strengths: [], recommendedFor: '' },
+  ]
+  const names = new Map([['prov-a', 'Provider Alpha'], ['prov-b', 'Provider Beta']])
+  assert.deepEqual(filterQuickModels(discovered, 'alpha', names).map(({ id }) => id), ['alpha-1'])
+  assert.deepEqual(filterQuickModels(discovered, 'beta-fast', names).map(({ id }) => id), ['beta-fast'])
+  assert.deepEqual(filterQuickModels(discovered, 'prov-b mini', names).map(({ id }) => id), ['beta-fast'])
+  assert.deepEqual(filterQuickModels(discovered, 'missing', names), [])
+
+  let state = updateQuickModelPopover(initialQuickModelPopover, { type: 'openChanged', open: true })
+  state = updateQuickModelPopover(state, { type: 'queryChanged', value: 'alpha' })
+  state = updateQuickModelPopover(state, { type: 'saveFailed', error: '保存失败' })
+  assert.deepEqual(state, { open: true, query: 'alpha', error: '保存失败' })
+  state = updateQuickModelPopover(state, { type: 'saveStarted' })
+  assert.equal(state.error, null)
+  state = updateQuickModelPopover(state, { type: 'saveFailed', error: '网络异常' })
+  state = updateQuickModelPopover(state, { type: 'openChanged', open: false })
+  assert.deepEqual(state, initialQuickModelPopover)
 })

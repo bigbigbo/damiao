@@ -20,8 +20,8 @@ import { acquireAgentHomeLock, AgentHomeLock } from '../src/platform/agent-home-
 
 const provider = 'fixture-local'
 const models = [
-  { id: 'reasoner', name: 'Reasoner', reasoning: true },
-  { id: 'chat', name: 'Chat', reasoning: false },
+  { id: 'reasoner', name: 'Reasoner', reasoning: true, contextWindow: 1_000_000 },
+  { id: 'chat', name: 'Chat', reasoning: false, contextWindow: 200_000 },
 ]
 const unset = { provider: null, modelId: null, thinkingLevel: null, updatedAt: null }
 
@@ -73,9 +73,37 @@ test('Pi sessions read the latest saved model, fall back to the global Pi defaul
   await mkdir(join(directory, '.pi'))
   await writeFile(join(directory, '.pi', 'settings.json'), JSON.stringify({ defaultModel: 'chat' }))
   const available = await configStore.listDiscoveredModels()
-  assert.deepEqual(available.map(({ id, reasoning }) => [id, reasoning]), [['reasoner', true], ['chat', false]])
+  assert.deepEqual(
+    available.map(({ id, reasoning, contextWindow }) => [id, reasoning, contextWindow]),
+    [['reasoner', true, 1_000_000], ['chat', false, 200_000]],
+  )
   assert.ok(available.every(({ strengths, recommendedFor }) => strengths.length > 0 && recommendedFor.length > 0))
   assert.notEqual(available[0]?.recommendedFor, available[1]?.recommendedFor)
+
+  const sanitizedStore = new BrainModelConfigStore(directory, { agentDir })
+  const sanitized = await sanitizedStore.listDiscoveredModels(directory, [
+    { provider, id: 'valid', name: 'Valid', reasoning: true, contextWindow: 128_000 },
+    { provider, id: 'missing', name: 'Missing', reasoning: false },
+    { provider, id: 'null-ctx', name: 'NullCtx', reasoning: false, contextWindow: null },
+    { provider, id: 'zero', name: 'Zero', reasoning: false, contextWindow: 0 },
+    { provider, id: 'negative', name: 'Negative', reasoning: false, contextWindow: -4096 },
+    { provider, id: 'float', name: 'Float', reasoning: false, contextWindow: 128_000.5 },
+    { provider, id: 'huge', name: 'Huge', reasoning: false, contextWindow: 100_000_001 },
+    { provider, id: 'nan', name: 'NaN', reasoning: false, contextWindow: Number.NaN },
+  ])
+  assert.deepEqual(
+    sanitized.map(({ id, contextWindow }) => [id, contextWindow]),
+    [
+      ['valid', 128_000],
+      ['missing', null],
+      ['null-ctx', null],
+      ['zero', null],
+      ['negative', null],
+      ['float', null],
+      ['huge', null],
+      ['nan', null],
+    ],
+  )
 
   const request: InferenceRequest = {
     cwd: directory, instructions: 'Model switch', tools: [], onDelta() {},
@@ -145,9 +173,10 @@ test('GET /v1/system/brain-model lists models with the saved and effective choic
 
   const initial = await request<BrainModelSettings>('/system/brain-model', 200)
   assert.deepEqual(Schema.decodeUnknownSync(BrainModelSettings)(initial), initial)
-  assert.deepEqual(initial.models.map(({ provider: owner, id, reasoning }) => [owner, id, reasoning]), [
-    [provider, 'reasoner', true], [provider, 'chat', false],
-  ])
+  assert.deepEqual(
+    initial.models.map(({ provider: owner, id, reasoning, contextWindow }) => [owner, id, reasoning, contextWindow]),
+    [[provider, 'reasoner', true, 1_000_000], [provider, 'chat', false, 200_000]],
+  )
   assert.deepEqual([initial.brainConfig, initial.effectiveBrainModel], [unset, none])
   assert.deepEqual(Schema.decodeUnknownSync(Bootstrap)(await request('/bootstrap', 200)).effectiveBrainModel, none)
 

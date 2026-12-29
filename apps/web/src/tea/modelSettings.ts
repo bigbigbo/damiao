@@ -1,7 +1,9 @@
-import type {
-  BrainModelConnectivityInput, BrainModelConnectivityResult, BrainModelSettings, DiscoveredModel,
-  EffectiveBrainModel, ThinkingLevel, UpdateBrainModelConfig,
+import {
+  ThinkingLevel,
+  type BrainModelConnectivityInput, type BrainModelConnectivityResult, type BrainModelSettings,
+  type DiscoveredModel, type EffectiveBrainModel, type UpdateBrainModelConfig,
 } from '@damiao/contracts'
+import { Schema } from 'effect'
 
 const EMPTY_MODELS: readonly DiscoveredModel[] = []
 
@@ -110,6 +112,102 @@ export function shortModelName(model: EffectiveBrainModel | null, models: readon
   if (!model?.modelId || model.modelReady === false) return '未连接模型'
   const label = models.find(({ provider, id }) => provider === model.provider && id === model.modelId)?.name ?? model.modelId
   return label.split('/').at(-1) || label
+}
+
+export function displayModelName(model: Pick<DiscoveredModel, 'id' | 'name'>): string {
+  const label = model.name.trim() || model.id
+  return label.split('/').at(-1) || label
+}
+
+const isThinkingLevel = Schema.is(ThinkingLevel)
+
+export const QUICK_MODEL_FILTER_THRESHOLD = 8
+
+export const QUICK_EFFORT_OPTIONS: ReadonlyArray<{
+  readonly value: ThinkingLevel | null
+  readonly label: string
+  readonly ariaLabel: string
+}> = [
+  { value: null, label: '默认', ariaLabel: '跟随默认' },
+  { value: 'minimal', label: 'minimal', ariaLabel: 'minimal' },
+  { value: 'low', label: 'low', ariaLabel: 'low' },
+  { value: 'medium', label: 'medium', ariaLabel: 'medium' },
+  { value: 'high', label: 'high', ariaLabel: 'high' },
+  { value: 'xhigh', label: 'xhigh', ariaLabel: 'xhigh' },
+]
+
+export function normalizeThinkingLevel(value: string | null | undefined): ThinkingLevel | null {
+  return value != null && isThinkingLevel(value) ? value : null
+}
+
+export function resolveNextThinkingLevel(
+  nextModel: Pick<DiscoveredModel, 'reasoning'>,
+  currentThinkingLevel: string | null | undefined,
+): ThinkingLevel | null {
+  return nextModel.reasoning ? normalizeThinkingLevel(currentThinkingLevel) : null
+}
+
+export function formatContextWindow(tokens: number | null | undefined): string | null {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return null
+  if (tokens >= 999_500) {
+    const millions = Math.round((tokens / 1_000_000) * 10) / 10
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1_000)}K`
+  }
+  return String(Math.round(tokens))
+}
+
+export function filterQuickModels(
+  models: readonly DiscoveredModel[],
+  query: string,
+  providerNames?: ReadonlyMap<string, string>,
+): readonly DiscoveredModel[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return models
+  return models.filter((model) => {
+    const providerName = providerNames?.get(model.provider) ?? ''
+    const haystack = `${model.name} ${model.id} ${model.provider} ${providerName}`.toLowerCase()
+    return tokens.every((token) => haystack.includes(token))
+  })
+}
+
+export interface QuickModelPopoverState {
+  readonly open: boolean
+  readonly query: string
+  readonly error: string | null
+}
+
+export type QuickModelPopoverMsg =
+  | { readonly type: 'openChanged'; readonly open: boolean }
+  | { readonly type: 'queryChanged'; readonly value: string }
+  | { readonly type: 'saveStarted' }
+  | { readonly type: 'saveSucceeded' }
+  | { readonly type: 'saveFailed'; readonly error: string }
+
+export const initialQuickModelPopover: QuickModelPopoverState = {
+  open: false,
+  query: '',
+  error: null,
+}
+
+export function updateQuickModelPopover(
+  state: QuickModelPopoverState,
+  msg: QuickModelPopoverMsg,
+): QuickModelPopoverState {
+  switch (msg.type) {
+    case 'openChanged':
+      return msg.open ? { ...state, open: true } : { open: false, query: '', error: null }
+    case 'queryChanged':
+      return { ...state, query: msg.value }
+    case 'saveStarted':
+      return { ...state, error: null }
+    case 'saveSucceeded':
+      return { ...state, error: null }
+    case 'saveFailed':
+      return { ...state, error: msg.error }
+  }
 }
 
 export interface ModelActionState {

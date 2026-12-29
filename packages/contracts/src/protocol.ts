@@ -292,6 +292,7 @@ export const DiscoveredModel = Schema.Struct({
   id: NonBlank,
   name: NonBlank,
   reasoning: Schema.Boolean,
+  contextWindow: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   strengths: Schema.Array(Schema.String),
   recommendedFor: Schema.String,
 })

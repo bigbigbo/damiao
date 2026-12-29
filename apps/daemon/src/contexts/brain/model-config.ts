@@ -10,7 +10,13 @@ import {
 import { Clock, Effect, Schema } from 'effect'
 import { commitAgentHomeWrite } from '../../platform/agent-home-lock.js'
 
-type ModelInfo = Pick<DiscoveredModel, 'provider' | 'id' | 'name' | 'reasoning'>
+const MAX_CONTEXT_WINDOW = 100_000_000
+const checkedContextWindow = (value: number | null | undefined): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAX_CONTEXT_WINDOW ? value : null
+
+type ModelInfo = Pick<DiscoveredModel, 'provider' | 'id' | 'name' | 'reasoning'> & {
+  readonly contextWindow?: number | null
+}
 type PiThinkingLevel = NonNullable<CreateAgentSessionOptions['thinkingLevel']>
 
 interface BrainModelConfigOptions {
@@ -77,8 +83,9 @@ export class BrainModelConfigStore {
 
   async listDiscoveredModels(cwd = this.directory, available: readonly ModelInfo[] = []): Promise<DiscoveredModel[]> {
     const models = await (this.options.discoverModels?.(cwd) ?? available)
-    return models.map(({ provider, id, name, reasoning }) => ({
+    return models.map(({ provider, id, name, reasoning, contextWindow }) => ({
       provider, id, name, reasoning,
+      contextWindow: checkedContextWindow(contextWindow),
       strengths: reasoning ? ['多步推理', '复杂信息归纳'] : ['日常问答', '文本整理'],
       recommendedFor: reasoning ? '方案比较、排查复杂问题' : '摘要、改写和简短沟通',
     }))
