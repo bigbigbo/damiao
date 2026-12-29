@@ -519,6 +519,7 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
       const actionReceipts = pageActionReceipts(db, page.messages)
       const result = actionReceipts.length ? { ...page, actionReceipts } : page
       return query.before !== undefined || query.aroundSeq !== undefined || query.after !== undefined
+        || query.aroundMessageId !== undefined
         ? { ...result, readReceipts: readReceipts(db, page.messages) }
         : result
     }),

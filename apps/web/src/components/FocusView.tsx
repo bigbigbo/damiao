@@ -138,7 +138,7 @@ function TodoList({ todos, now, onReopen, onUpdate, onJumpToMessage, busy }: {
       {todos.map((todo) => (
         <li key={todo.id} className="space-y-1.5 py-2">
           <p className="wrap-anywhere text-sm leading-5">{todo.title}</p>
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             <Badge variant={todo.origin === 'explicit' ? 'default' : 'outline'}>{todo.origin === 'explicit' ? '明确交办' : '推断'}</Badge>
             {todo.needsReconfirmation ? <Badge variant="outline" className="focus-tone" data-tone="warning">旧续跑待重新确认</Badge> : null}
             {todo.state !== 'open' ? <Badge variant="outline">{todoStates[todo.state]}</Badge> : null}
@@ -147,7 +147,7 @@ function TodoList({ todos, now, onReopen, onUpdate, onJumpToMessage, busy }: {
           </div>
           {todo.reviewNote ? <p className={cn(muted, 'wrap-anywhere')}>核查：{todo.reviewNote}</p> : null}
           {todo.state === 'open' && (onJumpToMessage || onUpdate) ? (
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1 empty:hidden">
               {onJumpToMessage && todo.originMessageId ? (
                 <Button size="xs" variant="ghost" onClick={() => onJumpToMessage(todo.originMessageId!)}>回原消息</Button>
               ) : null}

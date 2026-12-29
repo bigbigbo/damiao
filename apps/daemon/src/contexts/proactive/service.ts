@@ -95,9 +95,9 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       })
       return input.completionFeedId ? authorizedFeeds(ambient).pipe(Effect.flatMap(({ sources }) => create(sources))) : create([])
     },
-    ensureHerdrTodo: (input: { sessionId: string; title: string; originMessageId: MessageId }) => writeProjected((tx, now) => {
+    ensureHerdrTodo: (input: { sessionId: string; title: string; originMessageId: MessageId; todoId?: string }) => writeProjected((tx, now) => {
       const result = ensureHerdrTodoRecord(tx.db, input, now)
-      if (result.created) changed(tx, 'todos', result.todo.version)
+      if (result.changed) changed(tx, 'todos', result.todo.version)
       return result.todo
     }),
     updateTodo: (id: string, input: typeof UpdateProactiveTodo.Type) => writeProjected((tx, now) => {

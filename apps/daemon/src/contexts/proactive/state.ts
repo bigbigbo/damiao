@@ -16,9 +16,10 @@ const todoColumns = `id, legacy_ref AS legacyRef, title, subject, intent_key AS 
   fade_at AS fadeAt, closed_at AS closedAt, close_reason AS closeReason, undo_until AS undoUntil, version, created_at AS createdAt, updated_at AS updatedAt,
   json_extract(evidence_json, '$.continuation.needsReconfirmation') AS needsReconfirmation,
   COALESCE(evidence_json ->> '$.reviewNote', NULLIF(substr(evidence_json ->> '$.lastVerified', 1, 2000), '')) AS reviewNote,
-  CASE WHEN substr(evidence_json ->> '$.sourceRef', 1, 8) = 'message:'
+  CASE WHEN json_type(evidence_json, '$.sourceRef') = 'text'
+    AND substr(evidence_json ->> '$.sourceRef', 1, 8) = 'message:'
     AND length(trim(substr(evidence_json ->> '$.sourceRef', 9))) > 0
-    THEN substr(evidence_json ->> '$.sourceRef', 9) END AS originMessageId`
+    THEN trim(substr(evidence_json ->> '$.sourceRef', 9)) END AS originMessageId`
 type TodoRow = Omit<ProactiveTodo, 'reportRequired' | 'needsReconfirmation' | 'reviewNote' | 'originMessageId'> & {
   reportRequired: number; needsReconfirmation: number | null; reviewNote: string | null; originMessageId: string | null
 }
@@ -63,14 +64,35 @@ export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Typ
   return todoById(db, id)
 }
 
-export function ensureHerdrTodo(db: Connection, input: { sessionId: string; title: string; originMessageId: MessageId }, now: Date) {
+export function ensureHerdrTodo(db: Connection, input: {
+  sessionId: string; title: string; originMessageId: MessageId; todoId?: string
+}, now: Date) {
   const existing = db.prepare<[string, string], TodoRow>(`SELECT ${todoColumns} FROM todos
     WHERE state = 'open' AND (evidence_json ->> '$.herdrSessionId' = ? OR evidence_json ->> '$.sourceRef' = ?)
     ORDER BY created_at, id LIMIT 1`).get(input.sessionId, `herdr:${input.sessionId}`)
-  if (existing) return { todo: decodeTodo(existing), created: false }
+  if (existing) return { todo: decodeTodo(existing), changed: false }
+  if (input.todoId) {
+    const candidate = db.prepare<[string, string, string], {
+      id: string; state: string; sessionType: string | null; sessionValue: string | null
+    }>(`SELECT id, state, json_type(evidence_json, '$.herdrSessionId') AS sessionType,
+      evidence_json ->> '$.herdrSessionId' AS sessionValue
+      FROM todos WHERE id = ? OR legacy_ref = ? ORDER BY id <> ? LIMIT 1`).get(input.todoId, input.todoId, input.todoId)
+    const unbound = candidate?.state === 'open' && (candidate.sessionType === null || candidate.sessionType === 'null'
+      || candidate.sessionType === 'text' && !candidate.sessionValue?.trim())
+    if (candidate && unbound) {
+      db.prepare(`UPDATE todos SET
+        evidence_json = CASE json_type(evidence_json)
+          WHEN 'object' THEN json_set(evidence_json, '$.herdrSessionId', ?)
+          ELSE json_set(json_object('previousEvidence', json(evidence_json)), '$.herdrSessionId', ?)
+        END,
+        version = version + 1, updated_at = ? WHERE id = ?`)
+        .run(input.sessionId, input.sessionId, now.toISOString(), candidate.id)
+      return { todo: todoById(db, candidate.id), changed: true }
+    }
+  }
   const todo = createTodo(db, { title: input.title, owner: 'assistant' }, now,
     `message:${input.originMessageId}`, [], { herdrSessionId: input.sessionId })
-  return { todo, created: true }
+  return { todo, changed: true }
 }
 
 export function updateTodo(db: Connection, id: string, input: typeof UpdateProactiveTodo.Type, now: Date) {

@@ -214,6 +214,9 @@ test('aroundSeq centers a same-conversation anchor, fills both edges, and pages 
   assert.deepEqual(seqs(byId), main.slice(2, 5))
   assert.equal(byId.nextBefore, main[2])
   assert.equal(byId.nextAfter, main[4])
+  const single = Schema.decodeUnknownSync(MessagePage)(await api.request('/messages?aroundMessageId=main-3&limit=1'))
+  assert.deepEqual(seqs(single), [main[3]])
+  assert.equal(single.readReceipts?.[0]?.messageId, 'main-3')
   const sideById = Schema.decodeUnknownSync(ThreadPage)(await api.request('/threads/closed?aroundMessageId=side-3&limit=3'))
   assert.deepEqual(seqs(sideById), side.slice(2, 5))
   const before = Schema.decodeUnknownSync(MessagePage)(await api.request(`/messages?before=${middle.nextBefore}&limit=3`))
@@ -222,7 +225,7 @@ test('aroundSeq centers a same-conversation anchor, fills both edges, and pages 
   const after = Schema.decodeUnknownSync(MessagePage)(await api.request(`/messages?after=${middle.nextAfter}&limit=1`))
   assert.deepEqual(seqs(after), main.slice(5, 6))
   assert.equal(after.nextAfter, main[5])
-  for (const [page, index] of [[before, 1], [middle, 3], [after, 5]] as const) {
+  for (const [page, index] of [[before, 1], [middle, 3], [byId, 3], [after, 5]] as const) {
     assert.deepEqual(page.readReceipts, [{
       messageId: `main-${index}`, threadId: null, mode: 'acknowledged', readAt: timestamp, note: `Read ${index}`,
     }])
@@ -246,6 +249,7 @@ test('aroundSeq centers a same-conversation anchor, fills both edges, and pages 
   assert.equal(exactlyOne.nextAfter, side[3])
   await api.request(`/messages?aroundSeq=${side[3]}`, 404)
   await api.request('/messages?aroundMessageId=side-3', 404)
+  await api.request('/threads/closed?aroundMessageId=main-3', 404)
   await api.request('/messages?aroundMessageId=missing', 404)
   await api.request('/messages?aroundMessageId=main-3&aroundSeq=3', 400)
   await api.request('/messages?aroundMessageId=', 400)
