@@ -177,11 +177,16 @@ export function selectArchiveThread(state: WorkspaceState, open: readonly Thread
   return thread ? open.find((item) => item.id === thread.id) ?? thread : null
 }
 
-export function selectSearchDestination(hit: ConversationSearchHit) {
-  const search = hit.kind === 'message' ? { aroundSeq: hit.seq } : {}
-  return hit.threadId === null
+export function selectMessageDestination(threadId: ThreadId | null, seq: EventSeq) {
+  const search = { aroundSeq: seq }
+  return threadId === null
     ? { to: '/', search } as const
-    : { to: '/threads/$threadId', params: { threadId: hit.threadId }, search } as const
+    : { to: '/threads/$threadId', params: { threadId }, search } as const
+}
+
+export function selectSearchDestination(hit: ConversationSearchHit) {
+  return hit.kind === 'message' ? selectMessageDestination(hit.threadId, hit.seq)
+    : { to: '/threads/$threadId', params: { threadId: hit.threadId }, search: {} } as const
 }
 
 export function isSearchShortcut(event: {

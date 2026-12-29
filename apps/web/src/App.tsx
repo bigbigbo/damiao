@@ -87,7 +87,7 @@ import type { ReceiptNavigation } from './tea/onboarding.js'
 import { selectSettingsNavigation, type SettingsNavigation } from './tea/settingsNavigation.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
-  selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
+  selectMessageDestination, selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
   selectVisibleConversation, selectWorkspaceHeader, updateWorkspace,
 } from './tea/workspace.js'
 
@@ -504,6 +504,20 @@ export function App() {
     dispatch({ type: 'searchJump' })
     void router.navigate(selectSearchDestination(hit))
   }
+  async function jumpToMainMessage(messageId: MessageId) {
+    try {
+      const page = await Effect.runPromise(api.getMessages({ aroundMessageId: messageId }))
+      const anchor = page.messages.find(({ id }) => id === messageId)
+      if (!anchor) {
+        setNotice('找不到这条原消息。')
+        return
+      }
+      dispatch({ type: 'searchJump' })
+      await router.navigate(selectMessageDestination(null, anchor.seq))
+    } catch (error) {
+      setNotice(formatApiError(error))
+    }
+  }
 
   const sidebarProps: SidebarProps = {
     streamingStepLabel: isIcebreakerRunning ? '正在生成初次问候…' : streamingStepLabel,
@@ -684,6 +698,7 @@ export function App() {
               brief={brief}
               onOpenThread={openThread}
               onOpenMiniApp={openMiniApp}
+              onJumpToMessage={(messageId) => void jumpToMainMessage(messageId)}
               onStartTodo={() => openMainWithPrompt('帮我记下一件正在跟的事：')}
               onOpenSensorSettings={() => openSettings({ type: 'tabSelected', tab: 'sensors' })}
             />

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  ConflictError, NotFoundError, ValidationError, type CreateProactiveTodo, type ProactiveFocus,
+  ConflictError, MessageId, NotFoundError, ValidationError, type CreateProactiveTodo, type ProactiveFocus,
   type ProactiveTodo, type SetProactiveFocus, type UpdateProactiveTodo,
 } from '@damiao/contracts'
 import type { Connection } from '../../platform/sqlite-store.js'
@@ -15,12 +15,17 @@ const todoColumns = `id, legacy_ref AS legacyRef, title, subject, intent_key AS 
   origin, state, owner, completion, report_required AS reportRequired, due_at AS dueAt, snoozed_until AS snoozedUntil,
   fade_at AS fadeAt, closed_at AS closedAt, close_reason AS closeReason, undo_until AS undoUntil, version, created_at AS createdAt, updated_at AS updatedAt,
   json_extract(evidence_json, '$.continuation.needsReconfirmation') AS needsReconfirmation,
-  COALESCE(evidence_json ->> '$.reviewNote', NULLIF(substr(evidence_json ->> '$.lastVerified', 1, 2000), '')) AS reviewNote`
-type TodoRow = Omit<ProactiveTodo, 'reportRequired' | 'needsReconfirmation' | 'reviewNote'> & {
-  reportRequired: number; needsReconfirmation: number | null; reviewNote: string | null
+  COALESCE(evidence_json ->> '$.reviewNote', NULLIF(substr(evidence_json ->> '$.lastVerified', 1, 2000), '')) AS reviewNote,
+  CASE WHEN substr(evidence_json ->> '$.sourceRef', 1, 8) = 'message:'
+    AND length(trim(substr(evidence_json ->> '$.sourceRef', 9))) > 0
+    THEN substr(evidence_json ->> '$.sourceRef', 9) END AS originMessageId`
+type TodoRow = Omit<ProactiveTodo, 'reportRequired' | 'needsReconfirmation' | 'reviewNote' | 'originMessageId'> & {
+  reportRequired: number; needsReconfirmation: number | null; reviewNote: string | null; originMessageId: string | null
 }
-const decodeTodo = ({ reportRequired, needsReconfirmation, reviewNote, ...row }: TodoRow): ProactiveTodo => ({
-  ...row, reportRequired: reportRequired === 1, ...(needsReconfirmation === 1 && row.state === 'open' ? { needsReconfirmation: true } : {}),
+const decodeTodo = ({ reportRequired, needsReconfirmation, reviewNote, originMessageId, ...row }: TodoRow): ProactiveTodo => ({
+  ...row, reportRequired: reportRequired === 1,
+  ...(needsReconfirmation === 1 && row.state === 'open' ? { needsReconfirmation: true } : {}),
+  ...(originMessageId ? { originMessageId: MessageId.make(originMessageId) } : {}),
   ...(reviewNote ? { reviewNote } : {}),
 })
 
@@ -38,7 +43,7 @@ function todoRowById(db: Connection, id: string): TodoRow {
 export const todoById = (db: Connection, id: string) => decodeTodo(todoRowById(db, id))
 
 export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Type, now: Date, sourceRef: string | null,
-  sources: readonly FeedSource[] = []) {
+  sources: readonly FeedSource[] = [], extraEvidence: Record<string, unknown> = {}) {
   const id = randomUUID()
   const feedId = input.completionFeedId
   const feed = feedId ? readFeedPage(db, now, sources, { limit: 1 }, undefined, feedId).feeds[0] : undefined
@@ -52,9 +57,20 @@ export function createTodo(db: Connection, input: typeof CreateProactiveTodo.Typ
       binding_json, evidence_json, created_at, updated_at)
     VALUES (?, ?, ?, 'todo', 'initial', 'explicit', 'open', ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, input.title.trim(), `manual:${id}`, input.owner ?? 'user', binding ? 'verified' : 'manual', Number(input.reportRequired ?? false),
-      asIso(input.dueAt ?? null), JSON.stringify(binding ?? {}), JSON.stringify({ sourceRef, completionCondition: input.completionCondition?.trim() }),
+      asIso(input.dueAt ?? null), JSON.stringify(binding ?? {}),
+      JSON.stringify({ ...extraEvidence, sourceRef, completionCondition: input.completionCondition?.trim() }),
       now.toISOString(), now.toISOString())
   return todoById(db, id)
+}
+
+export function ensureHerdrTodo(db: Connection, input: { sessionId: string; title: string; originMessageId: MessageId }, now: Date) {
+  const existing = db.prepare<[string, string], TodoRow>(`SELECT ${todoColumns} FROM todos
+    WHERE state = 'open' AND (evidence_json ->> '$.herdrSessionId' = ? OR evidence_json ->> '$.sourceRef' = ?)
+    ORDER BY created_at, id LIMIT 1`).get(input.sessionId, `herdr:${input.sessionId}`)
+  if (existing) return { todo: decodeTodo(existing), created: false }
+  const todo = createTodo(db, { title: input.title, owner: 'assistant' }, now,
+    `message:${input.originMessageId}`, [], { herdrSessionId: input.sessionId })
+  return { todo, created: true }
 }
 
 export function updateTodo(db: Connection, id: string, input: typeof UpdateProactiveTodo.Type, now: Date) {

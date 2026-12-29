@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Semaphore } from 'effect'
 import type {
   ConfirmWorldFactCandidateInput, DismissWorldFactCandidateInput,
   CreateProactiveTodo, ProactiveFeedQuery, ProactiveState, SetProactiveFocus, UpdateProactivePreferences,
-  UpdateProactiveTodo, UpdateWorldFactInput, WorldFactCandidateQuery, WorldFactInput,
+  UpdateProactiveTodo, UpdateWorldFactInput, WorldFactCandidateQuery, WorldFactInput, MessageId,
 } from '@damiao/contracts'
 import { DaemonConfig } from '../../platform/config.js'
 import { SqliteStore, type Connection, type WriteTransaction } from '../../platform/sqlite-store.js'
@@ -15,7 +15,7 @@ import { readFeedPage } from './feeds.js'
 import { initializeProactivePreferencesFile, parseProactivePreferences, readProactivePreferencesFile } from './preference-file.js'
 import { initializePreferences, readLegacyConfig, readPreferences, updatePreferences } from './preferences.js'
 import { importLegacyTodos, preserveLegacyGoals, readLegacyFocus, writeProjection } from './projection.js'
-import { createTodo, currentFocus, focusById, listTodos, setFocus, todoById, updateTodo } from './state.js'
+import { createTodo, currentFocus, ensureHerdrTodo as ensureHerdrTodoRecord, focusById, listTodos, setFocus, todoById, updateTodo } from './state.js'
 
 export function readState(db: Connection, now: Date): ProactiveState {
   return { todos: listTodos(db, now), focus: currentFocus(db), facts: listFacts(db, now), preferences: readPreferences(db, now) }
@@ -95,6 +95,11 @@ const make = (clock: () => Date) => Effect.gen(function* () {
       })
       return input.completionFeedId ? authorizedFeeds(ambient).pipe(Effect.flatMap(({ sources }) => create(sources))) : create([])
     },
+    ensureHerdrTodo: (input: { sessionId: string; title: string; originMessageId: MessageId }) => writeProjected((tx, now) => {
+      const result = ensureHerdrTodoRecord(tx.db, input, now)
+      if (result.created) changed(tx, 'todos', result.todo.version)
+      return result.todo
+    }),
     updateTodo: (id: string, input: typeof UpdateProactiveTodo.Type) => writeProjected((tx, now) => {
       const previousFocus = currentFocus(tx.db)
       const result = updateTodo(tx.db, id, input, now)

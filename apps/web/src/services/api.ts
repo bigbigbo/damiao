@@ -102,6 +102,7 @@ import {
   type UpdateColdIndexCapacity,
   type UpdateConnectorV2Input,
   type UpdateProactivePreferences,
+  type UpdateProactiveTodo,
   type UpdateSensorV2Input,
 } from '@damiao/contracts'
 import { Effect, Option, Schema } from 'effect'
@@ -183,7 +184,7 @@ export function createClientRequestId(): ClientRequestId {
   return ClientRequestId.make(fallback)
 }
 
-type MessagePageQuery = { limit?: number; before?: EventSeq; after?: EventSeq; aroundSeq?: EventSeq }
+type MessagePageQuery = { limit?: number; before?: EventSeq; after?: EventSeq; aroundSeq?: EventSeq; aroundMessageId?: MessageId }
 
 function buildPageQuery(query?: MessagePageQuery): string {
   if (!query) return ''
@@ -192,6 +193,7 @@ function buildPageQuery(query?: MessagePageQuery): string {
   if (query.before !== undefined) params.set('before', String(query.before))
   if (query.after !== undefined) params.set('after', String(query.after))
   if (query.aroundSeq !== undefined) params.set('aroundSeq', String(query.aroundSeq))
+  if (query.aroundMessageId !== undefined) params.set('aroundMessageId', String(query.aroundMessageId))
   const serialized = params.toString()
   return serialized ? `?${serialized}` : ''
 }
@@ -713,6 +715,12 @@ export function createApiClient(config: ApiClientConfig) {
     undoProactiveCompletion(id: string, version: number) {
       return requestJson(`/v1/proactive/todos/${encodeURIComponent(id)}`, ProactiveTodo, {
         method: 'PATCH', body: { version, undoVerified: true },
+      })
+    },
+
+    updateProactiveTodo(id: string, input: typeof UpdateProactiveTodo.Type) {
+      return requestJson(`/v1/proactive/todos/${encodeURIComponent(id)}`, ProactiveTodo, {
+        method: 'PATCH', body: input,
       })
     },
 

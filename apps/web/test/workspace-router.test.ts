@@ -962,6 +962,55 @@ test('Focus todo history displays review notes and restores a faded manual todo'
   assert.deepEqual(updates, [{ version: 3, state: 'open' }])
 })
 
+test('Focus todo 回原消息 resolves the message id and reuses the main timeline anchor', async (context) => {
+  const at = active.updatedAt
+  const originId = MessageId.make('origin-anchor')
+  const origin: Message = {
+    id: originId, seq: EventSeq.make(90), threadId: null, role: 'assistant',
+    content: '当初交代这件事的消息', refs: [], version: 1, createdAt: at,
+  }
+  const todo = {
+    id: 'todo-origin', legacyRef: null, title: '回看最初交代', subject: 'origin',
+    intentKey: 'todo', materialKey: 'initial', origin: 'explicit', state: 'open', owner: 'assistant',
+    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: null, closeReason: null, version: 1, createdAt: at, updatedAt: at, originMessageId: originId,
+  }
+  const messageCalls: string[] = []
+  const centered: string[] = []
+  const pulsed: string[] = []
+  const page = () => Response.json({ messages: [origin], nextBefore: null, nextAfter: null })
+  const { act, click, query, until, history } = await mountWorkspace(context, ['/focus'], (url) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json({ ...emptyProactiveState, todos: [todo] })
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/messages' && (url.searchParams.has('aroundMessageId') || url.searchParams.has('aroundSeq'))) {
+      messageCalls.push(url.search)
+      return page()
+    }
+  }, true, ({ window, setDesktop }) => {
+    setDesktop(true)
+    window.HTMLElement.prototype.scrollIntoView = function (options) {
+      if (typeof options === 'object' && options.block === 'center') centered.push(this.id)
+    }
+    window.HTMLElement.prototype.animate = function () {
+      pulsed.push(this.id)
+      return { cancel() {} } as Animation
+    }
+  })
+  await until(() => query('main aside')?.textContent?.includes('回看最初交代'))
+  await act(async () => {
+    const jump = [...query('main aside')!.querySelectorAll('button')].find((item) => item.textContent?.trim() === '回原消息')
+    assert.ok(jump)
+    jump.click()
+  })
+  await until(() => history.location.href === '/?aroundSeq=90' && query(`#message-${originId}`))
+  assert.ok(messageCalls.some((search) => new URLSearchParams(search).get('aroundMessageId') === originId))
+  assert.ok(messageCalls.some((search) => new URLSearchParams(search).get('aroundSeq') === '90'))
+  assert.deepEqual(centered, [`message-${originId}`])
+  assert.deepEqual(pulsed, [`message-${originId}`])
+  assert.ok(query('[data-testid="message-item-origin-anchor"]'))
+  assert.equal(query('[data-testid="focus-view"]'), null)
+})
+
 test('unfocused sidechat reload preserves read cursor until focus and keeps main unread intact', async (context) => {
   const readKey = 'damiao.conversation-read.v1'
   const mainMessage: Message = {

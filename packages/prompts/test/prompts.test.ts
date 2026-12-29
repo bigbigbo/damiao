@@ -134,7 +134,10 @@ test('main and side chat keep their boundaries, schedule and asset rules', () =>
   const side = brainSystemPrompt.render({ scope: 'side_chat' })
   assert.match(main, /only when the current user directly asks/)
   assert.match(main, /memory\/journal\/YYYY-MM-DD\.md.*日志只追加/u)
+  assert.match(main, /todo\(action: "add"\).*focus\(action: "set", todoId: \.\.\.\)/u)
+  assert.match(main, /切到新话题.*保留.*open 待办/u)
   assert.doesNotMatch(side, /create_side_chat|日志只追加/u)
+  assert.doesNotMatch(side, /todo\(action: "add"\)|focus\(action: "set"|保留.*open 待办/u)
   assert.match(side, /旁聊里不能再开旁聊/u)
   for (const text of [main, side]) {
     assert.match(text, /`reminder`.*`readonly_query`.*`anchorDate`/u)
