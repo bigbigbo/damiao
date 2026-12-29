@@ -38,6 +38,11 @@ import {
   formatEffectiveBrainModelLabel,
   formatShortTime,
 } from '../services/payloads.js'
+import {
+  CHAT_FONT_SIZE_LABELS,
+  CHAT_FONT_SIZES,
+  useChatFontSize,
+} from '../services/chatFontSize.js'
 import { THEME_MODE_LABELS, THEME_MODES, useTheme } from '../services/theme.js'
 import {
   groupModelsByProvider, initModelSettings, modelTarget, resetModelCommand, selectModelDefaults, selectModelForm,
@@ -432,29 +437,73 @@ export function ModelSettingsPanel({
   )
 }
 
+const SEGMENTED_GROUP_CLASS =
+  'inline-flex gap-0.5 rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] p-0.5'
+
+const SEGMENTED_PILL_CLASS =
+  'flex min-h-9 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)] peer-checked:bg-[var(--damiao-surface-active-pill)] peer-checked:text-[var(--damiao-text-primary)] peer-checked:shadow-[var(--damiao-shadow-pill)] peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-[var(--damiao-focus-color)] dark:peer-checked:bg-[var(--damiao-choice-bg)] md:min-h-7'
+
 function AppearanceSettings() {
   const { mode, setMode } = useTheme()
-  const labelId = useId()
+  const { size, px, setSize } = useChatFontSize()
+  const themeLabelId = useId()
+  const fontSizeLabelId = useId()
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--damiao-border-hairline)] px-3 py-2 sm:px-5">
-      <span id={labelId} className="text-xs font-medium">外观</span>
-      <div role="radiogroup" aria-labelledby={labelId} className="inline-flex gap-0.5 rounded-lg border border-[var(--damiao-border-hairline)] bg-[var(--damiao-surface-subtle)] p-0.5">
-        {THEME_MODES.map((option) => (
-          <label key={option} className="relative cursor-pointer">
-            <input
-              type="radio"
-              name={labelId}
-              value={option}
-              checked={mode === option}
-              onChange={() => setMode(option)}
-              className="peer sr-only"
-            />
-            <span className="flex min-h-9 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium text-[var(--damiao-text-secondary)] hover:text-[var(--damiao-text-primary)] peer-checked:bg-[var(--damiao-surface-active-pill)] peer-checked:text-[var(--damiao-text-primary)] peer-checked:shadow-[var(--damiao-shadow-pill)] peer-focus-visible:outline-2 peer-focus-visible:-outline-offset-2 peer-focus-visible:outline-[var(--damiao-focus-color)] dark:peer-checked:bg-[var(--damiao-choice-bg)] md:min-h-7">
-              {THEME_MODE_LABELS[option]}
-            </span>
-          </label>
-        ))}
+    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-[var(--damiao-border-hairline)] px-3 py-2 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2 max-sm:w-full">
+        <span id={themeLabelId} className="text-xs font-medium">外观</span>
+        <div role="radiogroup" aria-labelledby={themeLabelId} className={SEGMENTED_GROUP_CLASS}>
+          {THEME_MODES.map((option) => (
+            <label key={option} className="relative cursor-pointer">
+              <input
+                type="radio"
+                name={themeLabelId}
+                value={option}
+                checked={mode === option}
+                onChange={() => setMode(option)}
+                className="peer sr-only"
+              />
+              <span className={SEGMENTED_PILL_CLASS}>
+                {THEME_MODE_LABELS[option]}
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 max-sm:w-full">
+        <div className="flex items-center gap-1.5">
+          <span id={fontSizeLabelId} className="text-xs font-medium">聊天字号</span>
+          <span
+            data-testid="chat-font-size-value"
+            className="rounded-md bg-[var(--damiao-surface-subtle)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--damiao-text-muted)]"
+          >
+            {px}px
+          </span>
+        </div>
+        <div
+          role="radiogroup"
+          aria-labelledby={fontSizeLabelId}
+          data-testid="chat-font-size-radiogroup"
+          className={SEGMENTED_GROUP_CLASS}
+        >
+          {CHAT_FONT_SIZES.map((option) => (
+            <label key={option} className="relative cursor-pointer">
+              <input
+                type="radio"
+                name={fontSizeLabelId}
+                value={option}
+                checked={size === option}
+                onChange={() => setSize(option)}
+                className="peer sr-only"
+              />
+              <span className={SEGMENTED_PILL_CLASS}>
+                {CHAT_FONT_SIZE_LABELS[option]}
+              </span>
+            </label>
+          ))}
+        </div>
       </div>
     </div>
   )

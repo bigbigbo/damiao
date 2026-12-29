@@ -313,7 +313,7 @@ export function MessageItem({
           )}
         >
           {quoteBlock}
-          <div className="damiao-msg-enter whitespace-pre-wrap wrap-anywhere text-[14px] leading-[1.65] tracking-[-0.005em] text-zinc-50">
+          <div className="damiao-msg-enter damiao-user-bubble-body whitespace-pre-wrap wrap-anywhere leading-[1.65] tracking-[-0.005em] text-zinc-50">
             {renderUserPlainTextWithLinks(message.content)}
           </div>
         </div>

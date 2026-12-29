@@ -36,6 +36,7 @@
 
 :root {
   color-scheme: light;
+  --damiao-chat-font-size: 14px;
   --damiao-bg-canvas: #f6f9ff;
   --damiao-bg-sidebar: rgba(238, 245, 255, 0.72);
   --damiao-bg-panel: #f9fbff;

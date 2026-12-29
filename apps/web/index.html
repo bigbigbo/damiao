@@ -26,6 +26,14 @@
         root.style.backgroundColor = color;
         var themeMeta = document.querySelector('meta[name="theme-color"]');
         if (themeMeta) themeMeta.setAttribute('content', color);
+        var fontSizes = { small: 13, default: 14, large: 16, xlarge: 18 };
+        var fontSize = 'default';
+        try {
+          var storedSize = localStorage.getItem('damiao.chatFontSize.v1');
+          if (storedSize && Object.prototype.hasOwnProperty.call(fontSizes, storedSize)) fontSize = storedSize;
+        } catch {}
+        root.dataset.chatFontSize = fontSize;
+        root.style.setProperty('--damiao-chat-font-size', fontSizes[fontSize] + 'px');
       })();
     </script>
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />

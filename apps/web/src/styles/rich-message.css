@@ -20,21 +20,29 @@
     --rich-tint: var(--damiao-rich-rose-bg);
   }
 
+  .markdown-prose {
+    font-size: var(--damiao-chat-font-size, 14px);
+    line-height: 1.65;
+  }
+  .markdown-prose[data-compact="true"] {
+    font-size: max(12px, calc(var(--damiao-chat-font-size, 14px) - 1.5px));
+    line-height: 1.55;
+  }
   .markdown-prose :is(h1, h2, h3, h4, h5, h6) {
     color: var(--damiao-rich-heading);
   }
   .markdown-prose :is(h1, h2, h3):not(:first-child) { margin-top: 0.9em; }
-  .markdown-list { padding-inline-start: 1.25rem; }
+  .markdown-list { padding-inline-start: 1.4em; }
   .markdown-list:is(ul) { list-style-type: disc; }
   .markdown-list:is(ol) { list-style-type: decimal; }
   .markdown-list > li::marker { color: var(--damiao-rich-marker); font-variant-numeric: tabular-nums; }
   .markdown-list.contains-task-list {
-    --markdown-task-indent: 1.15rem;
+    --markdown-task-indent: 1.3em;
     padding-inline-start: var(--markdown-task-indent);
   }
   .markdown-list > .task-list-item { list-style: none; }
   .markdown-list.contains-task-list > .task-list-item { margin-inline-start: calc(-1 * var(--markdown-task-indent)); }
-  .markdown-list .markdown-list { margin-top: 0.25rem; }
+  .markdown-list .markdown-list { margin-top: 0.25em; }
 
   .markdown-inline-code {
     color: var(--damiao-rich-amber);
@@ -152,7 +160,9 @@
     min-width: 0;
     overflow-x: auto;
     padding: 0.625rem 0.75rem;
-    font: 0.75rem/1.25rem var(--font-mono);
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    line-height: 1.65;
     tab-size: 4;
     overflow-wrap: normal;
   }
@@ -183,9 +193,9 @@
   .markdown-task-box {
     display: inline-grid;
     place-items: center;
-    width: 0.95rem;
-    height: 0.95rem;
-    margin-inline-end: 0.25rem;
+    width: 1.05em;
+    height: 1.05em;
+    margin-inline-end: 0.3em;
     vertical-align: -0.15em;
     border: 1px solid var(--damiao-rich-marker);
     border-radius: 0.1875rem;

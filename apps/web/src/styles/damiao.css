@@ -16,6 +16,10 @@
   box-shadow: var(--damiao-user-bubble-shadow);
 }
 
+.damiao-user-bubble-body {
+  font-size: var(--damiao-chat-font-size, 14px);
+}
+
 .damiao-user-quote { background-color: rgb(255 255 255 / 0.08); }
 .damiao-user-quote:hover { background-color: rgb(255 255 255 / 0.14); }
 
