@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type Decision, type HerdrStatusSnapshot,
+  DecisionId, EventSeq, MessageId, type ActionReceiptView, type Bootstrap, type BrainModelSettings, type Decision, type HerdrStatusSnapshot,
   type Message, type OnboardingStatus, type OnboardingUpdatedSummary,
 } from '@damiao/contracts'
 import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -12,7 +12,7 @@ import { DamiaoLiveDesk } from '../src/components/DamiaoLiveDesk.js'
 import type { MainTimelineProps } from '../src/components/MainTimeline.js'
 import { createComposerSession } from '../src/machines/composerSessions.js'
 import { useAnswerDecision, useBrainModelSettings, useProposalHerdrRuntime, useRetryDecisionExecution, useTimelineProposalCards } from '../src/queries/hooks.js'
-import { queryKeys } from '../src/queries/keys.js'
+import { queryKeys, type WorkspaceMetaSnapshot } from '../src/queries/keys.js'
 import { refreshOnboardingPreview, useOnboarding } from '../src/queries/onboarding.js'
 import { useProviderAuthRuntime } from '../src/queries/providerAuth.js'
 import { applyBootstrapSnapshot, applySseEvent } from '../src/queries/sync.js'
@@ -1156,6 +1156,82 @@ test('quick chip renders flat model list, context window, effort controls, filte
   assert.equal(settings.mock.callCount(), 1)
   assert.equal(ui.get('.damiao-model-chip').getAttribute('aria-expanded'), 'false')
 })
+
+for (const scenario of ['same render', 'remount', 'during cancellation'] as const) {
+  test(`quick chip keeps the newer successful model in both caches and the UI (${scenario})`, async (t) => {
+    const ui = await mount(t)
+    const { BrainModelQuickChip } = await import('../src/components/BrainModelQuickChip.js')
+    const discovered = [0, 1, 2].map((index) => ({
+      provider: 'fixture', id: `model-${index}`, name: `Model ${index}`, reasoning: true,
+      contextWindow: (index + 1) * 100_000, recommendedFor: '', strengths: [],
+    }))
+    const results = discovered.map(({ provider, id }, index) => ({
+      brainConfig: { provider, modelId: id, thinkingLevel: null, updatedAt: `2026-01-01T00:00:0${index}.000Z` },
+      effectiveBrainModel: { ...unconfigured, provider, modelId: id, source: 'configured' as const, modelReady: true },
+    }))
+    const first = Promise.withResolvers<Response>()
+    const second = Promise.withResolvers<Response>()
+    const api = createApiClient({ getToken: () => 'fixture', async fetchImpl(url, init) {
+      assert.equal(url, brainPath)
+      assert.equal(init?.method, 'PUT')
+      const { modelId } = JSON.parse(String(init.body))
+      if (modelId === discovered[1]!.id) return first.promise
+      assert.equal(modelId, discovered[2]!.id)
+      return second.promise
+    } })
+    ui.client.setQueryData(queryKeys.providers, catalog([provider('fixture', { authStatus: credential('environment') })]))
+    ui.client.setQueryData<BrainModelSettings>(queryKeys.brainModelSettings, { ...results[0]!, models: discovered })
+    ui.client.setQueryData<WorkspaceMetaSnapshot>(queryKeys.meta, {
+      cursorSeq: EventSeq.make(0), lastSeen: { userLastSeenSeq: EventSeq.make(0), version: 0 },
+      brief: [], enabledMiniApps: [], effectiveBrainModel: results[0]!.effectiveBrainModel,
+    })
+    function Quick() {
+      const runtime = useProviderAuthRuntime(api, false)
+      const settings = useBrainModelSettings(api, false).data!
+      return createElement(BrainModelQuickChip, {
+        runtime, model: settings.effectiveBrainModel, models: settings.models, onSettings() {},
+      })
+    }
+    const open = () => act(() => ui.get('.damiao-model-chip').click())
+    const option = (index: number) => ui.get(`[data-testid=quick-model-option-fixture-model-${index}]`)
+    const assertLatest = () => {
+      assert.deepEqual(ui.client.getQueryData<BrainModelSettings>(queryKeys.brainModelSettings), {
+        ...results[2], models: discovered,
+      })
+      assert.deepEqual(ui.client.getQueryData<WorkspaceMetaSnapshot>(queryKeys.meta)?.effectiveBrainModel, results[2]!.effectiveBrainModel)
+      assert.equal(ui.get('.damiao-model-chip').textContent, 'Model 2')
+      assert.equal(ui.get('[data-testid=quick-context-value]').textContent, '300K')
+      assert.equal(option(2).getAttribute('aria-pressed'), 'true')
+      assert.equal(option(1).getAttribute('aria-pressed'), 'false')
+    }
+    await ui.render(createElement(Quick))
+    await open()
+    const release = Promise.withResolvers<void>()
+    if (scenario === 'same render') {
+      await act(() => { option(1).click(); option(2).click() })
+    } else {
+      await act(() => option(1).click())
+      await ui.until(() => assert.equal(option(1).getAttribute('aria-disabled'), 'true'))
+      if (scenario === 'during cancellation') {
+        const cancel = t.mock.method(ui.client, 'cancelQueries', () => release.promise, { times: 1 })
+        await act(() => first.resolve(Response.json(results[1])))
+        await ui.until(() => assert.equal(cancel.mock.callCount(), 1))
+      }
+      await open()
+      await ui.render(createElement(Quick, { key: 'remounted' }))
+      await open()
+      await act(() => option(2).click())
+    }
+    await act(() => second.resolve(Response.json(results[2])))
+    await ui.until(assertLatest)
+    await act(() => {
+      if (scenario === 'during cancellation') release.resolve()
+      else first.resolve(Response.json(results[1]))
+    })
+    await ui.until(() => assert.deepEqual(ui.client.getMutationCache().getAll().map(m => m.state.status), ['success', 'success']))
+    assertLatest()
+  })
+}
 
 test('quick chip shows filter input when more than 8 models exist and renders empty state with settings entry', async (t) => {
   const ui = await mount(t)

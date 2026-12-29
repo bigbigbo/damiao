@@ -909,16 +909,22 @@ export function useBrainModelSettings(api: ApiClient, enabled: boolean) {
   })
 }
 
+// All model editors share these caches, including mutations that outlive their component.
+const latestBrainModelSave = new WeakMap<QueryClient, symbol>()
+
 export function useUpdateBrainModel(api: ApiClient) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (input: UpdateBrainModelConfig) => Effect.runPromise(api.updateBrainModel(input)),
-    onSuccess: async (result) => {
+    onMutate: () => {
+      const request = Symbol()
+      latestBrainModelSave.set(queryClient, request)
+      return request
+    },
+    onSuccess: async (result, _input, request) => {
+      if (latestBrainModelSave.get(queryClient) !== request) return
       await queryClient.cancelQueries({ queryKey: queryKeys.brainModelSettings })
-      applyBrainModelUpdate(queryClient, {
-        brainConfig: result.brainConfig,
-        effectiveBrainModel: result.effectiveBrainModel,
-      })
+      if (latestBrainModelSave.get(queryClient) === request) applyBrainModelUpdate(queryClient, result)
     },
   })
 }

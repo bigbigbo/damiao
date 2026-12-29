@@ -120,7 +120,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
             initialFocus={showFilter ? undefined : popupRef}
             aria-label="切换模型"
             data-testid="brain-model-quick-popover"
-            className="flex max-h-[min(var(--available-height,100dvh),calc(100dvh-1.5rem))] w-[min(340px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-bg-panel)] text-xs text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-modal)] outline-none"
+            className="flex max-h-[min(var(--available-height,100dvh),calc(100dvh-1.5rem))] w-[min(340px,calc(100vw-1.5rem))] flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-[var(--damiao-border-default)] bg-[var(--damiao-bg-panel)] text-xs text-[var(--damiao-text-primary)] shadow-[var(--damiao-shadow-modal)] outline-none"
           >
             {options.length > 0 ? (
               <>
@@ -151,7 +151,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                   role="group"
                   aria-label="可用模型"
                   data-testid="quick-model-list"
-                  className="min-h-0 max-h-56 flex-1 overflow-y-auto overscroll-contain p-1"
+                  className="min-h-16 max-h-56 flex-1 overflow-y-auto p-1"
                 >
                   {filteredOptions.length > 0 ? (
                     filteredOptions.map((option) => {
