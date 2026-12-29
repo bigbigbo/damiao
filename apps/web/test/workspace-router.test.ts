@@ -44,6 +44,12 @@ function buttonWithText(host: ParentNode, label: string) {
   return button
 }
 
+function focusTodoButton(host: ParentNode, title: string, label: string) {
+  const item = [...host.querySelectorAll('li')].find((entry) => entry.querySelector('p')?.textContent === title)
+  assert.ok(item, `Missing todo ${title}`)
+  return buttonWithText(item, label)
+}
+
 function threadPage(thread: Thread) {
   const message: Message = {
     id: MessageId.make(`message-${thread.id}`), seq: EventSeq.make(7), threadId: thread.id,
@@ -960,6 +966,170 @@ test('Focus todo history displays review notes and restores a faded manual todo'
   await act(() => button('重新打开')!.click())
   await until(() => query('main [aria-label="1 项开放待办"]'))
   assert.deepEqual(updates, [{ version: 3, state: 'open' }])
+})
+
+test('Focus todo 回原消息 resolves the message id and reuses the main timeline anchor', async (context) => {
+  const at = active.updatedAt
+  const originId = MessageId.make('origin-anchor')
+  const origin: Message = {
+    id: originId, seq: EventSeq.make(90), threadId: null, role: 'assistant',
+    content: '当初交代这件事的消息', refs: [], version: 1, createdAt: at,
+  }
+  const todo = {
+    id: 'todo-origin', legacyRef: null, title: '回看最初交代', subject: 'origin',
+    intentKey: 'todo', materialKey: 'initial', origin: 'explicit', state: 'open', owner: 'assistant',
+    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: null, closeReason: null, version: 1, createdAt: at, updatedAt: at, originMessageId: originId,
+  }
+  const messageCalls: string[] = []
+  const centered: string[] = []
+  const pulsed: string[] = []
+  const page = () => Response.json({ messages: [origin], nextBefore: null, nextAfter: null })
+  const { act, query, until, history } = await mountWorkspace(context, ['/focus'], (url) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json({ ...emptyProactiveState, todos: [todo] })
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/messages' && (url.searchParams.has('aroundMessageId') || url.searchParams.has('aroundSeq'))) {
+      messageCalls.push(url.search)
+      return page()
+    }
+  }, true, ({ window, setDesktop }) => {
+    setDesktop(true)
+    window.HTMLElement.prototype.scrollIntoView = function (options) {
+      if (typeof options === 'object' && options.block === 'center') centered.push(this.id)
+    }
+    window.HTMLElement.prototype.animate = function () {
+      pulsed.push(this.id)
+      return { cancel() {} } as Animation
+    }
+  })
+  await until(() => query('main aside')?.textContent?.includes('回看最初交代'))
+  await act(async () => {
+    focusTodoButton(query('main aside')!, '回看最初交代', '回原消息').click()
+  })
+  await until(() => history.location.href === '/?aroundSeq=90' && query(`#message-${originId}`))
+  const lookup = messageCalls.find((search) => new URLSearchParams(search).get('aroundMessageId') === originId)
+  assert.ok(lookup)
+  assert.equal(new URLSearchParams(lookup).get('limit'), '1')
+  assert.ok(messageCalls.some((search) => new URLSearchParams(search).get('aroundSeq') === '90'))
+  assert.deepEqual(centered, [`message-${originId}`])
+  assert.deepEqual(pulsed, [`message-${originId}`])
+  assert.ok(query('[data-testid="message-item-origin-anchor"]'))
+  assert.equal(query('[data-testid="focus-view"]'), null)
+})
+
+test('Focus todo 回原消息 shows the API notice when the origin message is missing', async (context) => {
+  const at = active.updatedAt
+  const originId = MessageId.make('missing-origin')
+  const todo = {
+    id: 'todo-missing-origin', legacyRef: null, title: '原消息已不存在', subject: 'missing',
+    intentKey: 'todo', materialKey: 'initial', origin: 'explicit', state: 'open', owner: 'assistant',
+    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: null, closeReason: null, version: 1, createdAt: at, updatedAt: at, originMessageId: originId,
+  }
+  const calls: string[] = []
+  const { act, query, until, history } = await mountWorkspace(context, ['/focus'], (url) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json({ ...emptyProactiveState, todos: [todo] })
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/messages' && url.searchParams.has('aroundMessageId')) {
+      calls.push(url.search)
+      return Response.json({ error: '未找到原消息' }, { status: 404 })
+    }
+  })
+  await until(() => query('main aside')?.textContent?.includes('原消息已不存在'))
+  await act(async () => { focusTodoButton(query('main aside')!, '原消息已不存在', '回原消息').click() })
+  await until(() => query('.damiao-workspace-notice')?.textContent?.includes('未找到原消息') === true)
+  assert.equal(history.location.href, '/focus')
+  assert.equal(new URLSearchParams(calls[0]!).get('limit'), '1')
+  assert.equal(query(`#message-${originId}`), null)
+})
+
+test('Focus todo 回原消息 ignores a slow response after a newer jump starts', async (context) => {
+  const at = active.updatedAt
+  const originA = MessageId.make('origin-a')
+  const originB = MessageId.make('origin-b')
+  const messageA: Message = {
+    id: originA, seq: EventSeq.make(10), threadId: null, role: 'assistant',
+    content: '第一条原消息', refs: [], version: 1, createdAt: at,
+  }
+  const messageB: Message = {
+    id: originB, seq: EventSeq.make(20), threadId: null, role: 'assistant',
+    content: '第二条原消息', refs: [], version: 1, createdAt: at,
+  }
+  const todo = (id: string, title: string, originMessageId: MessageId) => ({
+    id, legacyRef: null, title, subject: id, intentKey: 'todo', materialKey: 'initial',
+    origin: 'explicit', state: 'open', owner: 'assistant', completion: 'manual', reportRequired: false,
+    dueAt: null, snoozedUntil: null, fadeAt: null, closedAt: null, closeReason: null, version: 1,
+    createdAt: at, updatedAt: at, originMessageId,
+  })
+  const slowA = Promise.withResolvers<Response>()
+  let firstSignal: AbortSignal | undefined
+  const aborted: string[] = []
+  const { act, query, until, history } = await mountWorkspace(context, ['/focus'], (url, init) => {
+    if (url.pathname === '/v1/proactive/state') {
+      return Response.json({
+        ...emptyProactiveState,
+        todos: [todo('todo-a', '先看第一条', originA), todo('todo-b', '再看第二条', originB)],
+      })
+    }
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/messages') {
+      if (url.searchParams.get('aroundMessageId') === originA) {
+        firstSignal = init.signal ?? undefined
+        firstSignal?.addEventListener('abort', () => aborted.push('first'), { once: true })
+        return slowA.promise
+      }
+      if (url.searchParams.get('aroundMessageId') === originB || url.searchParams.get('aroundSeq') === '20') {
+        return Response.json({ messages: [messageB], nextBefore: null, nextAfter: null })
+      }
+    }
+  })
+  await until(() => query('main aside')?.textContent?.includes('先看第一条'))
+  await act(async () => { focusTodoButton(query('main aside')!, '先看第一条', '回原消息').click() })
+  await until(() => firstSignal !== undefined)
+  await act(async () => { focusTodoButton(query('main aside')!, '再看第二条', '回原消息').click() })
+  await until(() => aborted.includes('first') && history.location.href === '/?aroundSeq=20'
+    && Boolean(query(`#message-${originB}`)))
+  await act(async () => {
+    slowA.resolve(Response.json({ messages: [messageA], nextBefore: null, nextAfter: null }))
+    await delay(20)
+  })
+  assert.equal(history.location.href, '/?aroundSeq=20')
+  assert.ok(query(`#message-${originB}`))
+  assert.equal(query(`#message-${originA}`), null)
+})
+
+test('Focus todo 回原消息 cancels an in-flight jump after leaving the page', async (context) => {
+  const at = active.updatedAt
+  const originId = MessageId.make('origin-leave')
+  const todo = {
+    id: 'todo-leave', legacyRef: null, title: '切页前的待办', subject: 'leave',
+    intentKey: 'todo', materialKey: 'initial', origin: 'explicit', state: 'open', owner: 'assistant',
+    completion: 'manual', reportRequired: false, dueAt: null, snoozedUntil: null, fadeAt: null,
+    closedAt: null, closeReason: null, version: 1, createdAt: at, updatedAt: at, originMessageId: originId,
+  }
+  const slow = Promise.withResolvers<Response>()
+  let signal: AbortSignal | undefined
+  const aborted: string[] = []
+  const { act, click, query, until, history } = await mountWorkspace(context, ['/focus'], (url, init) => {
+    if (url.pathname === '/v1/proactive/state') return Response.json({ ...emptyProactiveState, todos: [todo] })
+    if (url.pathname === '/v1/proactive/feeds') return Response.json({ feeds: [], nextBefore: null })
+    if (url.pathname === '/v1/messages' && url.searchParams.has('aroundMessageId')) {
+      signal = init.signal ?? undefined
+      signal?.addEventListener('abort', () => aborted.push('jump'), { once: true })
+      return slow.promise
+    }
+  })
+  await until(() => query('main aside')?.textContent?.includes('切页前的待办'))
+  await act(async () => { focusTodoButton(query('main aside')!, '切页前的待办', '回原消息').click() })
+  await until(() => signal !== undefined)
+  await click('[data-testid="sidebar-schedules-button"]')
+  await until(() => history.location.href === '/schedules' && aborted.includes('jump'))
+  await act(async () => {
+    slow.resolve(Response.json({ error: '过时错误' }, { status: 404 }))
+    await delay(20)
+  })
+  assert.equal(history.location.href, '/schedules')
+  assert.equal(query('.damiao-workspace-notice')?.textContent?.includes('过时错误') ?? false, false)
 })
 
 test('unfocused sidechat reload preserves read cursor until focus and keeps main unread intact', async (context) => {

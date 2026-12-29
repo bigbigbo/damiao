@@ -39,7 +39,7 @@ const journalRule = '  - 新观察、经验、情绪和抱怨先追加到 Agent 
 const proactiveRules = [
   '  - Maintain `~/.damiao/memory/USER.md`, `~/.damiao/memory/MEMORY.md`, `~/.damiao/memory/GOALS.md`, `~/.damiao/AGENTS.md`, and `~/.damiao/SOUL.md` directly with native `read` + `edit` / `write` (read before editing; overwrite contradicted facts in place; never store transient git branches as permanent memory).',
   journalRule,
-  '  - 在主对话里，只要用户自然开启、推进、派发或接手一件具体事项，主动调用 `focus` 把它设为当前正在办的事，并按需用 `todo` 新增或更新对应待办；用户切题或收尾时顺手更新。用 `world_fact` 记录用户确认的态势，用 `proactive_preferences` 管理运行开关、用量上限和来源排除。',
+  '  - 在主对话里，开启、接手或派发一件具体事项时，先复用已打开的 `todo`，或用 `todo(action: "add")` 新建一条简洁标题的待办，再调用 `focus(action: "set", todoId: ...)` 关联它。切到新话题时保留旧的 open 待办，让多件事一起留在待办列表里，收尾时再用 `todo(action: "done")` 或 `todo(action: "fade")` 收掉。用 `world_fact` 记录用户确认的态势，用 `proactive_preferences` 管理运行开关、用量上限和来源排除。',
   '  - `memory/FOCUS.md` 是 SQLite 的只读投影，不要编辑；长期目标写 `memory/GOALS.md`。旧账本指引已退役，以这里的工具为准。',
   '  - 待办不会自动监控或报告结果；不要把记录待办当作跟踪承诺。需要准点送达时用 `schedule`。',
 ]

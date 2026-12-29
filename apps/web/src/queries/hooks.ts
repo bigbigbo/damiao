@@ -255,6 +255,17 @@ export function useReopenProactiveTodo(api: ApiClient) {
   })
 }
 
+export function useUpdateProactiveTodo(api: ApiClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ todo: { id, version }, state }: { todo: ProactiveState['todos'][number]; state: 'done' | 'faded' }) =>
+      Effect.runPromise(api.updateProactiveTodo(id, {
+        version, state, ...(state === 'faded' ? { reviewNote: '用户手动搁置' } : {}),
+      })),
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: queryKeys.proactiveState }) },
+  })
+}
+
 export function useProactiveRuns(api: ApiClient) {
   return useQuery({
     queryKey: queryKeys.proactiveRuns,

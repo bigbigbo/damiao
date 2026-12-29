@@ -369,9 +369,10 @@ export const PageQuery = Schema.Struct({
   before: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))),
   after: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))),
   aroundSeq: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))),
-}).check(Schema.makeFilter(({ before, after, aroundSeq }) =>
-  [before, after, aroundSeq].filter((value) => value !== undefined).length <= 1
-    || 'Use only one of before, after or aroundSeq'))
+  aroundMessageId: Schema.optionalKey(MessageId),
+}).check(Schema.makeFilter(({ before, after, aroundSeq, aroundMessageId }) =>
+  [before, after, aroundSeq, aroundMessageId].filter((value) => value !== undefined).length <= 1
+    || 'Use only one of before, after, aroundSeq or aroundMessageId'))
 export type PageQuery = typeof PageQuery.Type
 export const EventQuery = Schema.Struct({ after: Schema.optionalKey(QueryNumber.pipe(Schema.decodeTo(EventSeq))) })
 export const ThreadListQuery = Schema.Struct({ status: Schema.optionalKey(ThreadStatus) })

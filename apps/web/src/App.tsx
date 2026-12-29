@@ -87,7 +87,7 @@ import type { ReceiptNavigation } from './tea/onboarding.js'
 import { selectSettingsNavigation, type SettingsNavigation } from './tea/settingsNavigation.js'
 import {
   initialWorkspaceState, isSearchShortcut, selectArchiveThread, selectBrainActivity, selectCanvas, selectConnectionStatus,
-  selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
+  selectMessageDestination, selectQueriesEnabled, selectSearchDestination, selectThreadCanvas, selectUnreadTotal,
   selectVisibleConversation, selectWorkspaceHeader, updateWorkspace,
 } from './tea/workspace.js'
 
@@ -137,6 +137,7 @@ export function App() {
   const setNotice = (text: string | null) => dispatch({ type: 'notice', text })
   const setSearchOpen = (open: boolean) => dispatch({ type: 'searchOpen', open })
   const archiveSubmittingRef = useRef(false)
+  const jumpAbortRef = useRef<AbortController | null>(null)
   const [appVersionSlot, setAppVersionSlot] = useState<HTMLDivElement | null>(null)
   const [appActionsSlot, setAppActionsSlot] = useState<HTMLDivElement | null>(null)
 
@@ -215,6 +216,15 @@ export function App() {
     window.addEventListener('keydown', openSearchOnShortcut)
     return () => window.removeEventListener('keydown', openSearchOnShortcut)
   }, [queriesEnabled, workspaceSend])
+  useEffect(() => {
+    if (layoutState === 'focusView' && queriesEnabled) return
+    jumpAbortRef.current?.abort()
+    jumpAbortRef.current = null
+  }, [layoutState, queriesEnabled])
+  useEffect(() => () => {
+    jumpAbortRef.current?.abort()
+    jumpAbortRef.current = null
+  }, [])
   const soulQuery = useAssistantSoul(api, queriesEnabled)
   const liveActivityQuery = useLiveActivity(api, queriesEnabled)
   const schedules = useSchedules(api, queriesEnabled)
@@ -504,6 +514,27 @@ export function App() {
     dispatch({ type: 'searchJump' })
     void router.navigate(selectSearchDestination(hit))
   }
+  async function jumpToMainMessage(messageId: MessageId) {
+    jumpAbortRef.current?.abort()
+    const controller = new AbortController()
+    jumpAbortRef.current = controller
+    try {
+      const page = await Effect.runPromise(api.getMessages({ aroundMessageId: messageId, limit: 1 }, controller.signal))
+      if (controller.signal.aborted || jumpAbortRef.current !== controller) return
+      const anchor = page.messages.find(({ id }) => id === messageId)
+      if (!anchor) {
+        setNotice('找不到这条原消息。')
+        return
+      }
+      dispatch({ type: 'searchJump' })
+      await router.navigate(selectMessageDestination(null, anchor.seq))
+    } catch (error) {
+      if (controller.signal.aborted || jumpAbortRef.current !== controller) return
+      setNotice(formatApiError(error))
+    } finally {
+      if (jumpAbortRef.current === controller) jumpAbortRef.current = null
+    }
+  }
 
   const sidebarProps: SidebarProps = {
     streamingStepLabel: isIcebreakerRunning ? '正在生成初次问候…' : streamingStepLabel,
@@ -684,6 +715,7 @@ export function App() {
               brief={brief}
               onOpenThread={openThread}
               onOpenMiniApp={openMiniApp}
+              onJumpToMessage={(messageId) => void jumpToMainMessage(messageId)}
               onStartTodo={() => openMainWithPrompt('帮我记下一件正在跟的事：')}
               onOpenSensorSettings={() => openSettings({ type: 'tabSelected', tab: 'sensors' })}
             />

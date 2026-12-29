@@ -46,7 +46,7 @@ function listThreads(db: Connection, status: ThreadStatus = 'open'): Thread[] {
   `).all(status)
 }
 
-function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, before, after, aroundSeq }: PageQuery): MessagePage {
+function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, before, after, aroundSeq: requestedAroundSeq, aroundMessageId }: PageQuery): MessagePage {
   const older = (seq: number, count: number) => db.prepare<[ThreadId | null, number, number], MessageRow>(`
     SELECT ${messageColumns} FROM messages
     WHERE thread_id IS ? AND seq <= ?
@@ -57,6 +57,10 @@ function messagePage(db: Connection, threadId: ThreadId | null, { limit = 50, be
     WHERE thread_id IS ? AND seq > ?
     ORDER BY seq ASC LIMIT ?
   `).all(threadId, seq, count)
+  const aroundSeq = aroundMessageId === undefined ? requestedAroundSeq
+    : required(db.prepare<[MessageId, ThreadId | null], { seq: number }>(
+      'SELECT seq FROM messages WHERE id = ? AND thread_id IS ?',
+    ).get(aroundMessageId, threadId), 'Message anchor').seq
 
   if (aroundSeq !== undefined) {
     const anchor = required(older(aroundSeq, 1).find(({ seq }) => seq === aroundSeq), 'Message anchor')
@@ -515,6 +519,7 @@ export const ConversationSqlite = Layer.effect(Conversation, Effect.gen(function
       const actionReceipts = pageActionReceipts(db, page.messages)
       const result = actionReceipts.length ? { ...page, actionReceipts } : page
       return query.before !== undefined || query.aroundSeq !== undefined || query.after !== undefined
+        || query.aroundMessageId !== undefined
         ? { ...result, readReceipts: readReceipts(db, page.messages) }
         : result
     }),

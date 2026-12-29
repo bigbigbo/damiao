@@ -52,6 +52,16 @@ export function summarizeHerdrFocusLabel(goal: string): string {
   return `${collapsed.slice(0, 71).trimEnd()}…`
 }
 
+function actionEntityId(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !('id' in value)) return undefined
+  return typeof value.id === 'string' && value.id.trim() ? value.id : undefined
+}
+
+function focusTodoId(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !('todoId' in value)) return undefined
+  return typeof value.todoId === 'string' && value.todoId.trim() ? value.todoId : undefined
+}
+
 /** Guard and tools ship together: a turn that is told to call `asset_path` always has it. */
 export function assetGuardFor(assets: AssetsService['Service'] | undefined): { assetGuard: AssetGuardSnapshot } | undefined {
   return assets ? { assetGuard: { protectedPaths: () => assets.protectedPaths() } } : undefined
@@ -108,6 +118,7 @@ export function makeTurnAssembler({
       const parkedWorkers = sessions.length ? yield* store.read((db) => awaitingHerdrReplies(db, message.threadId)) : []
       const mayStart = probe.skillEnabled && (herdrReady(herdrEnvironment) || herdr.supportsRuntime && probe.state !== 'incompatible')
       let focusTouchedInTurn = false
+      let todoSlotIdInTurn: string | undefined
       if (message.role === 'user' && (mayStart || sessions.length)) {
         const wake = () => wakeHerdr()
         tools.push(...workerOrchestration.tools({
@@ -116,10 +127,17 @@ export function makeTurnAssembler({
           onChange: wake,
           onDispatched: proactive && isMain
             ? async ({ sessionId, goal }) => {
-              if (focusTouchedInTurn || !canActForUser()) return
+              if (!canActForUser()) return
               const label = summarizeHerdrFocusLabel(goal)
               if (!label) return
-              await Effect.runPromise(proactive.setFocus({ label }, `herdr:${sessionId}`)).catch(() => undefined)
+              const todoId = todoSlotIdInTurn
+              todoSlotIdInTurn = undefined
+              const todo = await Effect.runPromise(proactive.ensureHerdrTodo({
+                sessionId, title: label, originMessageId: message.id,
+                ...(todoId ? { todoId } : {}),
+              })).catch(() => undefined)
+              if (focusTouchedInTurn || !todo) return
+              await Effect.runPromise(proactive.setFocus({ todoId: todo.id, label }, `herdr:${sessionId}`)).catch(() => undefined)
             }
             : undefined,
         }).filter(({ name }) => mayStart || name !== 'herdr_dispatch').map((tool) => !review || tool.readOnly ? tool : {
@@ -143,14 +161,34 @@ export function makeTurnAssembler({
       if (proactive && isMain && message.role === 'user') {
         tools.push(...proactiveTools(proactive, review ? `review:${review.runId}` : `message:${message.id}`,
           isAccepting, Boolean(review), review ? undefined : message.id)
-          .map((item) => item.name !== 'focus' ? item : {
+          .map((item) => item.name === 'focus' ? {
             ...item,
             async execute(input: unknown, signal?: AbortSignal) {
               const result = await item.execute(input, signal)
               focusTouchedInTurn = true
+              const todoId = focusTodoId(result) ?? focusTodoId(input)
+              if (todoId) todoSlotIdInTurn = todoId
               return result
             },
-          }))
+          } : item.name === 'todo' ? {
+            ...item,
+            async execute(input: unknown, signal?: AbortSignal) {
+              const result = await item.execute(input, signal)
+              const id = actionEntityId(result) ?? actionEntityId(input)
+              const state = result && typeof result === 'object' && !Array.isArray(result) && 'state' in result
+                ? result.state : undefined
+              const action = input && typeof input === 'object' && !Array.isArray(input) && 'action' in input
+                ? input.action : undefined
+              const closed = action === 'done' || action === 'fade'
+                || state === 'done' || state === 'faded' || state === 'dismissed'
+              if (closed) {
+                if (id && todoSlotIdInTurn === id) todoSlotIdInTurn = undefined
+              } else if (id) {
+                todoSlotIdInTurn = id
+              }
+              return result
+            },
+          } : item))
       }
       if (isMain) {
         tools.push({

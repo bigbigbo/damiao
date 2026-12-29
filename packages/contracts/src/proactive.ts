@@ -17,6 +17,7 @@ export const ProactiveTodo = Schema.Struct({
   reportRequired: Schema.Boolean, needsReconfirmation: Schema.optionalKey(Schema.Boolean),
   dueAt: timeOrNull, snoozedUntil: timeOrNull, fadeAt: timeOrNull,
   closedAt: timeOrNull, closeReason: Schema.NullOr(Schema.String), version,
+  originMessageId: optional(MessageId),
   reviewNote: optional(text(2000)),
   undoUntil: optional(timeOrNull),
   createdAt: Timestamp, updatedAt: Timestamp,
