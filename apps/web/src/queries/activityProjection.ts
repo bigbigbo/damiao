@@ -1,4 +1,4 @@
-import { projectTurnBlocks, type AgentEvent, type Bootstrap, type BrainFailure, type BrainQueueSnapshot, type Message, type MessageReadReceipt, type TurnBlock } from '@damiao/contracts'
+import { projectTurnBlocks, type AgentEvent, type Bootstrap, type BrainFailure, type BrainQueueSnapshot, type Message, type MessageReadReceipt, type ThreadId, type TurnBlock } from '@damiao/contracts'
 import { extractMessageMeta, type parseEventSummary } from '../services/payloads.js'
 import type { BrainDeltaFrame } from '../services/sse.js'
 import type { StreamingDraft, WorkspaceMetaSnapshot } from './keys.js'
@@ -17,9 +17,27 @@ export function projectRefreshedMeta(prev: WorkspaceMetaSnapshot | undefined, sn
   }
 }
 
+export function runningTurnForThread(queue: BrainQueueSnapshot | undefined, threadId: ThreadId | null) {
+  return queue?.running.find((turn) => turn.threadId === threadId) ?? null
+}
+
+export function isConversationRunning(input: {
+  readonly threadId: ThreadId | null
+  readonly brainQueue?: BrainQueueSnapshot
+  readonly posting: boolean
+  readonly drafts: readonly StreamingDraft[]
+  readonly messages: readonly Message[]
+  readonly activeMessages: readonly string[]
+}): boolean {
+  const { threadId, brainQueue, posting, drafts, messages, activeMessages } = input
+  if (posting || drafts.some((draft) => !draft.settledBy)) return true
+  if (brainQueue !== undefined) return runningTurnForThread(brainQueue, threadId) !== null
+  return messages.some((message) => message.role === 'user' && activeMessages.includes(message.id))
+}
+
 export function canSteerMessage(queue: BrainQueueSnapshot | undefined, message: Message) {
-  const running = queue?.running
-  return message.role === 'user' && running?.canSteer === true && running.threadId === message.threadId
+  const running = runningTurnForThread(queue, message.threadId)
+  return message.role === 'user' && running?.canSteer === true
     && running.messageId !== message.id && queue?.queuedMessageIds.includes(message.id) === true
 }
 
@@ -31,10 +49,11 @@ export function splitQueuedMessages(
 ) {
   if (!queue?.queuedMessageIds.length) return { timelineMessages: messages, queuedMessages: [] }
 
+  const runningIds = new Set(queue.running.map(({ messageId }) => messageId))
   const byId = new Map(messages.map((message) => [message.id, message]))
   const queuedMessages = [...new Set(queue.queuedMessageIds)].flatMap((id) => {
     const message = byId.get(id)
-    if (message?.role !== 'user' || queue.running?.messageId === id || readReceipts[id] || brainFailures[id]) return []
+    if (message?.role !== 'user' || runningIds.has(id) || readReceipts[id] || brainFailures[id]) return []
     return [message]
   })
   if (!queuedMessages.length) return { timelineMessages: messages, queuedMessages }

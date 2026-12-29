@@ -1,4 +1,4 @@
-import { MessageId, type BrainQueueSnapshot, type DomainError, type JsonValue, type Message, type SteerBrainResult } from '@damiao/contracts'
+import { MessageId, ThreadId, type BrainQueueSnapshot, type DomainError, type JsonValue, type Message, type SteerBrainResult } from '@damiao/contracts'
 import { Cause, Clock, Deferred, Effect, PubSub, type Scope, Stream } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import type { SqliteStore } from '../../platform/sqlite-store.js'
@@ -13,7 +13,7 @@ import { syncPendingOnboardingMessages } from './onboarding-store.js'
 import type { OnboardingProposalGate } from './onboarding-proposal-gate.js'
 import { buildUserPrompt } from './standing-context.js'
 import type { makeTurnAssembler } from './turn-assembly.js'
-import type { makeTurnScheduler } from './turn-scheduler.js'
+import { scopeKeyFor, type makeTurnScheduler } from './turn-scheduler.js'
 import { makeTurnTrace } from './turn-trace.js'
 
 interface ActiveRun {
@@ -28,6 +28,7 @@ interface ActiveRun {
 }
 
 interface QueuedRun {
+  readonly scopeKey: string
   state: 'waiting' | 'steering' | 'steered' | 'started'
   claim?: Deferred.Deferred<void>
   readonly steered: Deferred.Deferred<BrainResult>
@@ -52,11 +53,14 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
   const canSteer = (run: ActiveRun) => !run.closing && run.abortedAt === undefined && run.controls !== undefined
 
   function queueSnapshot(): BrainQueueSnapshot {
-    const active = activeScopeRuns.values().next().value
     return {
       queuedMessageIds: [...pendingRuns].flatMap(([id, run]) =>
         run.state === 'waiting' || run.state === 'steering' ? [id] : []),
-      running: active ? { messageId: active.message.id, threadId: active.message.threadId, canSteer: canSteer(active) } : null,
+      running: [...activeScopeRuns.values()].map((active) => ({
+        messageId: active.message.id,
+        threadId: active.message.threadId,
+        canSteer: canSteer(active),
+      })),
     }
   }
 
@@ -79,7 +83,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       let accepting = true
       const isAccepting = () => accepting && !completed && activeRun.abortedAt === undefined
       const activeRun: ActiveRun = {
-        scopeKey: message.threadId ?? '__main__',
+        scopeKey: scopeKeyFor(message.threadId),
         message,
         closing: false,
         steers: new Set(),
@@ -250,7 +254,7 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
       ).pipe(Effect.ensuring(Effect.sync(() => { accepting = false })))
     })
 
-    const attempt = scheduler.withForegroundPermit(turn.pipe(
+    const attempt = scheduler.withForegroundPermit(queued.scopeKey, turn.pipe(
       Effect.ensuring(Effect.suspend(() => {
         if (activeRunRef && activeScopeRuns.get(activeRunRef.scopeKey) === activeRunRef) {
           const active = activeRunRef
@@ -272,11 +276,22 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
     })
   }
 
-  const run = (id: MessageId) => Effect.acquireUseRelease(
+  const resolveScopeKey = (id: MessageId, threadIdHint?: ThreadId | null) =>
+    threadIdHint !== undefined
+      ? Effect.succeed(scopeKeyFor(threadIdHint))
+      : store.read((db) => db.prepare<[string], { threadId: ThreadId | null }>(
+        'SELECT thread_id AS threadId FROM messages WHERE id = ?',
+      ).get(id)?.threadId ?? null).pipe(
+        Effect.map(scopeKeyFor),
+        Effect.orElseSucceed(() => scopeKeyFor(null)),
+      )
+
+  const run = (id: MessageId, threadIdHint?: ThreadId | null) => resolveScopeKey(id, threadIdHint).pipe(
+    Effect.flatMap((scopeKey) => Effect.acquireUseRelease(
       Effect.sync(() => {
         const existing = pendingRuns.get(id)
         if (existing) return { queued: existing, owner: false }
-        const queued: QueuedRun = { state: 'waiting', steered: Deferred.makeUnsafe(), result: Deferred.makeUnsafe() }
+        const queued: QueuedRun = { scopeKey, state: 'waiting', steered: Deferred.makeUnsafe(), result: Deferred.makeUnsafe() }
         pendingRuns.set(id, queued)
         scheduler.enterForeground(id)
         queueChanged()
@@ -288,18 +303,19 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         scheduler.leaveForeground(id)
         queueChanged()
       }).pipe(Effect.andThen(Deferred.done(queued.result, exit))) : Effect.void,
-    )
+    )),
+  )
 
   const steerTurn: BrainService['Service']['steerTurn'] = Effect.fnUntraced(function* ({ messageId, threadId }) {
     const declined = (reason: NonNullable<SteerBrainResult['reason']>, targetMessageId: MessageId | null = null): SteerBrainResult =>
       ({ steered: false, messageId, targetMessageId, reason })
     const queued = pendingRuns.get(messageId)
     if (queued?.state !== 'waiting') return declined('not_waiting')
-    const target = activeScopeRuns.values().next().value
-    if (!target || !canSteer(target)) return declined('no_active_turn')
     const context = yield* conversation.brainContext(messageId)
     const { message } = context
     if (threadId !== undefined && threadId !== message.threadId) return declined('scope_mismatch')
+    const target = activeScopeRuns.get(scopeKeyFor(message.threadId))
+    if (!target || !canSteer(target)) return declined('no_active_turn')
     const clock = yield* Clock.Clock
     const prompt = buildUserPrompt(context)
     const settled = Deferred.makeUnsafe<void>()
@@ -344,7 +360,11 @@ export function makeTurnRuntime({ conversation, engine, store, syncProactive, co
         const isUserMessage = event.type === 'message.created' && summary && typeof summary === 'object'
           && 'role' in summary && summary.role === 'user'
         if (!isUserMessage) return Effect.void
-        return Effect.forkIn(run(MessageId.make(event.entityId)).pipe(Effect.catchCause((cause) => {
+        const threadIdHint = 'threadId' in summary
+          ? summary.threadId === null ? null
+            : typeof summary.threadId === 'string' ? ThreadId.make(summary.threadId) : undefined
+          : undefined
+        return Effect.forkIn(run(MessageId.make(event.entityId), threadIdHint).pipe(Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.void
           const squashed = Cause.squash(cause)
           const reason = squashed instanceof Error && squashed.message

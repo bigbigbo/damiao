@@ -70,7 +70,7 @@ import {
   useWorkspaceMeta,
 } from './queries/hooks.js'
 import { mergeReadReceiptRecords } from './queries/conversationProjection.js'
-import { draftsWithoutReplies } from './queries/activityProjection.js'
+import { draftsWithoutReplies, isConversationRunning } from './queries/activityProjection.js'
 import { threadReplyMutationKey } from './queries/keys.js'
 import { useProviderAuthRuntime } from './queries/providerAuth.js'
 import { selectKnownThreads } from './queries/threadProjection.js'
@@ -375,18 +375,25 @@ export function App() {
   const readReceipts = readReceiptsQuery.data ?? {}
   const brainFailures = brainFailuresQuery.data ?? {}
   const activeBrainMessages = meta?.activeBrainMessages ?? []
+  const liveBrainQueue = context.connected ? meta?.brainQueue : undefined
   const {
-    streamingStepLabel, assistantMood, mainStreamingDrafts, isMainBrainRunning, threadStreamingDrafts,
+    streamingStepLabel, assistantMood, mainStreamingDrafts, isMainBrainRunning, runningMain, runningThreadIds, threadStreamingDrafts,
   } = selectBrainActivity({
     connected: context.connected, posting: postMainMutation.isPending, drafts: streamingQuery.data ?? {},
-    activeMessages: activeBrainMessages, timeline: timelineQuery.messages, activeThreadId,
+    activeMessages: activeBrainMessages, brainQueue: liveBrainQueue, timeline: timelineQuery.messages, activeThreadId,
   })
   const { activeMiniApp, activeMiniAppUpdate, topBarTitle } = selectWorkspaceHeader(route, activeThread, enabledMiniApps, miniAppUpdatesQuery.data)
   const connectionPresentation = selectConnectionStatus(connectionState, context.connected)
   const threadMessages = threadDetail.messages
   const isThreadRunning = visibleConversation !== null && activeThreadId !== null
-    && (isPostingThread || draftsWithoutReplies(threadStreamingDrafts, threadMessages).some((draft) => !draft.settledBy)
-      || threadMessages.some((message) => message.role === 'user' && activeBrainMessages.includes(message.id)))
+    && isConversationRunning({
+      threadId: activeThreadId,
+      brainQueue: liveBrainQueue,
+      posting: isPostingThread,
+      drafts: draftsWithoutReplies(threadStreamingDrafts, threadMessages),
+      messages: threadMessages,
+      activeMessages: activeBrainMessages,
+    })
   const ambientMode = resolveChatAmbientMode({
     isRunning: visibleConversation === 'main' ? isMainBrainRunning
       : showThreadCanvas ? isThreadRunning
@@ -508,6 +515,8 @@ export function App() {
     layoutState,
     activeThreadId,
     activeMiniAppId,
+    runningMain: context.connected && runningMain,
+    runningThreadIds: context.connected ? runningThreadIds : undefined,
     unreadCounts,
     openScheduleCount: scheduleItems?.filter(isOpenSchedule).length,
     hasScheduleAttention: scheduleItems?.some(scheduleNeedsAttention),

@@ -17,6 +17,7 @@ import { defaultSoul } from './soul.js'
 import { buildSystemPrompt, DEFAULT_TAIL_CHAR_BUDGET, herdrReady, tailWithinBudget } from './standing-context.js'
 
 const MAX_AUTO_COMPACTION_CONTEXT_TOKENS = 200_000
+const FOREGROUND_AUTO_MAX_RETRIES = 1
 
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -180,8 +181,12 @@ export async function openPiSession(
     ...(deviceId ? { deviceId } : {}),
     cacheWarming: 'off',
     compaction: { enabled: !isEphemeral },
-    // An automatic retry would be one more request past the budget check.
-    retry: { enabled: !request.scheduledQuery && !request.coordinationPrompt && !request.disableAllTools && request.tokenBudget === undefined },
+    // Cap foreground auto-retries to 1 (2 attempts total) so an upstream hang cannot stall a session for 15-20 minutes;
+    // disable retries on budgeted/background turns where an extra request would exceed the budget check.
+    retry: {
+      enabled: !request.scheduledQuery && !request.coordinationPrompt && !request.disableAllTools && request.tokenBudget === undefined,
+      maxRetries: FOREGROUND_AUTO_MAX_RETRIES,
+    },
   }, { projectTrusted: false })
 
   const capabilities = new CapabilitySettings(stateDir ?? defaultStateDirectory())

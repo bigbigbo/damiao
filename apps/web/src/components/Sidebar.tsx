@@ -33,6 +33,23 @@ function UnreadIndicator({ count, collapsed }: { count: number; collapsed: boole
   )
 }
 
+function RunningIndicator({ running, collapsed }: { running: boolean; collapsed: boolean }) {
+  if (!running) return null
+  return (
+    <span
+      aria-hidden="true"
+      data-running-indicator="true"
+      title="回复中"
+      className={cn(
+        'inline-flex shrink-0 items-center',
+        collapsed && 'absolute right-1.5 top-1.5 rounded-full ring-2 ring-[var(--damiao-bg-sidebar)]',
+      )}
+    >
+      <StatusDot tone="active" className="damiao-status-pulse" />
+    </span>
+  )
+}
+
 const rowAction = 'flex size-5 cursor-pointer items-center justify-center rounded text-[var(--damiao-text-muted)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-default'
 
 interface SideChatEntryProps {
@@ -40,6 +57,7 @@ interface SideChatEntryProps {
   readonly collapsed: boolean
   readonly mobile: boolean
   readonly selected: boolean
+  readonly running: boolean
   readonly unread: number
   readonly closing: boolean
   readonly onSelect?: (threadId: ThreadId) => void
@@ -48,7 +66,7 @@ interface SideChatEntryProps {
 }
 
 function SideChatEntry({
-  thread, collapsed, mobile, selected, unread, closing, onSelect, onClose, onRename,
+  thread, collapsed, mobile, selected, running, unread, closing, onSelect, onClose, onRename,
 }: SideChatEntryProps) {
   const rename = useInlineRename((title) => onRename?.(thread, title) ?? Promise.resolve())
   const displayTitle = thread.title?.trim() || '新旁聊'
@@ -79,8 +97,8 @@ function SideChatEntry({
         data-testid={`sidebar-thread-${thread.id}`}
         onClick={() => onSelect?.(thread.id)}
         onDoubleClick={renamable ? () => rename.start(thread.title ?? '') : undefined}
-        title={displayTitle}
-        aria-label={unread ? `${displayTitle}，${unread} 条未读` : undefined}
+        title={running ? `${displayTitle}（回复中）` : displayTitle}
+        aria-label={running || unread ? `${displayTitle}${running ? '，回复中' : ''}${unread ? `，${unread} 条未读` : ''}` : undefined}
         className={cn(
           'flex w-full items-center gap-2 rounded-xl py-1.5 pl-2.5 text-[12px] transition-colors cursor-pointer',
           onClose ? (renamable ? 'pr-12' : 'pr-8') : 'pr-2.5',
@@ -92,6 +110,7 @@ function SideChatEntry({
       >
         <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-[var(--damiao-text-muted)]" strokeWidth={1.5} />
         <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-left'}>{displayTitle}</span>
+        <RunningIndicator running={running} collapsed={collapsed} />
         <UnreadIndicator count={unread} collapsed={collapsed} />
       </button>
       <div className={cn('absolute top-1/2 right-1.5 flex -translate-y-1/2 items-center gap-0.5', collapsed && 'right-0 top-0 translate-y-0 gap-0')}>
@@ -138,6 +157,8 @@ export interface SidebarProps {
   readonly layoutState: WorkspaceLayoutState
   readonly activeThreadId?: ThreadId | null
   readonly activeMiniAppId: string | null
+  readonly runningMain?: boolean
+  readonly runningThreadIds?: ReadonlySet<ThreadId>
   readonly unreadCounts?: UnreadCounts
   readonly openScheduleCount?: number
   readonly hasScheduleAttention?: boolean
@@ -172,6 +193,8 @@ export function Sidebar({
   layoutState,
   activeThreadId = null,
   activeMiniAppId,
+  runningMain = false,
+  runningThreadIds,
   unreadCounts = {},
   openScheduleCount,
   hasScheduleAttention = false,
@@ -257,8 +280,8 @@ export function Sidebar({
             type="button"
             data-testid="sidebar-main-button"
             onClick={onSelectMain}
-            title="主对话"
-            aria-label={mainUnread ? `主对话，${mainUnread} 条未读` : undefined}
+            title={runningMain ? '主对话（回复中）' : '主对话'}
+            aria-label={runningMain || mainUnread ? `主对话${runningMain ? '，回复中' : ''}${mainUnread ? `，${mainUnread} 条未读` : ''}` : undefined}
             className={cn(
               'flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer',
               iconEntry, isMainActive ? selectedEntry : idleEntry,
@@ -267,6 +290,7 @@ export function Sidebar({
           >
             <MessageSquare className="h-4 w-4 shrink-0" strokeWidth={1.5} />
             <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-left'}>主对话</span>
+            <RunningIndicator running={runningMain} collapsed={collapsed} />
             <UnreadIndicator count={mainUnread} collapsed={collapsed} />
           </button>
 
@@ -415,6 +439,7 @@ export function Sidebar({
                   collapsed={collapsed}
                   mobile={mobile}
                   selected={layoutState === 'focusedThread' && activeThreadId === thread.id}
+                  running={runningThreadIds?.has(thread.id) === true}
                   unread={unreadCounts[threadConversation(thread.id)] ?? 0}
                   closing={closingThread}
                   onSelect={onSelectThread}

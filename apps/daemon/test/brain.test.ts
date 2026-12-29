@@ -8,10 +8,11 @@ import {
   ClientRequestId, defaultAssistantSoul, MessageId, TurnTraceRef,
   type AgentEvent, type AssistantSoul, type Bootstrap, type BrainQueueSnapshot, type MessageResult, type SteerBrainResult, type Thread, type ThreadPage,
 } from '@damiao/contracts'
-import { Deferred, Effect, Layer, Option, Schema } from 'effect'
+import { Deferred, Effect, Fiber, Layer, Option, Schema, Semaphore } from 'effect'
 import {
   BrainInference, BrainService, InferenceError, type BrainBlockSignal, type BrainDelta, type InferenceRequest,
 } from '../src/contexts/brain/domain.js'
+import { makeTurnScheduler, scopeKeyFor } from '../src/contexts/brain/turn-scheduler.js'
 import { makeTurnTrace } from '../src/contexts/brain/turn-trace.js'
 import { startDaemon } from '../src/edge/server.js'
 import { offlineHerdr } from './fixtures/offline-herdr.js'
@@ -291,7 +292,10 @@ test('every turn re-reads SOUL and the standing markdown and receives the untrun
     [first?.cwd, firstStanding, first?.soul, first?.context.history, first?.tools.some(({ name }) => name === 'todo')],
     [directory, standing + ledger, defaultAssistantSoul, [], true],
   )
-  assert.match(clockContext ?? '', /^当前 UTC：\d{4}-\d{2}-\d{2}T[^。]+Z。本机 IANA 时区：[^。]+。/)
+  assert.match(clockContext ?? '', /^本机 IANA 时区：[^。]+。/)
+  assert.doesNotMatch(clockContext ?? '', /\d{4}-\d{2}-\d{2}T/)
+  assert.match(first?.currentTimeUtc ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  assert.match(second?.currentTimeUtc ?? '', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
   assert.deepEqual(
     [second?.instructions.split('\n\n## 时间约定参考\n')[0], second?.soul],
     [`${standing}\n\n## MEMORY.md\n- 仓库默认分支为 damiao。${ledger}`, soul],
@@ -546,25 +550,35 @@ test('a running turn accepts explicit steers, persists their trace (including si
   assert.equal(events, 0)
 })
 
-test('foreground messages queue FIFO before any delta, including after abort; cross-scope and non-waiting IDs cannot steer', async (context) => {
+test('different conversations run concurrently while same-scope messages queue FIFO and steer/abort stay scoped', async (context) => {
   const { start } = await fixture(context)
-  const started = deferred<void>()
+  const startedA = deferred<void>()
   const finishA = deferred<void>()
+  const startedSide = deferred<void>()
+  const finishSide = deferred<void>()
   const startedB = deferred<void>()
   const finishB = deferred<void>()
   const startedAgain = deferred<void>()
   const finishNormally = deferred<void>()
   const runs: string[] = []
-  const steers: string[] = []
+  const mainSteers: string[] = []
+  const sideSteers: string[] = []
   const daemon = await start(({ context: { message }, onSessionReady }) => Effect.promise(async () => {
     runs.push(message.content)
     if (message.content === 'A') {
       const cleanup = onSessionReady?.({
-        async steer(text) { steers.push(text); return true },
+        async steer(text) { mainSteers.push(text); return true },
         async abort() { finishA.resolve() },
       })
-      started.resolve()
+      startedA.resolve()
       try { await finishA.promise } finally { cleanup?.() }
+    } else if (message.content === 'side') {
+      const cleanup = onSessionReady?.({
+        async steer(text) { sideSteers.push(text); return true },
+        async abort() { finishSide.resolve() },
+      })
+      startedSide.resolve()
+      try { await finishSide.promise } finally { cleanup?.() }
     } else if (message.content === 'B') {
       startedB.resolve()
       await finishB.promise
@@ -576,41 +590,64 @@ test('foreground messages queue FIFO before any delta, including after abort; cr
   }))
   const stream = await daemon.events(0, true)
   const { message: a } = await daemon.chat('A')
-  await started.promise
+  await startedA.promise
   const { message: b } = await daemon.chat('B')
   const { message: c } = await daemon.chat('C')
   const thread = await daemon.json<Thread>('/threads', 201, command())
   const { message: side } = await daemon.json<MessageResult>(`/threads/${thread.id}/messages`, 201, {
     ...command(thread.version), content: 'side',
   })
-  const queued = await stream.untilQueue(({ queuedMessageIds }) => queuedMessageIds.length === 3)
+  // Side chat starts concurrently even while main chat 'A' is still running.
+  await startedSide.promise
+  const { message: sideFollowUp } = await daemon.json<MessageResult>(`/threads/${thread.id}/messages`, 201, {
+    ...command(thread.version + 1), content: 'side follow-up',
+  })
+  const queued = await stream.untilQueue((snapshot) =>
+    snapshot.queuedMessageIds.length === 3 && snapshot.running.length === 2
+    && snapshot.running.every(({ canSteer }) => canSteer))
   assert.deepEqual(queued, {
-    queuedMessageIds: [b.id, c.id, side.id],
-    running: { messageId: a.id, threadId: null, canSteer: true },
+    queuedMessageIds: [b.id, c.id, sideFollowUp.id],
+    running: [
+      { messageId: a.id, threadId: null, canSteer: true },
+      { messageId: side.id, threadId: thread.id, canSteer: true },
+    ],
   })
   assert.deepEqual((await daemon.json<Bootstrap>('/bootstrap', 200)).brainQueue, queued)
   await daemon.json('/brain/steer', 400, {})
   for (const [messageId, threadId, reason] of [
     [a.id, null, 'not_waiting'],
+    [side.id, thread.id, 'not_waiting'],
     [MessageId.make('unknown'), null, 'not_waiting'],
     [b.id, thread.id, 'scope_mismatch'],
-    [side.id, thread.id, 'scope_mismatch'],
+    [sideFollowUp.id, null, 'scope_mismatch'],
   ] as const) {
     assert.deepEqual(await daemon.json('/brain/steer', 200, { messageId, threadId }),
       { steered: false, messageId, targetMessageId: null, reason })
   }
-  assert.deepEqual(runs, ['A'])
-  assert.deepEqual(steers, [])
+  // Steering a queued side-chat message targets only the side-chat run while main chat stays untouched.
+  assert.deepEqual(await daemon.json<SteerBrainResult>('/brain/steer', 200, { messageId: sideFollowUp.id, threadId: thread.id }), {
+    steered: true, messageId: sideFollowUp.id, targetMessageId: side.id,
+  })
+  assert.deepEqual(sideSteers, ['side follow-up'])
+  assert.deepEqual(mainSteers, [])
+  assert.deepEqual(runs, ['A', 'side'])
+
+  // Aborting main chat stops only 'A' and leaves the concurrent side chat running.
   assert.deepEqual(await daemon.json('/brain/abort', 200, { threadId: null }), { aborted: true, messageId: a.id })
   await startedB.promise
-  assert.deepEqual(runs, ['A', 'B'])
+  assert.deepEqual(runs, ['A', 'side', 'B'])
   assert.equal((await daemon.json<SteerBrainResult>('/brain/steer', 200, { messageId: b.id })).reason, 'not_waiting')
   finishB.resolve()
   await stream.until(repliesTo(b.id))
   await stream.until(repliesTo(c.id))
+  // Side chat is still alive until it finishes independently.
+  assert.deepEqual((await daemon.json<Bootstrap>('/bootstrap', 200)).brainQueue?.running, [
+    { messageId: side.id, threadId: thread.id, canSteer: true },
+  ])
+  finishSide.resolve()
   await stream.until(repliesTo(side.id))
   stream.close()
-  assert.deepEqual(runs, ['A', 'B', 'C', 'side'])
+  assert.deepEqual(runs, ['A', 'side', 'B', 'C'])
   assert.deepEqual((await daemon.json<Bootstrap>('/bootstrap', 200)).messages.filter(({ role }) => role === 'assistant')
     .map(({ content }) => content), ['reply B', 'reply C'])
 
@@ -628,6 +665,65 @@ test('foreground messages queue FIFO before any delta, including after abort; cr
   for (const id of [next.id, nextB.id, nextC.id]) {
     assert.equal(snapshot.readReceipts?.find(({ messageId }) => messageId === id)?.mode, 'replied')
   }
+})
+
+test('turn scheduler preempts background work across concurrent foreground scopes and resumes only when all scopes settle', async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const scheduler = yield* makeTurnScheduler(yield* Semaphore.make(1))
+    const bgStarted = yield* Deferred.make<void>()
+    const bgAborted = yield* Deferred.make<void>()
+    const bgAttempt2 = yield* Deferred.make<void>()
+    const fgMainStarted = yield* Deferred.make<void>()
+    const fgSideStarted = yield* Deferred.make<void>()
+    const releaseMain = yield* Deferred.make<void>()
+    const releaseSide = yield* Deferred.make<void>()
+    let bgAttempts = 0
+
+    const bgFiber = yield* scheduler.runInBackground(Effect.suspend(() => {
+      bgAttempts += 1
+      if (bgAttempts === 1) {
+        return Deferred.succeed(bgStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(bgAborted, undefined)),
+        )
+      }
+      return Deferred.succeed(bgAttempt2, undefined).pipe(Effect.as('bg-done'))
+    })).pipe(Effect.forkScoped)
+
+    yield* Deferred.await(bgStarted)
+    const m1 = MessageId.make('fg-main')
+    const m2 = MessageId.make('fg-side')
+    scheduler.enterForeground(m1)
+    scheduler.enterForeground(m2)
+    yield* Deferred.await(bgAborted)
+
+    const mainFiber = yield* scheduler.withForegroundPermit(scopeKeyFor(null), Deferred.succeed(fgMainStarted, undefined).pipe(
+      Effect.andThen(Deferred.await(releaseMain)),
+      Effect.ensuring(Effect.sync(() => scheduler.leaveForeground(m1))),
+    )).pipe(Effect.forkScoped)
+    const sideFiber = yield* scheduler.withForegroundPermit(scopeKeyFor('side-1' as Thread['id']), Deferred.succeed(fgSideStarted, undefined).pipe(
+      Effect.andThen(Deferred.await(releaseSide)),
+      Effect.ensuring(Effect.sync(() => scheduler.leaveForeground(m2))),
+    )).pipe(Effect.forkScoped)
+
+    // Both foreground scopes enter concurrently once the preempted background turn settles.
+    yield* Deferred.await(fgMainStarted)
+    yield* Deferred.await(fgSideStarted)
+    assert.equal(bgAttempts, 1)
+
+    // Finishing only one scope must keep background paused.
+    yield* Deferred.succeed(releaseMain, undefined)
+    yield* Fiber.join(mainFiber)
+    yield* Effect.yieldNow
+    assert.equal(bgAttempts, 1)
+
+    // Finishing the second scope allows background work to retry and finish.
+    yield* Deferred.succeed(releaseSide, undefined)
+    yield* Fiber.join(sideFiber)
+    yield* Deferred.await(bgAttempt2)
+    assert.equal(yield* Fiber.join(bgFiber), 'bg-done')
+    assert.equal(bgAttempts, 2)
+  })))
 })
 
 test('a steer racing the target finish is exclusive; rejection or throw restores the original FIFO position', async (context) => {

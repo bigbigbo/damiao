@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Arbitrary, Effect, Schema } from 'effect'
 import fc from 'fast-check'
-import { AgentEvent, CreateMessage, Message, QuoteRef, ScheduleRule } from '../src/index.js'
+import { AgentEvent, BrainQueueSnapshot, CreateMessage, Message, QuoteRef, ScheduleRule } from '../src/index.js'
 
 function generated<S extends Schema.Constraint>(schema: S) {
   const arbitrary = Arbitrary.schema(schema)
@@ -17,9 +17,10 @@ function roundTrip<S extends Schema.ConstraintCodec<unknown, unknown>>(schema: S
 }
 
 test('message and SSE event contracts round trip across JSON', () => {
-  fc.assert(fc.property(generated(Message), generated(AgentEvent), (message, event) => {
+  fc.assert(fc.property(generated(Message), generated(AgentEvent), generated(BrainQueueSnapshot), (message, event, queue) => {
     roundTrip(Message, message)
     roundTrip(AgentEvent, event)
+    roundTrip(BrainQueueSnapshot, queue)
     assert.equal(Schema.is(AgentEvent)({ ...event, seq: -event.seq - 1 }), false)
   }), { seed: 20171, numRuns: 100 })
 })

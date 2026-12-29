@@ -21,10 +21,10 @@ export const scheduledQueryPrompt = definePrompt({
 })
 
 export const scheduleTimeContextPrompt = definePrompt({
-  id: 'schedules.time-context', domain, description: 'Foreground clock and time-zone agreement reference.',
-  inputSchema: Schema.Struct({ utc: Schema.String, timeZone: Schema.String }),
-  render: ({ utc, timeZone }) =>
-    `\n\n## 时间约定参考\n当前 UTC：${utc}。本机 IANA 时区：${timeZone}。仅在用户指定本机时间、明确时区或已有明确约定时使用相应时区；有歧义先问。`,
+  id: 'schedules.time-context', domain, description: 'Foreground time-zone agreement reference (stable across turns to preserve prompt caching).',
+  inputSchema: Schema.Struct({ timeZone: Schema.String }),
+  render: ({ timeZone }) =>
+    `\n\n## 时间约定参考\n本机 IANA 时区：${timeZone}。精确 UTC 时刻随每轮用户消息提供；仅在用户指定本机时间、明确时区或已有明确约定时使用相应时区；有歧义先问。`,
 })
 
 export function scheduledQueryInstructions(reportMode: typeof ScheduleReportMode.Type, assistantName = defaultAssistantName) {

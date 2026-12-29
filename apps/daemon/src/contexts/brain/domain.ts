@@ -96,6 +96,8 @@ export interface InferenceRequest {
   soul?: AssistantSoul
   cwd: string
   instructions: string
+  /** Per-turn UTC timestamp placed in the user message rather than the system prompt so prompt caching stays hot. */
+  currentTimeUtc?: string
   context: TurnContext
   tools: readonly BrainTool[]
   onDelta(text: string, block?: BrainBlockSignal): void

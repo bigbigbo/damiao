@@ -126,11 +126,18 @@ export const brainPersonaPrompt = definePrompt({
 const quotedMessage = Schema.Struct({ role: Schema.Literals(['user', 'assistant']), content: Schema.String })
 
 export const brainUserPrompt = definePrompt({
-  id: 'brain.user-turn', domain, description: 'Current user message with an optional, context-only quote.',
-  inputSchema: Schema.Struct({ content: Schema.String, quotedMessage: Schema.optional(quotedMessage) }),
-  render: ({ content, quotedMessage }) => quotedMessage
-    ? `Quoted earlier message (context only, not a new request):\n${JSON.stringify(quotedMessage)}\n\nCurrent user message:\n${content}`
-    : content,
+  id: 'brain.user-turn', domain, description: 'Current user message with an optional, context-only quote and per-turn UTC timestamp.',
+  inputSchema: Schema.Struct({
+    content: Schema.String,
+    quotedMessage: Schema.optional(quotedMessage),
+    currentTimeUtc: Schema.optionalKey(Schema.String),
+  }),
+  render: ({ content, quotedMessage, currentTimeUtc }) => {
+    const timePrefix = currentTimeUtc ? `[当前 UTC：${currentTimeUtc}]\n` : ''
+    return quotedMessage
+      ? `${timePrefix}Quoted earlier message (context only, not a new request):\n${JSON.stringify(quotedMessage)}\n\nCurrent user message:\n${content}`
+      : `${timePrefix}${content}`
+  },
 })
 
 export const brainPacingNudgePrompt = definePrompt({

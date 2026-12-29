@@ -1356,7 +1356,10 @@ test('a manual stop acknowledges a turn with no text and preserves an earlier to
   await settled(({ messages }) => messages.at(-1)?.content === partial)
   await chat('第四问')
   await settled(({ messages }) => messages.at(-1)?.content === '接着聊。')
-  assert.deepEqual(wireText(4, 'user'), ['第一问', '第三问', '第四问'])
+  assert.deepEqual(
+    wireText(4, 'user').map((text) => text.replace(/^\[当前 UTC：[^\]]+\]\n/, '')),
+    ['第一问', '第三问', '第四问'],
+  )
   assert.deepEqual(wireText(4, 'assistant'), ['第一轮的完整回复。', '我先读一下。'])
 })
 
@@ -1395,7 +1398,10 @@ test('a persisted Pi turn keeps a real Mini-App proposal and a created side chat
   await settled(({ messages }) => messages.at(-1)?.content === '旁聊已创建。')
   await chat('继续在这里确认')
   await settled(({ messages }) => messages.at(-1)?.content === '已继续。')
-  assert.deepEqual(wireText(3, 'user'), ['做一个面板', '为审核开个旁聊', '继续在这里确认'])
+  assert.deepEqual(
+    wireText(3, 'user').map((text) => text.replace(/^\[当前 UTC：[^\]]+\]\n/, '')),
+    ['做一个面板', '为审核开个旁聊', '继续在这里确认'],
+  )
   assert.match(wireText(3, 'tool').join('\n'), /pending_decision[\s\S]*专项讨论/)
 })
 
@@ -1589,4 +1595,42 @@ test('non-continuation background guard never suggests an unmounted settlement t
     assert.match(result?.reason ?? '', /后台回合仅允许只读检查/u)
     assert.doesNotMatch(result?.reason ?? '', /loop_continuation_settle/u)
   }
+})
+
+test('foreground Pi caps automatic retries to 1, surfaces retry steps, and keeps system prompts stable across turns', { timeout: 15_000 }, async (context) => {
+  const dirs = await fixture(context)
+  const retryable503: ModelReply = (_send, response) => {
+    response.writeHead(503, { 'Content-Type': 'application/json', 'retry-after': '0' })
+    response.end(JSON.stringify({ error: { message: 'temporary upstream overload' } }))
+  }
+  const { provider, requests, wireText } = await loopbackModel(context, dirs.root, [
+    retryable503,
+    retryable503,
+    textReply('First ok'),
+    textReply('Second ok'),
+  ])
+  const infer = await configureLoopback(dirs, provider)
+  const steps: NonNullable<Parameters<NonNullable<InferenceRequest['onActivity']>>[0]['step']>[] = []
+  await assert.rejects(infer(turnRequest({ message: message(1, 'user', 'First attempt'), history: [] }, {
+    cwd: dirs.stateDir,
+    instructions: 'Stable standing instructions',
+    currentTimeUtc: '2026-06-01T00:00:00.000Z',
+    onActivity({ step }) { if (step) steps.push(step) },
+  })), { _tag: 'InferenceError' })
+  // 1 initial attempt + at most 1 automatic retry = 2 requests (never 4).
+  assert.equal(requests.length, 2)
+  assert.deepEqual(steps.map(({ kind, status }) => [kind, status]), [['retry', 'running'], ['retry', 'error']])
+  assert.match(steps[0]!.label, /正在重试 \(1\/1\)/)
+
+  // Two consecutive turns with different currentTimeUtc keep identical system prompts for prompt caching.
+  const firstReply = await infer(turnRequest({ message: message(2, 'user', 'Turn one'), history: [] }, {
+    cwd: dirs.stateDir, instructions: 'Stable standing instructions', currentTimeUtc: '2026-06-01T00:01:00.000Z',
+  }))
+  const secondReply = await infer(turnRequest({ message: message(3, 'user', 'Turn two'), history: [] }, {
+    cwd: dirs.stateDir, instructions: 'Stable standing instructions', currentTimeUtc: '2026-06-01T00:02:00.000Z',
+  }))
+  assert.deepEqual([firstReply, secondReply], ['First ok', 'Second ok'])
+  assert.equal(wireText(2, 'system').join('\n'), wireText(3, 'system').join('\n'))
+  assert.match(wireText(2, 'user').at(-1) ?? '', /^\[当前 UTC：2026-06-01T00:01:00\.000Z\]\nTurn one$/)
+  assert.match(wireText(3, 'user').at(-1) ?? '', /^\[当前 UTC：2026-06-01T00:02:00\.000Z\]\nTurn two$/)
 })

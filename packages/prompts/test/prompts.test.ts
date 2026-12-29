@@ -9,7 +9,7 @@ import {
   capabilityGapHintPrompt,
   herdrCoordinatorSystemPrompt, herdrCoordinatorUserPrompt, herdrTerminalEvidencePrompt, memoryMetabolismUserPrompt,
   orchestrationDraftSystemPrompt, orchestrationDraftUserPrompt, proactiveBriefingPrompt,
-  proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
+  proactiveReviewPrompt, PROMPT_REGISTRY, scheduledQueryPrompt, scheduleTimeContextPrompt, searchRerankSystemPrompt, searchRerankUserPrompt,
 } from '../src/index.js'
 
 type RegisteredPrompt = (typeof PROMPT_REGISTRY)[number]
@@ -58,7 +58,7 @@ const fixtures = {
   'proactive.stage-1.screen': {},
   'proactive.stage-2.review': {},
   'schedules.readonly-query': { reportMode: 'on_change', assistantName: 'Fixture Assistant', sideChat: true, standingMarkdown: '# Example' },
-  'schedules.time-context': { utc: '2026-01-01T00:00:00Z', timeZone: 'Etc/UTC' },
+  'schedules.time-context': { timeZone: 'Etc/UTC' },
   'search.rewrite.system': {},
   'search.rewrite.user': { query: 'example query' },
   'search.rerank.system': {},
@@ -227,12 +227,21 @@ const userText = fc.oneof(fc.string({ unit: 'grapheme' }), fc.constantFrom(
 test('arbitrary user text and search titles survive quoting and JSON rendering', () => {
   assertProperty(fc.property(userText, userText, userText, (content, quote, title) => {
     assert.equal(brainUserPrompt.render({ content }), content)
+    const utc = '2026-06-01T12:00:00.000Z'
+    assert.equal(brainUserPrompt.render({ content, currentTimeUtc: utc }), `[当前 UTC：${utc}]\n${content}`)
     const withQuote = brainUserPrompt.render({ content, quotedMessage: { role: 'assistant', content: quote } })
     const prefix = 'Quoted earlier message (context only, not a new request):\n'
     assert.ok(withQuote.startsWith(prefix))
     const end = withQuote.indexOf('\n\nCurrent user message:\n')
     assert.deepEqual(JSON.parse(withQuote.slice(prefix.length, end)), { role: 'assistant', content: quote })
     assert.equal(withQuote.slice(end), `\n\nCurrent user message:\n${content}`)
+    const withQuoteAndTime = brainUserPrompt.render({
+      content, quotedMessage: { role: 'assistant', content: quote }, currentTimeUtc: utc,
+    })
+    assert.equal(withQuoteAndTime, `[当前 UTC：${utc}]\n${withQuote}`)
+    const stableTimeContext = scheduleTimeContextPrompt.render({ timeZone: 'UTC' })
+    assert.match(stableTimeContext, /本机 IANA 时区：UTC。/)
+    assert.doesNotMatch(stableTimeContext, /\d{4}-\d{2}-\d{2}T/)
     const candidates = [{ candidate: 0, title, field: 'title' as const, excerpt: quote }]
     assert.deepEqual(JSON.parse(searchRerankUserPrompt.render({ query: content, candidates })), { query: content, candidates })
     const patrol = agentPatrolUserPrompt.render({ rawPrompt: content, readOnlyToolNames: ['example_read'] })

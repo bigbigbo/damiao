@@ -289,7 +289,7 @@ test('streamEvents routes ephemeral brain delta and queue frames without advanci
     threadId: null,
     text: 'Streaming chunk ',
   })
-  const queue = { queuedMessageIds: ['msg-user-2'], running: { messageId: 'msg-user-1', threadId: null, canSteer: true } }
+  const queue = { queuedMessageIds: ['msg-user-2'], running: [{ messageId: 'msg-user-1', threadId: null, canSteer: true }] }
   const eventJson = JSON.stringify({
     seq: 12,
     type: 'message.created',

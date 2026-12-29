@@ -371,7 +371,7 @@ test('explicit authorization streams one greeting through real Pi and commits on
   assert.equal(state.preview.fetchBindable, true)
   const bootstrap = await (await fixture.api('/bootstrap')).json() as Bootstrap
   assert.ok(bootstrap.onboarding)
-  assert.deepEqual(bootstrap.brainQueue, { queuedMessageIds: [], running: null })
+  assert.deepEqual(bootstrap.brainQueue, { queuedMessageIds: [], running: [] })
   assert.deepEqual(bootstrap.onboarding.preview, state.preview)
   const candidate = await fixture.api(`/onboarding/icebreaker/preview?provider=${provider}&modelId=${modelId}`)
   assert.deepEqual(await candidate.json(), state.preview)

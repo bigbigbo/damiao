@@ -16,7 +16,7 @@ import { useResolvedComposerSession } from '../hooks/useResolvedComposerSession.
 import { useTimelineScroll } from '../hooks/useTimelineScroll.js'
 import { precedingShareQuestion } from '../lib/share-card.js'
 import type { ComposerSession } from '../machines/composerSessions.js'
-import { draftsWithoutReplies, splitQueuedMessages } from '../queries/activityProjection.js'
+import { draftsWithoutReplies, isConversationRunning, splitQueuedMessages } from '../queries/activityProjection.js'
 import type { StreamingDraft } from '../queries/keys.js'
 import {
   useBrainFailures,
@@ -169,8 +169,14 @@ export function ThreadPanel({
     jumpVersion,
   })
 
-  const pendingSource = messages.findLast((message) => message.role === 'user' && activeBrainMessages.includes(message.id))?.id
-  const isRunning = visibleDrafts.some((draft) => !draft.settledBy) || replyMutation.isPending || Boolean(pendingSource)
+  const isRunning = isConversationRunning({
+    threadId,
+    brainQueue: showLiveActivity ? brainQueue : undefined,
+    posting: replyMutation.isPending,
+    drafts: visibleDrafts,
+    messages,
+    activeMessages: activeBrainMessages,
+  })
   const threadDecisions = showLiveActivity ? pendingDecisions.filter((decision) => decision.threadId === threadId) : []
   const decisionById = new Map(threadDecisions.map((decision) => [decision.id, decision]))
   const needsModel = effectiveBrainModel !== undefined && effectiveBrainModel?.modelReady !== true

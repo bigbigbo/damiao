@@ -182,8 +182,9 @@ export function makeTurnAssembler({
       }
       if (review) tools.push(proactiveCheckpointTool(review.checkpoint), proactiveFactProposalTool(review, isAccepting))
 
+      const currentTimeUtc = schedules ? schedules.currentTime() : undefined
       const scheduleContext = schedules
-        ? scheduleTimeContextPrompt.render({ utc: schedules.currentTime(), timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone })
+        ? scheduleTimeContextPrompt.render({ timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone })
         : ''
       const excludeMcpConnectorIds = ambientContext
         ? yield* Effect.promise(() => ambientContext.connectorRegistry.listEnabledMcpConnectorIds().catch(() => undefined))
@@ -215,6 +216,7 @@ export function makeTurnAssembler({
       }
       return {
         cwd: directory, tools, soul, herdrEnvironment, ...assetGuardFor(assets),
+        ...(currentTimeUtc !== undefined ? { currentTimeUtc } : {}),
         ...(excludeMcpConnectorIds?.size ? { excludeMcpConnectorIds } : {}),
         instructions: [standingMd + scheduleContext + parkedContext, gapHint, ...(review ? [proactiveTurnInstructions] : [])]
           .filter(Boolean).join('\n\n'),

@@ -332,13 +332,16 @@ export const SteerBrainResult = Schema.Struct({
 })
 export type SteerBrainResult = typeof SteerBrainResult.Type
 
+export const BrainRunningTurn = Schema.Struct({
+  messageId: MessageId,
+  threadId: Schema.NullOr(ThreadId),
+  canSteer: Schema.Boolean,
+})
+export type BrainRunningTurn = typeof BrainRunningTurn.Type
+
 export const BrainQueueSnapshot = Schema.Struct({
   queuedMessageIds: Schema.Array(MessageId),
-  running: Schema.NullOr(Schema.Struct({
-    messageId: MessageId,
-    threadId: Schema.NullOr(ThreadId),
-    canSteer: Schema.Boolean,
-  })),
+  running: Schema.Array(BrainRunningTurn),
 })
 export type BrainQueueSnapshot = typeof BrainQueueSnapshot.Type
 

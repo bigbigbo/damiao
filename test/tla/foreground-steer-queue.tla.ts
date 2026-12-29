@@ -1,10 +1,15 @@
-// A owns the foreground permit; B and C have registered in FIFO order.
-// One request per waiter, including requests from the wrong conversation.
+// Scope 1 (__main__): A owns scope 1's permit; B and C have registered in FIFO order.
+// Scope 2 (side chat): D has registered on its own independent scope permit and runs concurrently with Scope 1.
+// One steer request per waiter, including requests carrying the wrong scope.
 type State = 'waiting' | 'steering' | 'steered' | 'started' | 'replied'
+type PeerState = 'waiting' | 'started' | 'replied'
 let b: State = 'waiting'
 let c: State = 'waiting'
+let d: PeerState = 'waiting'
 let triedB = false
 let triedC = false
+let triedCrossD = false
+let crossSteerAccepted = false
 let acknowledgedB = false
 let acknowledgedC = false
 let removedB = false
@@ -13,12 +18,14 @@ let a: 'open' | 'closing' | 'finished' = 'open'
 let stopped = false
 let proposalClosing = false
 let proposalCommitted = false
-let permit: 'A' | 'B' | 'C' | 'idle' = 'A'
+let permit1: 'A' | 'B' | 'C' | 'idle' = 'A'
+let permit2: 'D' | 'idle' = 'idle'
+let dRanWhileAOpen = false
 
-// turn-runtime.ts: steerTurn revalidates the scope and waiting state before
-// invoking the SDK. It doesn't unregister a claim until the outcome is known.
+// turn-runtime.ts: steerTurn looks up activeScopeRuns.get(scopeKeyFor(message.threadId))
+// and revalidates scope + waiting state before invoking the SDK.
 export function claim(id: 'B' | 'C', sameScope: boolean) {
-  if (!sameScope || a !== 'open' || stopped || permit !== 'A') return
+  if (!sameScope || a !== 'open' || stopped || permit1 !== 'A') return
   if (id === 'B' && !triedB && b === 'waiting') {
     triedB = true
     b = 'steering'
@@ -27,6 +34,16 @@ export function claim(id: 'B' | 'C', sameScope: boolean) {
     triedC = true
     c = 'steering'
   }
+}
+
+// turn-runtime.ts: steering a scope-2 message against scope 1 must be declined
+// (scope_mismatch / no_active_turn in scope 2), never targeting scope 1's active run.
+export function attemptCrossScopeSteer(callerPassesScope1: boolean) {
+  if (triedCrossD || d !== 'waiting') return
+  triedCrossD = true
+  const scopeMatches = !callerPassesScope1
+  const scope2Running = permit2 === 'D'
+  if (scopeMatches && scope2Running) crossSteerAccepted = true
 }
 
 // pi-inference.ts: the Agent's message_start, not SDK enqueue, confirms delivery.
@@ -62,7 +79,8 @@ export function wakeWaiters() {
   if (acknowledgedC) removedC = true
 }
 
-export function abort() {
+// turn-runtime.ts: abortTurn({ threadId }) targets only the requested scope.
+export function abortScope1() {
   if (a !== 'finished') stopped = true
 }
 
@@ -80,47 +98,63 @@ export function beginFinish() {
 }
 
 // turn-runtime.ts: closeSteering drains each in-flight outcome before A
-// saves its trace and lets turn-scheduler.ts release the foreground permit.
+// saves its trace and lets turn-scheduler.ts release scope 1's permit.
 /** @fair */
 export function finishA() {
   if (a !== 'closing' || b === 'steering' || c === 'steering'
     || (b === 'steered' && !acknowledgedB) || (c === 'steered' && !acknowledgedC)) return
   if (proposalClosing && !stopped) proposalCommitted = true
   a = 'finished'
-  permit = 'idle'
+  permit1 = 'idle'
 }
 
-// The oldest registered waiter's permit can race its cancellation.
+// The oldest registered waiter's permit in scope 1 can race its cancellation.
 /** @fair */
-export function takePermit() {
-  if (permit !== 'idle') return
-  if (!removedB && (b === 'waiting' || b === 'steered')) permit = 'B'
-  else if (!removedC && (c === 'waiting' || c === 'steered')) permit = 'C'
+export function takePermit1() {
+  if (permit1 !== 'idle') return
+  if (!removedB && (b === 'waiting' || b === 'steered')) permit1 = 'B'
+  else if (!removedC && (c === 'waiting' || c === 'steered')) permit1 = 'C'
+}
+
+// turn-scheduler.ts: scope 2 acquires its own independent permit without waiting for scope 1.
+/** @fair */
+export function startScope2() {
+  if (permit2 !== 'idle' || d !== 'waiting') return
+  permit2 = 'D'
+  d = 'started'
+  if (a === 'open') dRanWhileAOpen = true
+}
+
+/** @fair */
+export function finishScope2() {
+  if (permit2 !== 'D' || d !== 'started') return
+  d = 'replied'
+  permit2 = 'idle'
 }
 
 // turn-runtime.ts: acquiring a permit alone does not grant an independent turn.
 /** @fair */
 export function checkClaim() {
-  if (permit === 'B') {
+  if (permit1 === 'B') {
     if (b === 'waiting') b = 'started'
-    else if (b === 'steered') permit = 'idle'
-  } else if (permit === 'C') {
+    else if (b === 'steered') permit1 = 'idle'
+  } else if (permit1 === 'C') {
     if (c === 'waiting') c = 'started'
-    else if (c === 'steered') permit = 'idle'
+    else if (c === 'steered') permit1 = 'idle'
   }
 }
 
 /** @fair */
 export function reply() {
-  if (permit === 'B' && b === 'started') {
+  if (permit1 === 'B' && b === 'started') {
     b = 'replied'
     removedB = true
-    permit = 'idle'
+    permit1 = 'idle'
   }
-  if (permit === 'C' && c === 'started') {
+  if (permit1 === 'C' && c === 'started') {
     c = 'replied'
     removedC = true
-    permit = 'idle'
+    permit1 = 'idle'
   }
 }
 
@@ -129,6 +163,8 @@ export const noDualDelivery = () =>
   (!acknowledgedB || b === 'steered') && (!acknowledgedC || c === 'steered')
 export const proposalWaitsForDrain = () => !proposalCommitted || (a === 'finished' && !stopped
   && b !== 'steering' && c !== 'steering' && (b !== 'steered' || acknowledgedB) && (c !== 'steered' || acknowledgedC))
+export const noCrossScopeSteer = () => !crossSteerAccepted
+export const scope2MatchesPermit = () => (d === 'started') === (permit2 === 'D')
 
 /** @always */
 export const acceptedCannotStart = (before: { b: State; c: State }) =>
@@ -138,5 +174,9 @@ export const acceptedCannotStart = (before: { b: State; c: State }) =>
 export const noNewClaimsAfterClose = (before: { a: string; stopped: boolean; triedB: boolean; triedC: boolean }) =>
   (before.a === 'open' && !before.stopped) || (triedB === before.triedB && triedC === before.triedC)
 
+/** @always */
+export const scope1AbortPreservesScope2 = (before: { d: PeerState; permit2: string; stopped: boolean }) =>
+  before.stopped || !stopped || (d === before.d && permit2 === before.permit2)
+
 /** @eventually */
-export const bothWaitersLeaveForeground = () => removedB && removedC
+export const allScopesLeaveForeground = () => removedB && removedC && d === 'replied' && (dRanWhileAOpen || a !== 'open')

@@ -91,3 +91,8 @@ test('world fact candidates detect replaying live state instead of the stored re
   checkAuthMutation('world-fact-candidates.tla.ts', 'matching ? saved.status', 'IdempotentReplayConsistent',
     /<Client(?:Confirm|Dismiss)\b[\s\S]*badReplay = TRUE/, 'matching ? candidate.status')
 })
+
+test('foreground steer queue rejects cross-scope steering if the target scope lookup falls back to scope 1', () => {
+  checkAuthMutation('foreground-steer-queue.tla.ts', "const scope2Running = permit2 === 'D'",
+    'noCrossScopeSteer', /<attemptCrossScopeSteer/, "const scope2Running = permit1 === 'A' && a === 'open'")
+})

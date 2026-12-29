@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventSeq, MessageId, type Message, type ThreadId } from '@damiao/contracts'
 import { agentPatrolSystemPrompt, memoryMetabolismSystemPrompt, scheduledQueryPrompt } from '@damiao/prompts'
-import { Effect, type Semaphore } from 'effect'
+import { Effect } from 'effect'
 import { DaemonConfig } from '../../platform/config.js'
 import type { SqliteStore } from '../../platform/sqlite-store.js'
 import type { AssetsService } from '../assets/service.js'
@@ -22,7 +22,7 @@ import { appendSpokenProactiveToPiSession } from './pi-session.js'
 import { defaultSoul, readSoul } from './soul.js'
 import { loadStandingMarkdownFromDir } from './standing-context.js'
 import { assetGuardFor, type makeTurnAssembler } from './turn-assembly.js'
-import type { makeTurnScheduler } from './turn-scheduler.js'
+import { scopeKeyFor, type makeTurnScheduler } from './turn-scheduler.js'
 
 type TurnInference = {
   readonly config: DaemonConfig['Service']
@@ -47,11 +47,11 @@ export function syntheticBackgroundMessage(prompt: string, threadId: ThreadId | 
   }
 }
 
-export function bindScheduledQueries({ config, engine, schedules, assets, proactive, provider, listEnabledConnectorTools }: TurnInference & {
+export function bindScheduledQueries({ config, engine, schedules, assets, proactive, withScopePermit, listEnabledConnectorTools }: TurnInference & {
   readonly schedules: Schedules['Service'] | undefined
   readonly assets: AssetsService['Service'] | undefined
   readonly proactive: ProactiveService['Service'] | undefined
-  readonly provider: Semaphore.Semaphore
+  readonly withScopePermit: Effect.Success<ReturnType<typeof makeTurnScheduler>>['withScopePermit']
   readonly listEnabledConnectorTools: Effect.Effect<readonly BrainTool[]>
 }) {
   const { directory } = config
@@ -87,7 +87,7 @@ export function bindScheduledQueries({ config, engine, schedules, assets, proact
         return { ok: false, error: error instanceof Error ? error.message : String(error), tokens }
       }
     },
-    writeSession: (message, signal) => Effect.runPromise(provider.withPermit(Effect.uninterruptible(Effect.promise(() =>
+    writeSession: (message, signal) => Effect.runPromise(withScopePermit(scopeKeyFor(message.threadId), Effect.uninterruptible(Effect.promise(() =>
       appendSpokenProactiveToPiSession({ stateDir: directory, cwd: directory, threadId: message.threadId,
         content: message.content, sentAt: message.createdAt, messageId: message.id, source: 'schedule' }).then(() => undefined),
     ))), { signal }),
@@ -175,8 +175,8 @@ export function startMemoryConsolidation(
   ), intervalMs)
 }
 
-export function makeProactiveAgent({ config, engine, provider, assembleTurn }: TurnInference & {
-  readonly provider: Semaphore.Semaphore
+export function makeProactiveAgent({ config, engine, withScopePermit, assembleTurn }: TurnInference & {
+  readonly withScopePermit: Effect.Success<ReturnType<typeof makeTurnScheduler>>['withScopePermit']
   readonly assembleTurn: ReturnType<typeof makeTurnAssembler>
 }) {
   const { directory } = config
@@ -197,7 +197,7 @@ export function makeProactiveAgent({ config, engine, provider, assembleTurn }: T
       return { text, name: assembled.soul.name }
     }), { signal }),
     withMainSession: (use, signal) => Effect.runPromise(
-      provider.withPermit(Effect.uninterruptible(Effect.tryPromise(() => use(syncProactive)))), { signal },
+      withScopePermit(scopeKeyFor(null), Effect.uninterruptible(Effect.tryPromise(() => use(syncProactive)))), { signal },
     ),
   }
   return { proactiveAgent, syncProactive }

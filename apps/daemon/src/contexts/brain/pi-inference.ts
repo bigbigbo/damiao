@@ -102,6 +102,8 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
         let lastNonemptyText = ''
         let compactionNumber = 0
         let activeCompaction: string | undefined
+        let retryNumber = 0
+        let activeRetry: { id: string; startedAt: number } | undefined
         let toolNumber = 0
         const blocks = trackPiMessageBlocks(request)
         const toolRuns = new Map<string, { id: string; label: string }>()
@@ -236,6 +238,37 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
                 status: failed ? 'error' : 'done',
               },
             })
+            return
+          }
+          if (event.type === 'auto_retry_start') {
+            const id = `retry-${++retryNumber}`
+            activeRetry = { id, startedAt: clock.currentTimeMillisUnsafe() }
+            request.onActivity?.({
+              phase: 'thinking',
+              step: {
+                id,
+                kind: 'retry',
+                label: `模型请求异常，正在重试 (${event.attempt}/${event.maxAttempts})...`,
+                status: 'running',
+              },
+            })
+            return
+          }
+          if (event.type === 'auto_retry_end') {
+            const current = activeRetry
+            activeRetry = undefined
+            const id = current?.id ?? `retry-${++retryNumber}`
+            const durationMs = current ? Math.max(0, clock.currentTimeMillisUnsafe() - current.startedAt) : undefined
+            request.onActivity?.({
+              phase: 'thinking',
+              step: {
+                id,
+                kind: 'retry',
+                label: event.success ? '模型重试成功' : '模型重试失败',
+                status: event.success ? 'done' : 'error',
+                ...(durationMs !== undefined ? { durationMs } : {}),
+              },
+            })
           }
         })
 
@@ -254,7 +287,7 @@ export const PiInference = Layer.effect(BrainInference, Effect.map(PiModelRuntim
             throw new InferenceError({ message: `Model API ${session.model?.api ?? 'unknown'} cannot cap the reply; the request was not sent.` })
           }
           request.onActivity?.({ phase: 'thinking' })
-          const prompt = request.coordinationPrompt?.prompt ?? buildUserPrompt(request.context)
+          const prompt = request.coordinationPrompt?.prompt ?? buildUserPrompt(request.context, request.currentTimeUtc)
           const compaction = session.settingsManager.getCompactionSettings(model)
           if (compaction.enabled) {
             const { shouldCompact } = await import('@earendil-works/pi-coding-agent')

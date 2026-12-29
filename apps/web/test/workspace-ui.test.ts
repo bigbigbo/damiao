@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { MiniAppId, ThreadId } from '@damiao/contracts'
+import { EventSeq, MessageId, MiniAppId, ThreadId, type Message } from '@damiao/contracts'
 import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MiniAppHost } from '../src/components/MiniAppHost.js'
 import { Sidebar } from '../src/components/Sidebar.js'
 import { TopBar } from '../src/components/TopBar.js'
 import { queryKeys } from '../src/queries/keys.js'
 import { createApiClient, type MiniAppUiPayload } from '../src/services/api.js'
+import { selectBrainActivity } from '../src/tea/workspace.js'
 import type { SidebarProps } from '../src/components/Sidebar.js'
 import { mountDom } from './workspace-dom.js'
 
@@ -107,4 +108,59 @@ test('the sidebar retains icon navigation and the app consolidates its controls 
   assert.deepEqual(opened.slice(-1), ['return'])
   assert.ok(calls.includes(`/v1/apps/${appId}/ui`))
   assert.equal(calls.includes(`/v1/apps/${appId}/rollback`), false)
+})
+
+test('selectBrainActivity and Sidebar track per-conversation running status without marking queued-only sessions as running', async (context) => {
+  const { window, restore } = mountDom()
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(window.document.getElementById('root')!)
+  context.after(async () => {
+    await act(() => root.unmount())
+    restore()
+  })
+  const threadRunning = ThreadId.make('thread-running')
+  const threadIdle = ThreadId.make('thread-idle')
+  const mainQueuedId = MessageId.make('main-queued')
+  const sideRunningId = MessageId.make('side-running')
+  const timeline: Message[] = [{
+    id: mainQueuedId, seq: EventSeq.make(1), threadId: null, role: 'user', content: 'queued in main',
+    refs: [], version: 1, createdAt: '2026-11-25T00:00:00Z',
+  }]
+  const activity = selectBrainActivity({
+    connected: true,
+    posting: false,
+    drafts: {},
+    activeMessages: [sideRunningId, mainQueuedId],
+    brainQueue: {
+      queuedMessageIds: [mainQueuedId],
+      running: [{ messageId: sideRunningId, threadId: threadRunning, canSteer: true }],
+    },
+    timeline,
+    activeThreadId: null,
+  })
+  assert.equal(activity.isMainBrainRunning, false)
+  assert.equal(activity.runningMain, false)
+  assert.deepEqual([...activity.runningThreadIds], [threadRunning])
+  assert.equal(activity.assistantMood, 'thinking')
+
+  await act(() => root.render(createElement(Sidebar, {
+    layoutState: 'mainOnly',
+    activeMiniAppId: null,
+    connectionLabel: '已连接',
+    connectionTone: 'active',
+    runningMain: activity.runningMain,
+    runningThreadIds: activity.runningThreadIds,
+    threads: [
+      { id: threadRunning, title: '运行中旁聊', summary: null, status: 'open', version: 1, updatedAt: '2026-11-25T00:00:00Z' },
+      { id: threadIdle, title: '空闲旁聊', summary: null, status: 'open', version: 1, updatedAt: '2026-11-25T00:00:00Z' },
+    ],
+    miniApps: [],
+    onSelectMain() {},
+    onSelectMiniApp() {},
+    onOpenSettings() {},
+  })))
+  assert.equal(window.document.querySelector('[data-testid="sidebar-main-button"] [data-running-indicator="true"]'), null)
+  assert.ok(window.document.querySelector(`[data-testid="sidebar-thread-${threadRunning}"] [data-running-indicator="true"]`))
+  assert.equal(window.document.querySelector(`[data-testid="sidebar-thread-${threadIdle}"] [data-running-indicator="true"]`), null)
 })

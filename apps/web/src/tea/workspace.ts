@@ -1,4 +1,5 @@
-import { EventSeq, ThreadId, type ConversationSearchHit, type Message, type Thread } from '@damiao/contracts'
+import { EventSeq, ThreadId, type BrainQueueSnapshot, type ConversationSearchHit, type Message, type Thread } from '@damiao/contracts'
+import { isConversationRunning } from '../queries/activityProjection.js'
 import type { MiniAppUpdateNotice, StreamingDraft, WorkspaceMetaSnapshot } from '../queries/keys.js'
 import type { WorkspaceCanvas } from '../router.js'
 import { threadConversation, type ConversationKey } from '../services/conversationKey.js'
@@ -88,21 +89,39 @@ export function selectBrainActivity(input: {
   readonly posting: boolean
   readonly drafts: Record<string, StreamingDraft>
   readonly activeMessages: readonly string[]
+  readonly brainQueue?: BrainQueueSnapshot
   readonly timeline: readonly Message[]
   readonly activeThreadId: ThreadId | null
 }) {
-  const { connected, posting, drafts, activeMessages, timeline, activeThreadId } = input
+  const { connected, posting, drafts, activeMessages, brainQueue, timeline, activeThreadId } = input
   const all = Object.values(drafts)
   const streaming = all.filter((draft) => !draft.settledBy)
+  const hasRunningTurn = (brainQueue?.running.length ?? 0) > 0
   const assistantMood = !connected ? 'resting'
     : streaming.length > 0 ? 'replying'
-      : posting || activeMessages.length ? 'thinking' : 'idle'
+      : posting || hasRunningTurn || activeMessages.length > 0 ? 'thinking' : 'idle'
   const mainStreamingDrafts = all.filter((draft) => draft.threadId === null)
+  const isMainBrainRunning = isConversationRunning({
+    threadId: null,
+    brainQueue,
+    posting,
+    drafts: mainStreamingDrafts,
+    messages: timeline,
+    activeMessages,
+  })
+  const runningThreadIds = new Set<ThreadId>()
+  for (const draft of streaming) {
+    if (draft.threadId !== null) runningThreadIds.add(draft.threadId)
+  }
+  for (const turn of brainQueue?.running ?? []) {
+    if (turn.threadId !== null) runningThreadIds.add(turn.threadId)
+  }
   return {
     assistantMood, streamingStepLabel: extractStreamingStepLabel(streaming),
     mainStreamingDrafts,
-    isMainBrainRunning: mainStreamingDrafts.some((draft) => !draft.settledBy) || posting
-      || timeline.some((message) => message.role === 'user' && activeMessages.includes(message.id)),
+    isMainBrainRunning,
+    runningMain: isMainBrainRunning,
+    runningThreadIds,
     threadStreamingDrafts: activeThreadId ? all.filter((draft) => draft.threadId === activeThreadId) : [],
   } as const
 }

@@ -429,7 +429,7 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       const runningTurn = { messageId: running.id, threadId, canSteer: true }
       const snapshot: BrainQueueSnapshot = {
         queuedMessageIds: [next.id, MessageId.make('outside-lane'), queued.id, next.id, reply.id, queued.id],
-        running: runningTurn,
+        running: [runningTurn],
       }
       const thread: Thread | undefined = threadId
         ? { id: threadId, title: null, summary: null, status: 'open', version: 1, updatedAt }
@@ -547,12 +547,23 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       await press(dialog.querySelector<HTMLButtonElement>('[aria-label="关闭分享"]')!)
       assert.equal(query('share-card-dialog'), null)
 
-      for (const turn of [null, { ...runningTurn, canSteer: false }, { ...runningTurn, threadId: threadId ? null : ThreadId.make('other') }]) {
-        await render({ brainQueue: { ...snapshot, running: turn } })
+      // Same-scope running turn that temporarily cannot steer still shows disabled 插队.
+      await render({ brainQueue: { ...snapshot, running: [{ ...runningTurn, canSteer: false }] } })
+      assert.equal(item(queued.id), null)
+      assert.match(tray()?.textContent ?? '', /排队中 · 2/)
+      assert.equal(button(queued.id)?.textContent, '插队')
+      assert.equal(button(queued.id)?.disabled, true)
+      assert.equal(button(queued.id)?.parentElement?.title, '当前暂不可插队')
+
+      // When THIS conversation has no active turn (either empty or only another conversation is running),
+      // show 待开始 / 即将开始 instead of a disabled 插队 button and never show a bogus 正在理清脉络 card.
+      for (const runningList of [[], [{ ...runningTurn, threadId: threadId ? null : ThreadId.make('other') }]]) {
+        await render({ brainQueue: { ...snapshot, running: runningList } })
         assert.equal(item(queued.id), null)
-        assert.equal(button(queued.id)?.textContent, '插队')
-        assert.equal(button(queued.id)?.disabled, true)
-        assert.equal(button(queued.id)?.parentElement?.title, '当前暂不可插队')
+        assert.match(tray()?.textContent ?? '', /待开始 · 2/)
+        assert.equal(button(queued.id), null)
+        assert.equal(query(`message-pending-${queued.id}`)?.textContent, '即将开始')
+        assert.equal(query('streaming-draft-pending'), null)
       }
       await render({ brainQueue: snapshot })
       assert.equal(button(next.id)?.textContent, '插队')
@@ -586,7 +597,7 @@ test('both conversations dock queued messages in FIFO order and steer without mo
       assert.equal(button(queued.id), null)
       assert.deepEqual(timelineIds(), [old, running, queued, reply].map(({ id }) => `message-${id}`))
 
-      await render({ brainQueue: { ...snapshot, running: { ...runningTurn, messageId: next.id } } })
+      await render({ brainQueue: { ...snapshot, running: [{ ...runningTurn, messageId: next.id }] } })
       assert.equal(button(next.id), null)
       assert.ok(item(next.id))
       assert.equal(item(queued.id), null)

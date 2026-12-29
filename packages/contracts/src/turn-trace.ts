@@ -1,7 +1,7 @@
 import { Schema } from 'effect'
 import { MessageId, ThreadId, Version } from './ids.js'
 
-const StepKind = Schema.Literals(['tool', 'steer', 'compaction'])
+const StepKind = Schema.Literals(['tool', 'steer', 'compaction', 'retry'])
 const StepStatus = Schema.Literals(['running', 'done', 'error'])
 const PartStatus = Schema.Literals(['streaming', 'done'])
 const Millis = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))

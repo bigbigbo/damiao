@@ -7,8 +7,12 @@ import { proactivePreferencesFile, readProactivePreferencesFile } from '../proac
 import type { HerdrPromptEnvironment, TurnContext } from './domain.js'
 import { standingMarkdownLimits } from './memory-files.js'
 
-export function buildUserPrompt(context: TurnContext): string {
-  return brainUserPrompt.render({ content: context.message.content, quotedMessage: context.quotedMessage })
+export function buildUserPrompt(context: TurnContext, currentTimeUtc?: string): string {
+  return brainUserPrompt.render({
+    content: context.message.content,
+    quotedMessage: context.quotedMessage,
+    ...(currentTimeUtc !== undefined ? { currentTimeUtc } : {}),
+  })
 }
 
 export const DEFAULT_TAIL_CHAR_BUDGET = 70_000

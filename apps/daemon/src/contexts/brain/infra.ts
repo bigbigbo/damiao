@@ -28,7 +28,7 @@ import { appendSpokenProactiveToPiSession } from './pi-session.js'
 import { defaultSoul, readSoul } from './soul.js'
 import { makeTurnAssembler } from './turn-assembly.js'
 import { makeTurnRuntime } from './turn-runtime.js'
-import { makeTurnScheduler } from './turn-scheduler.js'
+import { makeTurnScheduler, scopeKeyFor } from './turn-scheduler.js'
 
 export { sideChatSystemPrompt, systemPrompt } from '@damiao/prompts'
 export { describePiToolStep } from './pi-activity.js'
@@ -61,9 +61,8 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
     const scope = yield* Scope.Scope
     const deltas = yield* Effect.acquireRelease(PubSub.sliding<BrainDelta>(256), PubSub.shutdown)
     const queueChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown)
-    const foreground = yield* Semaphore.make(1)
     const background = yield* Semaphore.make(1)
-    const provider = yield* Semaphore.make(1)
+    const scheduler = yield* makeTurnScheduler(background)
     const listEnabledConnectorTools = ambientContext
       ? ambientContext.listEnabledBrainTools().pipe(Effect.orElseSucceed(() => [] as readonly BrainTool[]))
       : Effect.succeed([] as readonly BrainTool[])
@@ -72,9 +71,8 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
     const withBackgroundBudget = yield* makeBackgroundBudget(store, () => backgroundCap, now)
     const inferWithinBudget = (request: InferenceRequest) => withBackgroundBudget((tokenBudget, report) =>
       engine.infer({ ...request, tokenBudget, onUsage: (usage) => report(usage.effective) }))
-    bindScheduledQueries({ config, engine, schedules, assets, proactive, provider, listEnabledConnectorTools })
+    bindScheduledQueries({ config, engine, schedules, assets, proactive, withScopePermit: scheduler.withScopePermit, listEnabledConnectorTools })
     bindSensorPatrols(config, ambientContext, inferWithinBudget)
-    const scheduler = yield* makeTurnScheduler(foreground, background, provider)
 
     const herdrEnabled = () => {
       try { return capabilities.herdrEnabled() } catch { return false }
@@ -92,7 +90,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
         return yield* engine.infer({ ...request, soul, instructions: situationContextPrompt.render({ instructions: request.instructions, facts }) })
           .pipe(Effect.provideService(DaemonConfig, config))
       }), { signal }),
-      syncMessage: (message) => Effect.runPromise(provider.withPermit(Effect.uninterruptible(Effect.promise(() =>
+      syncMessage: (message) => Effect.runPromise(scheduler.withScopePermit(scopeKeyFor(message.threadId), Effect.uninterruptible(Effect.promise(() =>
         appendSpokenProactiveToPiSession({
           stateDir: directory, cwd: directory, threadId: message.threadId, content: message.content,
           sentAt: message.createdAt, messageId: message.id,
@@ -114,7 +112,7 @@ export function brainLayer(options?: { herdrPollIntervalMs?: number; memoryInter
       herdr, workerOrchestration, orchestration, capabilities, listEnabledConnectorTools,
       wakeHerdr: () => { observer.refresh(); coordinator.wake() },
     })
-    const { proactiveAgent, syncProactive } = makeProactiveAgent({ config, engine, provider, assembleTurn })
+    const { proactiveAgent, syncProactive } = makeProactiveAgent({ config, engine, withScopePermit: scheduler.withScopePermit, assembleTurn })
     const turns = makeTurnRuntime({ conversation, engine, store, syncProactive, config, deltas, queueChanges, scheduler, assembleTurn, proposalGate })
     yield* turns.followMessages(scope)
 
