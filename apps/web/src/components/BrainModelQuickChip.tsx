@@ -108,7 +108,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
 
   return (
     <Popover.Root open={state.open} onOpenChange={(open) => dispatch({ type: 'openChanged', open })}>
-      <Popover.Trigger className="damiao-model-chip text-[var(--damiao-text-secondary)]! focus-visible:outline-[var(--damiao-text-primary)]!" title={target ? `${target.provider} / ${target.modelId}` : label}>
+      <Popover.Trigger className="damiao-model-chip text-[var(--damiao-text-secondary)]!" title={target ? `${target.provider} / ${target.modelId}` : label}>
         <Cpu size={14} strokeWidth={1.5} className="shrink-0" />
         <span className="truncate">{label}</span>
         <ChevronDown size={12} strokeWidth={1.5} className="shrink-0" />
@@ -125,7 +125,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
             {options.length > 0 ? (
               <>
                 {showFilter ? (
-                  <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--damiao-border-hairline)] px-2.5 py-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--damiao-border-hairline)] px-2.5 py-1.5 transition-colors focus-within:border-[color-mix(in_srgb,var(--damiao-focus-color)_60%,var(--damiao-border-hairline))]">
                     <Search size={13} strokeWidth={1.5} aria-hidden="true" className="shrink-0 text-[var(--damiao-text-secondary)]" />
                     <input
                       type="search"
@@ -141,7 +141,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                         event.preventDefault()
                         first.focus()
                       }}
-                      className="w-full min-w-0 bg-transparent text-xs text-[var(--damiao-text-primary)] placeholder:text-[var(--damiao-text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--damiao-text-primary)]"
+                      className="w-full min-w-0 bg-transparent text-xs text-[var(--damiao-text-primary)] placeholder:text-[var(--damiao-text-secondary)] outline-none focus:outline-none focus-visible:outline-none"
                     />
                   </div>
                 ) : null}
@@ -168,7 +168,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                           data-testid={`quick-model-option-${option.provider}-${option.id}`}
                           title={`${option.name} (${option.provider}/${option.id})`}
                           onClick={() => handleSelectModel(option)}
-                          className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-text-primary)] aria-disabled:cursor-wait ${
+                          className={`flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--damiao-focus-color)] aria-disabled:cursor-wait ${
                             active
                               ? 'bg-[var(--damiao-surface-subtle-hover)] text-[var(--damiao-text-primary)]'
                               : 'text-[var(--damiao-text-secondary)] hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)]'
@@ -238,7 +238,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                               aria-disabled={updateBrainModel.isPending}
                               data-testid={`quick-effort-${option.value ?? 'default'}`}
                               onClick={() => handleSelectEffort(option.value)}
-                              className={`cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--damiao-text-primary)] aria-disabled:cursor-wait ${
+                              className={`cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] leading-4 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)] aria-disabled:cursor-wait ${
                                 option.value === null ? '' : 'font-mono'
                               } ${
                                 checked
@@ -261,7 +261,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                 <button
                   type="button"
                   onClick={handleOpenSettings}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--damiao-text-primary)] transition-colors hover:bg-[var(--damiao-surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-text-primary)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--damiao-border-default)] bg-[var(--damiao-surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--damiao-text-primary)] transition-colors hover:bg-[var(--damiao-surface-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)]"
                 >
                   前往模型设置
                 </button>
@@ -287,7 +287,7 @@ export function BrainModelQuickChip({ model, models, runtime, onSettings }: {
                 title="模型设置"
                 data-testid="quick-model-settings-button"
                 onClick={handleOpenSettings}
-                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--damiao-text-secondary)] transition-colors hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-text-primary)]"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--damiao-text-secondary)] transition-colors hover:bg-[var(--damiao-surface-hover)] hover:text-[var(--damiao-text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--damiao-focus-color)]"
               >
                 <Settings size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
