@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { Effect, Schema } from 'effect'
 import { HERDR_KEY_PATTERN, HerdrCommandFailure, type HerdrGateway } from '../../platform/herdr-gateway.js'
 import { redactHerdrText, sanitizeHerdrExcerpt, stripAnsi } from '../../platform/herdr-redaction.js'
@@ -11,6 +12,7 @@ import { sendPrompt, type DispatchPrompt } from './herdr-send-prompt.js'
 
 type Gateway = HerdrGateway['Service']
 export type LiveHerdrAgent = Awaited<ReturnType<Gateway['getAgent']>>
+export type ReadGates = Map<string, { live: LiveHerdrAgent; screenToken: string }>
 type Identity = Pick<WorkerRow, 'paneId' | 'agentName' | 'terminalId' | 'agentSessionId' | 'origin'>
 
 export function matchesHerdrWorker(worker: Identity, agent: Pick<LiveHerdrAgent, 'paneId' | 'name'> & Partial<Pick<LiveHerdrAgent, 'terminalId' | 'agentSessionId'>>) {
@@ -19,10 +21,11 @@ export function matchesHerdrWorker(worker: Identity, agent: Pick<LiveHerdrAgent,
     && (!worker.agentSessionId || worker.agentSessionId === agent.agentSessionId)
 }
 
-export async function verifyHerdrWorker(gateway: Gateway, worker: WorkerRow, signal?: AbortSignal) {
+export async function verifyHerdrWorker(gateway: Gateway, worker: WorkerRow, signal?: AbortSignal, expected?: LiveHerdrAgent) {
   if (!worker.paneId || !worker.terminalId || worker.state === 'exited') throw new HerdrCommandFailure('worker_exited')
   const live = await gateway.getAgent(worker.paneId, signal)
   if (!matchesHerdrWorker(worker, live)) throw new HerdrCommandFailure('worker_exited', 'Herdr 工位身份已变化。')
+  if (expected && !isDeepStrictEqual(expected, live)) throw new HerdrCommandFailure('rejected', '工位状态已变化，请重新读取。')
   return live
 }
 
@@ -43,10 +46,10 @@ const counter = new RegExp(`^${amount}(?:[kKmMbB]?[ \t]+tok(?:ens?)?|[ \t]*[KMGT
 const sessionUsage = new RegExp(`^(Session:[ \t]+)${amount}([ \t]+AIC[ \t]+used)$`, 'u')
 const spinner = /^[ \t]*[\u2801-\u28ff](?:[ \t]+|$)/u
 const focus = /^[ \t]*[>❯›▶][ \t]*/u
-const optionPrefix = /^[ \t]*(?:\d+、[ \t]*|(?:\d+[.):]|[A-Za-z][.)]|\((?:\d+|[A-Za-z])\)|\[[^\]\r\n]{1,2}\]|[-+*●○◉•✓✔✗✕☑☐→▸▹◆◇])[ \t]+)/u
+const optionPrefix = /^[ \t]*(?:\d+、[ \t]*|(?:\d+[.):]|[A-Za-z][.)]|\((?:\d+|[A-Za-z])\)|\[[^\]\r\n]{1,2}\]|[-+*●○◉◌◯◦•✓✔✗✕☑☐→▸▹◆◇])[ \t]+)/u
 const separator = /((?<!\S)[·|](?!\S))/u
 const reading = '\0' // Not present in ANSI-stripped screen text.
-const isTime = (value: string) => elapsed.test(value) || clock.test(value)
+const isTime = (value: string) => value.length <= 128 && (elapsed.test(value) || clock.test(value))
 const isReading = (field: string) => field.length <= 128 && field.split(',').every((part) => {
   const value = part.trim()
   return isTime(value) || counter.test(value)
@@ -67,9 +70,10 @@ function normalizeHerdrScreenLine(raw: string): string {
   if (option) {
     // Inside a menu label, only a padded right-hand time column is telemetry.
     const label = body.slice(option.length)
+    if (/[·|…]|\.\.\./u.test(label)) return line
     const columns = label.split(/([ \t]{2,}|\t)/u)
     const last = columns.at(-1)!
-    return !decoration && columns.length > 2 && !isReading(label) && last.length <= 128 && isTime(last)
+    return !decoration && columns.length > 2 && !isReading(label) && isTime(last)
       ? option + columns.slice(0, -2).join('') + reading : line
   }
   const fields = body.split(separator)
@@ -84,20 +88,35 @@ function normalizeHerdrScreenLine(raw: string): string {
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 export function herdrScreenFingerprints(raw: string) {
-  const lines = stripAnsi(raw).split('\n').map(normalizeHerdrScreenLine)
+  const rows = stripAnsi(raw).split('\n')
+  const last = rows.findLastIndex((line) => Boolean(line.trim()))
+  const circle = /^[ \t]*[○●◉◌◯◦•][ \t]+/u
+  if (circle.test(rows[last] ?? '') && !rows.slice(0, last).some((line) => circle.test(line.replace(focus, '')))) {
+    const end = rows.findLastIndex((line, i) => i < last && Boolean(line.trim()))
+    const numbered = /^[ \t]*(?:[>❯›▶][ \t]*)?\d+(?:[.):][ \t]+|、[ \t]*)\S/u
+    if (end > 0 && numbered.test(rows[end - 1]) && numbered.test(rows[end])) {
+      const [head, mark, field] = rows[last].split(/((?<!\.)\.{3}|…|(?<!\S)[·|])(?=[ \t])/u, 3)
+      if (mark !== '|' && field && isTime(field.trim())) {
+        rows[last] = head + mark + reading + rows[last].slice(head.length + mark.length + field.length)
+      }
+    }
+  }
+  const lines = rows.map(normalizeHerdrScreenLine)
   return {
     screenToken: hash(lines.join('\n').trimEnd()),
     blockHash: hash(lines.slice(-40).map((line) => line.replace(/[ \t]+/g, ' ')).join('\n').trimEnd()),
   }
 }
 
-export async function readHerdrWorker(gateway: Gateway, worker: WorkerRow, lines: number, signal?: AbortSignal) {
-  await verifyHerdrWorker(gateway, worker, signal)
-  const paneId = worker.paneId!
-  const [visible, recent] = await Promise.all([gateway.readVisiblePane(paneId, 60, signal), gateway.readPane(paneId, lines, signal)])
-  await verifyHerdrWorker(gateway, worker, signal)
-  return { ...herdrScreenFingerprints(visible), visible: sanitizeHerdrExcerpt(visible, { maxLines: 60, maxBytes: 6000 }),
+export async function readHerdrWorker(gateway: Gateway, worker: WorkerRow, lines: number, signal?: AbortSignal, gates?: ReadGates) {
+  gates?.delete(worker.id)
+  const before = await verifyHerdrWorker(gateway, worker, signal)
+  const [visible, recent] = await Promise.all([gateway.readVisiblePane(before.paneId, 60, signal), gateway.readPane(before.paneId, lines, signal)])
+  const live = await verifyHerdrWorker(gateway, worker, signal, before)
+  const screen = { ...herdrScreenFingerprints(visible), visible: sanitizeHerdrExcerpt(visible, { maxLines: 60, maxBytes: 6000 }),
     recent: sanitizeHerdrExcerpt(recent, { maxLines: lines, maxBytes: 8000 }) }
+  gates?.set(worker.id, { live, screenToken: screen.screenToken })
+  return screen
 }
 
 const within = (root: string, path: string) => {
