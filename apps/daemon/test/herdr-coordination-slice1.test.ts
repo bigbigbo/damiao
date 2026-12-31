@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -230,6 +232,273 @@ test('long near-matches stay out of telemetry parsing', () => {
   const digits = '9'.repeat(65_536)
   assert.notEqual(herdrScreenFingerprints(`${padded}${digits}ms remaining`).screenToken,
     herdrScreenFingerprints(`${padded}${digits}ns remaining`).screenToken)
+})
+
+const numbered = '> 1. Allow\n  2. Deny\n'
+const timer = (time: string) => numbered + '\n○ Asking user ... ' + time
+const trusted = { kind: 'answered_in_context', quote: '请完成测试目标。' }
+type Rig = Awaited<ReturnType<typeof rig>>
+const readToken = async (r: Rig, req: InferenceRequest) =>
+  (await r.apply(req, 'read_worker', { worker: 'builder' }) as { screenToken: string }).screenToken
+const actions = async (r: Rig) => (await r.events()).map((e) => JSON.parse(e.detail_json)).filter((e) => e.action)
+
+test('only the final circular timer below a numbered menu may redraw', async () => {
+  for (const dot of '○●◌◯◦•') for (const separator of [' ... ', '… ', '... ', ' · ']) {
+    const screen = (time: string) => herdrScreenFingerprints(numbered + dot + ' Status' + separator + time + ' · help\n\n')
+    assert.deepEqual(screen(' 9s'), screen('10s'))
+    assert.deepEqual(screen('59s'), screen('1m 0s'))
+  }
+  const startup = await readFile(new URL('fixtures/screens/startup-pending.txt', import.meta.url), 'utf8')
+  for (const screen of [
+    '● Wait · 5s\n○ Cancel', '● Wait ... 5s\n○ Cancel', '> ● Wait · 5s\n  ○ Cancel', '● Wait · 5s\n\n○ Cancel',
+    '● Wait · 5s\n  details\n○ Cancel', '● Wait · 5s\n\t○ Cancel', '○ Wait · 5s\n☐ Cancel', '○ Wait · 5s',
+    '◌ Wait · 5s', '○ Wait ... 5s', '● Wait ·  5s', '> 1. Wait ...  5s', '  2. Wait ·  5s', '[abc] TTL (5s)',
+    '1. Only\n○ Status ... 5s', '○ Other\n' + timer('5s'), timer('5s') + '\nNext', numbered + '○ Status ·5s',
+    numbered + '○ Status· 5s', numbered + '○ Status 5s', timer('5s remaining'), timer('5s)'),
+    numbered + '○ Status ... 5s\n○ Cancel', '● Read(a.ts)\n○ Status ... 5s', startup.replace('2 s', '5s'),
+  ]) {
+    const a = herdrScreenFingerprints(screen)
+    const b = herdrScreenFingerprints(screen.replace('5s', '10s'))
+    assert.notEqual(a.screenToken, b.screenToken, screen)
+    assert.notEqual(a.blockHash, b.blockHash, screen)
+  }
+  const baseline = herdrScreenFingerprints(timer('19s'))
+  for (const changed of [timer('20s').replace('○', '●'), timer('20s · help'), timer('20s').replace('Allow', 'Delete')]) {
+    assert.notEqual(baseline.screenToken, herdrScreenFingerprints(changed).screenToken)
+  }
+  const tail = '\nline'.repeat(40)
+  const first = herdrScreenFingerprints('A' + tail)
+  const second = herdrScreenFingerprints('B' + tail)
+  assert.equal(first.blockHash, second.blockHash)
+  assert.notEqual(first.screenToken, second.screenToken)
+})
+
+test('adversarial lines preserve meaningful digits within a bounded subprocess', () => {
+  const script = [
+    "import { herdrScreenFingerprints as fp } from './src/contexts/brain/herdr-worker-io.ts'",
+    "import assert from 'node:assert/strict'",
+    "for (const part of ['.', '(', '()', '9', ' · ', '... ', '\\t', '\\x01\\x1b[0m']) {",
+    "  const prefix = '> 1. A\\n  2. B\\n○ ' + part.repeat(65536)",
+    "  assert.notEqual(fp(prefix + '5s)').screenToken, fp(prefix + '10s)').screenToken)",
+    "  assert.notEqual(fp(prefix + '5s remaining').blockHash, fp(prefix + '10s remaining').blockHash)",
+    "}",
+  ].join('\n')
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script],
+    { cwd: new URL('../', import.meta.url), timeout: 15_000, encoding: 'utf8' })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+})
+
+test('a settled batch and fresh coordinator cannot replay confirmations on the same stage', async (t) => {
+  for (const payload of [{ keys: ['Enter'] }, { keys: ['Down', 'Enter'] }, { text: 'yes' }]) {
+    const r = await rig(t)
+    const results: unknown[] = []
+    for (const seconds of [19, 21]) {
+      r.setScreen(timer(seconds + 's'))
+      await r.enqueue()
+      await r.coordinator(async (req) => {
+        const screenToken = await readToken(r, req)
+        r.setScreen(timer(seconds + 1 + 's'))
+        results.push(await r.apply(req, 'answer_worker', { worker: 'worker', basis: trusted, screenToken, ...payload }))
+      }).run('session')
+    }
+    assert.deepEqual(results[0], { status: 'sent' })
+    assert.match(JSON.stringify(results[1]), /可能已经送达/)
+    assert.equal(r.inputs.length, 1)
+    assert.equal((await actions(r)).length, 1)
+    const row = await r.row()
+    assert.deepEqual([row.autoStreak, row.sameBlockCount], [1, 1])
+  }
+})
+
+test('automatic answers allow one trailing Enter only and retain the navigation breaker', async (t) => {
+  const r = await rig(t)
+  const results: unknown[] = []
+  for (const second of [19, 20, 21]) {
+    r.setScreen(timer(second + 's'))
+    await r.enqueue()
+    await r.coordinator(async (req) => {
+      const token = await readToken(r, req)
+      if (second === 19) for (const keys of [['Enter', 'Enter'], ['enter', 'Down']]) {
+        results.push(await r.answer(req, trusted, keys, token))
+      }
+      results.push(await r.answer(req, trusted, ['Down'], token))
+    }).run('session')
+  }
+  assert.deepEqual(r.inputs, [{ keys: ['Down'] }, { keys: ['Down'] }])
+  assert.equal((await r.row()).sameBlockCount, 2)
+  assert.match(JSON.stringify(results.at(-1)), /自动干预额度/)
+})
+
+test('a missing, failed, torn or superseded read cannot authorize an answer', async (t) => {
+  for (const mode of ['missing', 'pre-read failure', 'failed reread', 'torn read', 'new stage', 'new token', 'torn answer']) {
+    const r = await rig(t)
+    const previous = herdrScreenFingerprints(await r.gateway.readVisiblePane()).screenToken
+    if (mode === 'missing') {
+      await r.write(({ db }) => recordHerdrEvent(db, { id: null, sessionId: 'session' }, 'milestone', 'side', {}, Date.now() - 2000))
+    } else await r.enqueue()
+    const failRead = () => t.mock.method(r.gateway, 'readPane', async () => { throw new Error('fixture') }, { times: 1 })
+    if (mode === 'pre-read failure') failRead()
+    const results: unknown[] = []
+    await r.coordinator(async (req) => {
+      const change = () => t.mock.method(r.gateway, 'readVisiblePane', async () => {
+        r.live.stateChangeSeq += 2
+        return r.gateway.readPane()
+      }, { times: 1 })
+      if (mode === 'failed reread') failRead()
+      if (mode === 'torn read') change()
+      if (mode === 'new token') r.setScreen('other')
+      if (!['missing', 'pre-read failure'].includes(mode)) results.push(await r.apply(req, 'read_worker', { worker: 'builder' }))
+      if (mode === 'new token') r.setScreen('> 1. A\n  2. B\n⠋ 5s')
+      if (mode === 'new stage') r.live.stateChangeSeq += 2
+      if (mode === 'torn answer') change()
+      results.push(await r.answer(req, trusted, ['Enter'], previous))
+    }).run('session')
+    if (mode === 'torn read') assert.match(JSON.stringify(results[0]), /工位状态已变化/)
+    assert.match(JSON.stringify(results.at(-1)), /重新读取/, mode)
+    assert.deepEqual(r.inputs, [], mode)
+    assert.deepEqual(await actions(r), [], mode)
+  }
+})
+
+test('the journal uses verified live sequences and separates new stages from changed questions', async (t) => {
+  for (const mode of ['catch-up', 'state', 'completion', 'question']) {
+    const r = await rig(t)
+    r.live.stateChangeSeq = 9
+    r.live.completionSeq = 2
+    await r.enqueue()
+    const results: unknown[] = []
+    await r.coordinator(async (req) => {
+      results.push(await r.answer(req, trusted, ['Enter'], await readToken(r, req)))
+      await r.write(({ db }) => db.exec('UPDATE herdr_workers SET seen_state_seq = 9, seen_completion_seq = 2'))
+      if (mode === 'state') r.live.stateChangeSeq++
+      if (mode === 'completion') r.live.completionSeq++
+      if (mode === 'question') r.setScreen('Q2')
+      results.push(await r.answer(req, trusted, ['Enter'], await readToken(r, req)))
+    }).run('session')
+    const [first] = await actions(r)
+    assert.deepEqual([first.stateChangeSeq, first.completionSeq, first.outcome], [9, 2, 'sent'])
+    assert.equal(r.inputs.length, mode === 'catch-up' ? 1 : 2, mode)
+    if (mode === 'catch-up') assert.match(JSON.stringify(results[1]), /可能已经送达/)
+  }
+})
+
+test('legacy confirms survive changed hashes and unknown pending stages require evidence of progress', async (t) => {
+  const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+  for (const [outcome, old, now, boundary, send] of [
+    ['pending', undefined, 8, '', false], ['sent', undefined, 8, '', false],
+    ['sent', undefined, 8, 'completed', true], ['pending', undefined, 8, 'user_reply', true],
+    ['sent', null, 0, '', true], ['sent', null, null, '', false], ['pending', null, 0, '', false],
+    ['pending', 7, null, '', false], ['pending', 7, 0, '', false], ['pending', 7, 8, '', true],
+    ['pending', 0, 0, '', false], ['refused', 7, 7, '', true],
+  ] as const) {
+    const r = await rig(t)
+    Object.assign(r.live, { stateChangeSeq: now })
+    r.setScreen(timer('21s'))
+    await r.write(({ db }) => {
+      const row = getSessionWorker(db, 'worker')!
+      recordHerdrEvent(db, row, 'action', 'prior', {
+        action: 'answer_worker', inputHash: hash(JSON.stringify({ keys: ['Enter'] })), batch: [0], outcome,
+        screenToken: old === undefined ? hash(timer('19s')) : herdrScreenFingerprints(timer('19s')).screenToken,
+        completionSeq: 1, ...(old === undefined ? {} : { stateChangeSeq: old }),
+      })
+      if (boundary) recordHerdrEvent(db, row, boundary, 'later', {}, Date.now() - 2000)
+    })
+    await r.enqueue()
+    let result: unknown
+    await r.coordinator(async (req) => { result = await r.answer(req, trusted, ['Enter'], await readToken(r, req)) }).run('session')
+    assert.equal(r.inputs.length, Number(send), JSON.stringify({ outcome, old, now, boundary, result }))
+    if (!send) assert.match(JSON.stringify(result), /可能已经送达/)
+  }
+})
+
+test('prompt readiness is rechecked across screen reads and after file staging', async (t) => {
+  for (const mode of ['interactiveReady', 'launchPending', 'staged']) {
+    const r = await rig(t)
+    r.live.status = 'idle'
+    await r.enqueue()
+    let result: unknown
+    await r.coordinator(async (req) => {
+      const get = r.gateway.getAgent
+      let reads = 0
+      t.mock.method(r.gateway, 'getAgent', async (pane: string) => {
+        if (++reads === (mode === 'staged' ? 3 : 2)) {
+          if (mode === 'launchPending') r.live.launchPending = true
+          else r.live.interactiveReady = false
+        }
+        return get(pane)
+      })
+      result = await r.apply(req, 'prompt_worker', { worker: 'worker', text: mode === 'staged' ? 'x'.repeat(16001) : 'follow up' })
+    }).run('session')
+    assert.match(JSON.stringify(result), /工位状态已变化|未准备好/, mode)
+    assert.deepEqual(r.inputs, [])
+  }
+})
+
+test('observer conflict at reservation or dispatch prevents input without rejecting catch-up', async (t) => {
+  for (const timing of ['before', 'after', 'settled', 'completion', 'catch-up']) {
+    const r = await rig(t)
+    await r.enqueue()
+    const update = () => r.write(({ db }) => {
+      if (timing === 'settled') db.exec("UPDATE herdr_workers SET state = 'completed'")
+      else if (timing === 'completion') db.exec('UPDATE herdr_workers SET seen_completion_seq = 2')
+      else db.exec('UPDATE herdr_workers SET seen_state_seq = 9')
+    })
+    const store: typeof r.store = {
+      ...r.store,
+      write: (fn) => r.store.write(fn).pipe(Effect.tap(() => Effect.promise(async () => {
+        if (timing === 'after' && (await r.row()).autoStreak === 1) await update()
+      }))),
+    }
+    if (timing === 'catch-up') r.live.stateChangeSeq = 9
+    let result: unknown
+    await r.coordinator(async (req) => {
+      const token = await readToken(r, req)
+      const read = r.gateway.readVisiblePane
+      if (timing !== 'after') t.mock.method(r.gateway, 'readVisiblePane', async () => { await update(); return read() })
+      result = await r.answer(req, trusted, ['Enter'], token)
+    }, undefined, undefined, undefined, store).run('session')
+    assert.equal(r.inputs.length, Number(timing === 'catch-up'), timing)
+    const expected = timing === 'after' ? ['pending'] : timing === 'catch-up' ? ['sent'] : []
+    assert.deepEqual((await actions(r)).map((a) => a.outcome), expected)
+    if (timing !== 'catch-up') assert.match(JSON.stringify(result), /工位.*变化/)
+  }
+})
+
+test('journal evidence cannot replace a fresh pre-read after recovery', async (t) => {
+  const r = await rig(t)
+  await r.enqueue()
+  await r.coordinator(async (req) => r.answer(req, trusted, ['Down'], await readToken(r, req))).run('session')
+  await r.enqueue()
+  t.mock.method(r.gateway, 'readPane', async () => { throw new Error('fixture') }, { times: 1 })
+  const results: unknown[] = []
+  await r.coordinator(async (req) => {
+    const log = req.coordinationPrompt!.prompt.split('动作流水：')[1].split('\n')[0]
+    const old = JSON.parse(JSON.parse(log)[0].detail).screenToken
+    results.push(await r.answer(req, trusted, ['Down'], old))
+    results.push(await r.answer(req, trusted, ['Down'], await readToken(r, req)))
+  }).run('session')
+  assert.match(JSON.stringify(results[0]), /重新读取/)
+  assert.deepEqual(results[1], { status: 'sent' })
+  assert.deepEqual(r.inputs, [{ keys: ['Down'] }, { keys: ['Down'] }])
+})
+
+test('non-submitting text and follow-up prompts retain cross-batch retries', async (t) => {
+  for (const prompt of [false, true]) {
+    const r = await rig(t)
+    r.live.stateChangeSeq = 9
+    r.live.completionSeq = 2
+    for (let i = 0; i < 2; i++) {
+      r.live.status = 'idle'
+      await r.write(({ db }) => recordHerdrEvent(db, getSessionWorker(db, 'worker')!, 'milestone', String(i), {}, Date.now() - 2000))
+      await r.coordinator(async (req) => {
+        if (prompt) return r.apply(req, 'prompt_worker', { worker: 'worker', text: 'next' })
+        return r.apply(req, 'answer_worker', { worker: 'worker', text: 'next', submit: false, basis: trusted, screenToken: await readToken(r, req) })
+      }).run('session')
+    }
+    assert.equal(r.inputs.length, 2)
+    assert.deepEqual((await actions(r)).map((a) => [a.outcome, a.stateChangeSeq, a.completionSeq]), [['sent', 9, 2], ['sent', 9, 2]])
+  }
 })
 
 test('answer_worker fences semantic changes, dedupes redraws and allows a new stage with the same screen', async (t) => {
